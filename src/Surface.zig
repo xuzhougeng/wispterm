@@ -181,6 +181,7 @@ pub const VtHandler = struct {
         // termio/stream_handler.zig: `CSI ? 62 ; 22 c` (VT220 + ANSI color).
         inner.effects.device_attributes = &deviceAttributes;
         inner.effects.xtversion = &xtversion;
+        inner.effects.size = &reportSize;
         return .{
             .inner = inner,
             .surface = surface,
@@ -193,6 +194,18 @@ pub const VtHandler = struct {
 
     fn xtversion(_: *InnerHandler) []const u8 {
         return xtversion_string;
+    }
+
+    // yazi uses CSI 16 t to downscale an image to its preview rectangle.
+    fn reportSize(handler: *InnerHandler) ?ghostty_vt.size_report.Size {
+        const term = handler.terminal;
+        if (term.width_px < term.cols or term.height_px < term.rows) return null;
+        return .{
+            .rows = term.rows,
+            .columns = term.cols,
+            .cell_width = term.width_px / term.cols,
+            .cell_height = term.height_px / term.rows,
+        };
     }
 
     /// Forward a terminal-generated response (Kitty keyboard query, DSR, mode
@@ -2093,6 +2106,18 @@ test "XTVERSION query reports WispTerm and its version" {
 
     surface.vt_stream.nextSlice("\x1b[>0q");
     try expectPtyResponse(&surface, "\x1bP>|WispTerm " ++ build_options.app_version ++ "\x1b\\");
+}
+
+test "image client cell-size query reports the active grid metrics" {
+    var surface: Surface = undefined;
+    try vtResponseHarness(&surface);
+    defer vtResponseHarnessDeinit(&surface);
+    surface.vt_stream.nextSlice("\x1b[16t");
+    try std.testing.expect(surface.mailbox.popWrite() == null);
+    surface.terminal.width_px = 80 * 9;
+    surface.terminal.height_px = 24 * 19;
+    surface.vt_stream.nextSlice("\x1b[16t");
+    try expectPtyResponse(&surface, "\x1b[6;19;9t");
 }
 
 // queuePtyWrite needs surface.allocator, surface.mailbox, and the IO lifecycle
