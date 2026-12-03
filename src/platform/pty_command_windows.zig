@@ -45,6 +45,7 @@ const infinite: DWORD = 0xFFFFFFFF;
 const extended_startupinfo_present: DWORD = 0x00080000;
 const create_unicode_environment: DWORD = 0x00000400;
 const proc_thread_attribute_pseudoconsole: usize = 0x00020016;
+const proc_thread_attribute_job_list: usize = 0x0002000D;
 
 const SECURITY_ATTRIBUTES = extern struct {
     nLength: DWORD,
@@ -68,7 +69,7 @@ extern "kernel32" fn UpdateProcThreadAttribute(
     lpAttributeList: ?*anyopaque,
     dwFlags: DWORD,
     Attribute: usize,
-    lpValue: ?*anyopaque,
+    lpValue: ?*const anyopaque,
     cbSize: usize,
     lpPreviousValue: ?*anyopaque,
     lpReturnSize: ?*usize,
@@ -601,23 +602,22 @@ pub const Command = struct {
 
     process: HANDLE = INVALID_HANDLE_VALUE,
     thread: HANDLE = INVALID_HANDLE_VALUE,
-    attr_list: ?*anyopaque = null,
-    attr_list_size: usize = 0,
 
-    fn start(self: *Command, pseudo_console: PseudoConsoleHandle, command: CommandLine, cwd: Cwd, advertise_terminal_capabilities: bool) !void {
+    fn start(self: *Command, pseudo_console: PseudoConsoleHandle, command: CommandLine, cwd: Cwd, advertise_terminal_capabilities: bool, job: ?*const HANDLE) !void {
         // Query required attribute list size.
+        const attr_count: DWORD = if (job != null) 2 else 1;
         var attr_size: usize = 0;
-        _ = InitializeProcThreadAttributeList(null, 1, 0, &attr_size);
+        _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
 
-        const attr_list_mem = std.heap.page_allocator.alloc(u8, attr_size) catch return error.OutOfMemory;
-        errdefer std.heap.page_allocator.free(attr_list_mem);
+        const attr_list_mem = try std.heap.page_allocator.alloc(u8, attr_size);
+        defer std.heap.page_allocator.free(attr_list_mem);
 
         const attr_list: ?*anyopaque = attr_list_mem.ptr;
 
-        if (InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) == 0) {
+        if (InitializeProcThreadAttributeList(attr_list, attr_count, 0, &attr_size) == 0) {
             return error.InitializeAttributeListFailed;
         }
-        errdefer DeleteProcThreadAttributeList(attr_list);
+        defer DeleteProcThreadAttributeList(attr_list);
 
         if (UpdateProcThreadAttribute(
             attr_list,
@@ -629,6 +629,19 @@ pub const Command = struct {
             null,
         ) == 0) {
             return error.UpdateAttributeFailed;
+        }
+        if (job) |handle| {
+            // Assign at creation so the System32 launcher cannot spawn the
+            // installed WSL client before joining the session's job.
+            if (UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                proc_thread_attribute_job_list,
+                @ptrCast(handle),
+                @sizeOf(HANDLE),
+                null,
+                null,
+            ) == 0) return error.UpdateJobAttributeFailed;
         }
 
         var startup_info = STARTUPINFOEXW{
@@ -673,8 +686,6 @@ pub const Command = struct {
 
         self.process = proc_info.hProcess;
         self.thread = proc_info.hThread;
-        self.attr_list = attr_list;
-        self.attr_list_size = attr_size;
     }
 
     pub fn wait(self: *Command, block: bool) !?Exit {
@@ -713,12 +724,6 @@ pub const Command = struct {
             windows.CloseHandle(self.thread);
             self.thread = INVALID_HANDLE_VALUE;
         }
-        if (self.attr_list) |attr| {
-            DeleteProcThreadAttributeList(attr);
-            const slice: [*]u8 = @ptrCast(attr);
-            std.heap.page_allocator.free(slice[0..self.attr_list_size]);
-            self.attr_list = null;
-        }
     }
 
     /// Best-effort termination. No graceful-shutdown signal equivalent to
@@ -735,8 +740,18 @@ pub const Command = struct {
     }
 };
 
-pub fn startInPseudoConsole(command: *Command, pseudo_console: PseudoConsoleHandle, command_line: CommandLine, cwd: Cwd, advertise_terminal_capabilities: bool) !void {
-    return command.start(pseudo_console, command_line, cwd, advertise_terminal_capabilities);
+pub fn startInPseudoConsole(command: *Command, pseudo_console: PseudoConsoleHandle, command_line: CommandLine, cwd: Cwd, advertise_terminal_capabilities: bool, job: ?*const HANDLE) !void {
+    return command.start(pseudo_console, command_line, cwd, advertise_terminal_capabilities, job);
+}
+
+/// Match the executable only: a local command may mention wsl.exe in its arguments.
+pub fn isWslClient(command_line: CommandLine) !bool {
+    var args = try std.process.ArgIteratorWindows.init(std.heap.page_allocator, command_line);
+    defer args.deinit();
+    const executable = args.next() orelse return false;
+    const name = std.fs.path.basenameWindows(executable);
+    return std.ascii.eqlIgnoreCase(name, "wsl") or std.ascii.eqlIgnoreCase(name, "wsl.exe") or
+        std.ascii.eqlIgnoreCase(name, "wslg") or std.ascii.eqlIgnoreCase(name, "wslg.exe");
 }
 
 pub fn cwdToUtf8(out: []u8, cwd: Cwd) ?[]u8 {
@@ -767,6 +782,15 @@ pub fn friendlyShellTitle(title: []const u8) []const u8 {
     if (std.mem.eql(u8, lower, "wsl")) return "WSL";
 
     return title;
+}
+
+test "WSL client cleanup matches the launched executable only" {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    try std.testing.expect(try isWslClient(wide("wsl ~")));
+    try std.testing.expect(try isWslClient(wide("\"C:\\Program Files\\WSL\\WSL.EXE\" --cd ~")));
+    try std.testing.expect(try isWslClient(wide("wslg.exe --exec xterm")));
+    try std.testing.expect(!try isWslClient(wide("cmd.exe /k echo wsl.exe")));
+    try std.testing.expect(!try isWslClient(wide("notwsl.exe")));
 }
 
 test "windows pty command maps native shell titles to friendly display labels" {

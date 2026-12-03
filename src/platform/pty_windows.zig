@@ -70,6 +70,68 @@ extern "kernel32" fn CancelIoEx(
     lpOverlapped: ?*windows.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
+extern "kernel32" fn CreateJobObjectW(attributes: ?*const SECURITY_ATTRIBUTES, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
+extern "kernel32" fn SetInformationJobObject(job: HANDLE, class: DWORD, info: *const anyopaque, size: DWORD) callconv(.winapi) BOOL;
+extern "kernel32" fn QueryInformationJobObject(job: HANDLE, class: DWORD, info: *anyopaque, size: DWORD, returned: ?*DWORD) callconv(.winapi) BOOL;
+
+const WslJob = struct {
+    const basic_accounting_information: DWORD = 1;
+    const extended_limit_information: DWORD = 9;
+    const kill_on_job_close: DWORD = 0x00002000;
+    const shutdown_grace_ns = 200 * std.time.ns_per_ms;
+
+    const ExtendedLimitInformation = extern struct {
+        basic: extern struct {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: DWORD,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: DWORD,
+            affinity: usize,
+            priority_class: DWORD,
+            scheduling_class: DWORD,
+        },
+        io_counters: [6]u64,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    };
+
+    const BasicAccountingInformation = extern struct {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        this_period_total_user_time: i64,
+        this_period_total_kernel_time: i64,
+        total_page_fault_count: DWORD,
+        total_processes: DWORD,
+        active_processes: DWORD,
+        total_terminated_processes: DWORD,
+    };
+
+    fn create() !HANDLE {
+        const job = CreateJobObjectW(null, null) orelse return error.CreateWslJobFailed;
+        errdefer windows.CloseHandle(job);
+        var info = std.mem.zeroes(ExtendedLimitInformation);
+        info.basic.limit_flags = kill_on_job_close;
+        if (SetInformationJobObject(job, extended_limit_information, &info, @sizeOf(ExtendedLimitInformation)) == 0)
+            return error.ConfigureWslJobFailed;
+        return job;
+    }
+
+    fn waitForClients(job: HANDLE) void {
+        var timer = std.time.Timer.start() catch return;
+        while (timer.read() < shutdown_grace_ns) {
+            var info: BasicAccountingInformation = undefined;
+            if (QueryInformationJobObject(job, basic_accounting_information, &info, @sizeOf(BasicAccountingInformation), null) == 0)
+                return;
+            if (info.active_processes == 0) return;
+            std.Thread.sleep(10 * std.time.ns_per_ms);
+        }
+    }
+};
+
 pub const ReadError = error{ ReadInterrupted, BrokenPipe, ReadFailed };
 pub const WriteError = error{ BrokenPipe, WriteFailed };
 
@@ -86,6 +148,7 @@ pub const Pty = struct {
     out_pipe_pty: HANDLE,
     in_pipe_pty: HANDLE,
     pseudo_console: PseudoConsoleHandle,
+    wsl_job: ?HANDLE,
     api: *const conpty_dll.Api,
     size: winsize,
     is_virtual: bool,
@@ -94,6 +157,7 @@ pub const Pty = struct {
         var self: Pty = undefined;
         self.size = size;
         self.is_virtual = false;
+        self.wsl_job = null;
 
         if (CreatePipe(&self.out_pipe, &self.out_pipe_pty, null, 0) == 0) {
             return error.CreatePipeFailed;
@@ -189,6 +253,7 @@ pub const Pty = struct {
         var self: Pty = undefined;
         self.size = size;
         self.is_virtual = true;
+        self.wsl_job = null;
         self.out_pipe_pty = INVALID_HANDLE_VALUE;
         self.in_pipe_pty = INVALID_HANDLE_VALUE;
         self.pseudo_console = INVALID_HANDLE_VALUE;
@@ -223,13 +288,15 @@ pub const Pty = struct {
         // Idempotent: every handle is cleared after release so a second deinit
         // (or a double cleanup path) cannot close an already-closed handle, which
         // on Windows corrupts the heap (STATUS_HEAP_CORRUPTION, 0xc0000374).
-        if (self.pseudo_console != INVALID_HANDLE_VALUE) {
-            self.api.close(self.pseudo_console);
-            self.pseudo_console = INVALID_HANDLE_VALUE;
-        }
+        // The reader has stopped. Closing the output pipe before the console
+        // prevents older ConPTY implementations from blocking on final output.
         if (self.out_pipe != INVALID_HANDLE_VALUE) {
             windows.CloseHandle(self.out_pipe);
             self.out_pipe = INVALID_HANDLE_VALUE;
+        }
+        if (self.pseudo_console != INVALID_HANDLE_VALUE) {
+            self.api.close(self.pseudo_console);
+            self.pseudo_console = INVALID_HANDLE_VALUE;
         }
         if (self.in_pipe != INVALID_HANDLE_VALUE) {
             windows.CloseHandle(self.in_pipe);
@@ -242,6 +309,14 @@ pub const Pty = struct {
         if (self.in_pipe_pty != INVALID_HANDLE_VALUE) {
             windows.CloseHandle(self.in_pipe_pty);
             self.in_pipe_pty = INVALID_HANDLE_VALUE;
+        }
+        if (self.wsl_job) |job| {
+            // Give the relay a chance to exit after ConPTY's normal close.
+            // Closing the job then terminates only the remaining Windows
+            // processes that belong to this terminal session.
+            WslJob.waitForClients(job);
+            windows.CloseHandle(job);
+            self.wsl_job = null;
         }
     }
 
@@ -262,7 +337,17 @@ pub const Pty = struct {
 
     pub fn startCommand(self: *Pty, command: *pty_command.Command, command_line: pty_command.CommandLine, cwd: pty_command.Cwd, advertise_terminal_capabilities: bool) !void {
         if (self.is_virtual) return error.VirtualPtyHasNoProcess;
-        return pty_command_windows.startInPseudoConsole(command, self.pseudo_console, command_line, cwd, advertise_terminal_capabilities);
+        const job = if (try pty_command_windows.isWslClient(command_line)) try WslJob.create() else null;
+        errdefer if (job) |handle| windows.CloseHandle(handle);
+        try pty_command_windows.startInPseudoConsole(
+            command,
+            self.pseudo_console,
+            command_line,
+            cwd,
+            advertise_terminal_capabilities,
+            if (job) |*handle| handle else null,
+        );
+        self.wsl_job = job;
     }
 
     pub fn readOutput(self: *Pty, buffer: []u8) ReadError!usize {
