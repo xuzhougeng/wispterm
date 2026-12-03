@@ -3,9 +3,9 @@
 //! The waitable behaves like a semaphore with one permit per frame the
 //! swapchain may queue (WispTerm sets the maximum frame latency to 1). A wait
 //! that succeeds takes the permit, and DXGI hands it back only after a
-//! `Present`. A frame that waits and then never presents — the main loop defers
-//! a frame while an application holds synchronized output, and `present` skips
-//! while a resize or device recreate is pending — therefore keeps the permit.
+//! `Present`. A frame that waits and then skips presentation during resize or
+//! device recreation therefore keeps the permit. The main loop checks for
+//! pending synchronized output before waiting for a slot.
 //! Waiting again would block the UI thread for the whole timeout (issue #717:
 //! one second per scroll step of a TUI that wraps its frames in `CSI ? 2026`).
 //!
@@ -56,8 +56,7 @@ test "a frame abandoned after its wait keeps the slot for the next frame" {
     try std.testing.expect(slot.needsWait());
     slot.noteAcquired();
 
-    // Deferred (synchronized output pending) or present skipped: no Present, so
-    // the waitable stays unsignaled and the next frames must not wait on it.
+    // Presentation skipped: the next frame still owns the permit.
     try std.testing.expect(!slot.needsWait());
     try std.testing.expect(!slot.needsWait());
 

@@ -107,7 +107,13 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
     // skip rendering entirely until the batch ends. This prevents
     // mid-update artifacts (e.g. fzf drawing its UI). Matches Ghostty's
     // renderer/generic.zig which returns early when synchronized_output is set.
-    if (terminal.modes.get(.synchronized_output)) return false;
+    if (terminal.modes.get(.synchronized_output)) {
+        // A new batch may open during the DXGI wait, after the loop checked
+        // the visible splits. Keep it eligible for the watchdog if the child
+        // never sends the closing marker.
+        rend.surface.dirty.store(true, .release);
+        return false;
+    }
 
     const screen = terminal.screens.active;
     const viewport_active = screen.pages.viewport == .active;

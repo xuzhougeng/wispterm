@@ -7293,8 +7293,7 @@ fn uiFontSize(term_font_size: u32) u32 {
 }
 
 fn markAllRenderersDirty() void {
-    g_force_rebuild = true;
-    g_cells_valid = false;
+    applyUiEffect(.repaint);
     for (0..tab.g_tab_count) |ti| {
         if (tab.g_tabs[ti]) |tb| {
             var it = tb.tree.surfaces();
@@ -8890,6 +8889,29 @@ fn runMainLoop(self: *AppWindow) !void {
             window_backend.pumpAppEvents(@as(f64, @floatFromInt(timeout_ms)) / 1000.0);
             continue;
         }
+        // Layout can resize a surface and end synchronized output. Check the
+        // resulting visible surfaces before taking a DXGI slot or counting a
+        // frame. The reader wakes us when a split PTY frame finishes.
+        const padding: f32 = 10;
+        const titlebar_offset = syncWindowTitlebarHeight(win);
+        const left_panels_w = leftPanelsWidth();
+        const right_panels_w = rightPanelsWidthForWindow(fb_width);
+        const top_padding: f32 = padding + titlebar_offset;
+        const content_x: i32 = @intFromFloat(left_panels_w + padding);
+        const content_y: i32 = @intFromFloat(top_padding);
+        const content_w: i32 = @intFromFloat(@as(f32, @floatFromInt(fb_width)) - left_panels_w - right_panels_w - padding * 2);
+        const content_h: i32 = @intFromFloat(@as(f32, @floatFromInt(fb_height)) - top_padding - padding);
+        const frame_tab = activeTab();
+        const split_count = if (frame_tab) |tb|
+            computeSplitLayout(tb, content_x, content_y, content_w, content_h, font.cell_width, font.cell_height)
+        else
+            0;
+        if (frame_tab) |tb| {
+            if (tb.kind == .terminal and synchronizedOutputPendingForVisibleSplits(split_count)) {
+                window_backend.pumpAppEvents(@as(f64, @floatFromInt(render_gate.MIN_TIMEOUT_MS)) / 1000.0);
+                continue;
+            }
+        }
         if (blink.due) g_gate_last_blink_render = gate_now;
 
         frame_timing.beginFrame();
@@ -8926,12 +8948,6 @@ fn runMainLoop(self: *AppWindow) !void {
         frame_timing.endStage(.atlas_sync, atlas_sync_stage);
         const draw_stage = frame_timing.beginStage();
 
-        // Render padding constants - used for content area and titlebar positioning
-        const padding: f32 = 10;
-        const titlebar_offset = syncWindowTitlebarHeight(win);
-        const left_panels_w = leftPanelsWidth();
-        const right_panels_w = rightPanelsWidthForWindow(fb_width);
-        const top_padding: f32 = padding + titlebar_offset;
         logFrameGeometryIfChanged(win, fb_width, fb_height, titlebar_offset);
         {
             const perf = ui_perf.begin("appwindow.browser_panel_sync");
@@ -8939,25 +8955,11 @@ fn runMainLoop(self: *AppWindow) !void {
             browser_panel.sync(window_backend.nativeHandle(win), fb_width, fb_height, titlebar_offset, left_panels_w, browserPanelRightOffset(), overlays.anyBlockingOverlayVisible());
         }
 
-        if (activeTab()) |active_tab| {
-            // Compute split layout for the active tab
-            const content_x: i32 = @intFromFloat(left_panels_w + padding);
-            const content_y: i32 = @intFromFloat(top_padding);
-            const content_w: i32 = @intFromFloat(@as(f32, @floatFromInt(fb_width)) - left_panels_w - right_panels_w - padding * 2);
-            const content_h: i32 = @intFromFloat(@as(f32, @floatFromInt(fb_height)) - top_padding - padding);
-            const split_count = computeSplitLayout(active_tab, content_x, content_y, content_w, content_h, font.cell_width, font.cell_height);
+        if (frame_tab) |active_tab| {
             remote_sync.syncLayout(remoteSyncHost(), allocator);
             control_api.syncPanes(allocator);
             control_api.syncUiState(allocator);
             syncImeCaretPosition(win, split_count);
-            if (active_tab.kind != .ai_chat and active_tab.kind != .ai_history and active_tab.kind != .memory_center and active_tab.kind != .conversation_center and active_tab.kind != .skill_center and active_tab.kind != .port_forwarding and active_tab.kind != .settings and active_tab.kind != .password_store and active_tab.kind != .sync and synchronizedOutputPendingForVisibleSplits(split_count)) {
-                // Block instead of spinning at ~1kHz: the IO thread posts a
-                // wakeup when the application ends synchronized output (or new
-                // output arrives), and the timeout bounds the watchdog check.
-                window_backend.pumpAppEvents(@as(f64, @floatFromInt(render_gate.MIN_TIMEOUT_MS)) / 1000.0);
-                frame_timing.abortFrame();
-                continue;
-            }
 
             // Every branch below snapshots terminal state, so consume the PTY
             // dirty flags first: output processed after this point re-arms the

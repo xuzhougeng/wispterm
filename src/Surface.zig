@@ -1573,8 +1573,9 @@ pub fn noteSynchronizedOutputMode(self: *Surface, enabled: bool) void {
     if (enabled) {
         self.sync_output_state.start(std.time.milliTimestamp());
     } else {
+        // The snapshot skips an open batch and leaves the VT damage intact.
+        // Its closing marker only needs to schedule that accumulated damage.
         self.sync_output_state.end();
-        self.surface_renderer.force_rebuild = true;
     }
     self.dirty.store(true, .release);
 }
@@ -1608,7 +1609,6 @@ pub fn synchronizedOutputPendingLocked(self: *Surface) bool {
         .pending => true,
         .expired => expired: {
             self.terminal.modes.set(.synchronized_output, false);
-            self.surface_renderer.force_rebuild = true;
             self.dirty.store(true, .release);
             break :expired false;
         },

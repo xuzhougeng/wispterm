@@ -54,7 +54,10 @@ test "main loop consumes surface dirty once, before any terminal snapshot" {
     const consume = try indexOrFail(loop, "consumeTabSurfaceDirty(active_tab)");
     // After the synchronized-output deferral, which keeps dirty latched so the
     // watchdog is re-polled on the next iteration...
-    try std.testing.expect(try indexOrFail(loop, "synchronizedOutputPendingForVisibleSplits(") < consume);
+    const defer_sync = try indexOrFail(loop, "synchronizedOutputPendingForVisibleSplits(");
+    const wait = try indexOrFail(loop, "gpu.Context.waitForFrameSlot()");
+    try std.testing.expect(defer_sync < wait);
+    try std.testing.expect(wait < consume);
     // ...and before the first branch that copies terminal state into cells.
     try std.testing.expect(consume < try indexOrFail(loop, "cell_renderer.updateTerminalCells"));
 }

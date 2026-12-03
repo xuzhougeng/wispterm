@@ -65,3 +65,48 @@ test "updateTerminalCellsForSurface: new terminal output rebuilds" {
     try std.testing.expect(cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true));
     try std.testing.expect(!cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true));
 }
+
+test "synchronized PTY frames preserve row damage and wake at the closing byte" {
+    const allocator = std.testing.allocator;
+    var surface: Surface = undefined;
+    try initTestSurface(&surface, allocator);
+    defer surface.terminal.deinit(allocator);
+    surface.surface_renderer = Renderer.init(&surface);
+    const rend = &surface.surface_renderer;
+    defer rend.deinit();
+    surface.vt_stream = Surface.VtStream.initAlloc(allocator, Surface.VtHandler.init(&surface.terminal, &surface));
+    defer surface.vt_stream.deinit();
+    surface.wispterm_image_osc_state = .ground;
+    surface.sync_output_state = .{};
+    surface.dirty = std.atomic.Value(bool).init(false);
+    cell_renderer.g_current_render_surface = &surface;
+    defer cell_renderer.g_current_render_surface = null;
+
+    surface.feedVtWithWispTermImageFallback("\x1b[2;1H");
+    try std.testing.expect(cell_renderer.updateTerminalCells(rend, &surface.terminal));
+    // One PTY read, with the reset as its final byte. Empty frames wake the
+    // loop but have no cells to snapshot.
+    surface.feedVtWithWispTermImageFallback("\x1b[?2026h\x1b[?2026l");
+    try std.testing.expect(surface.takeSynchronizedFrameEndedLocked());
+    try std.testing.expect(!surface.takeSynchronizedFrameEndedLocked());
+    try std.testing.expect(!cell_renderer.updateTerminalCells(rend, &surface.terminal));
+
+    // The reader receives a row edit and a partial closing CSI. The loop
+    // may already have consumed dirty when it tries to take its snapshot.
+    surface.feedVtWithWispTermImageFallback("\x1b[?2026hX\r\x1b[?202");
+    try std.testing.expect(surface.synchronizedOutputPendingLocked());
+    try std.testing.expect(!surface.takeSynchronizedFrameEndedLocked());
+    surface.dirty.store(false, .release);
+    try std.testing.expect(!cell_renderer.updateTerminalCells(rend, &surface.terminal));
+    try std.testing.expect(surface.dirty.load(.acquire));
+    try std.testing.expect(rend.snap.items[10].codepoint != 'X');
+
+    surface.feedVtWithWispTermImageFallback("6l");
+    try std.testing.expect(surface.takeSynchronizedFrameEndedLocked());
+    try std.testing.expect(!surface.synchronizedOutputPendingLocked());
+    try std.testing.expect(cell_renderer.updateTerminalCells(rend, &surface.terminal));
+    try std.testing.expect(rend.rebuild_rows_only);
+    try std.testing.expectEqual(@as(usize, 1), rend.rebuild_row_start);
+    try std.testing.expectEqual(@as(usize, 2), rend.rebuild_row_end);
+    try std.testing.expectEqual(@as(u32, 'X'), rend.snap.items[10].codepoint);
+}

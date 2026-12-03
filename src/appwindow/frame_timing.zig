@@ -83,10 +83,6 @@ pub fn endStage(stage: Stage, started_ns: i128) void {
     }
 }
 
-pub fn abortFrame() void {
-    g_current = null;
-}
-
 pub fn finishFrame() void {
     const sample = g_current orelse return;
     g_current = null;
