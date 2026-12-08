@@ -126,6 +126,92 @@ pub fn sidebarHeaderLayout(
     };
 }
 
+/// Scroll position of the sidebar tab list, in whole rows.
+///
+/// The list scrolls a row at a time rather than by pixels, so a row is never
+/// cut by the header above it and the renderer needs no clip rectangle. The
+/// renderer calls `sync` once per frame with the current geometry; input reads
+/// `first_row` for hit-testing and calls `scrollBy` for the wheel.
+pub const SidebarScroll = struct {
+    /// Index of the tab drawn in the first row of the list.
+    first_row: usize = 0,
+    /// Rows that fit completely in the list, as of the last `sync`.
+    full_rows: usize = 1,
+    tab_count: usize = 0,
+    /// Active tab the list was last scrolled to, so a wheel scroll away from
+    /// it sticks until the active tab changes.
+    revealed_active: ?usize = null,
+
+    /// Rows of height `row_h` that fit completely in a list `list_h` tall.
+    /// Never less than one, so the list can always show the active tab.
+    pub fn fullRowsFor(list_h: f32, row_h: f32) usize {
+        if (row_h <= 0 or list_h < row_h) return 1;
+        return @intFromFloat(@floor(list_h / row_h));
+    }
+
+    pub fn maxFirstRow(self: SidebarScroll) usize {
+        return self.tab_count -| self.full_rows;
+    }
+
+    pub fn overflows(self: SidebarScroll) bool {
+        return self.maxFirstRow() > 0;
+    }
+
+    /// Record this frame's geometry, keep the offset in range, and scroll the
+    /// active tab into view when it (or the tab count) changed.
+    pub fn sync(self: *SidebarScroll, tab_count: usize, full_rows: usize, active: usize) void {
+        const count_changed = tab_count != self.tab_count;
+        self.tab_count = tab_count;
+        self.full_rows = @max(@as(usize, 1), full_rows);
+        if (count_changed or self.revealed_active != active) {
+            self.revealed_active = active;
+            self.reveal(active);
+        }
+        self.first_row = @min(self.first_row, self.maxFirstRow());
+    }
+
+    /// Scroll by `rows` (positive moves down the list). Returns true when the
+    /// offset changed.
+    pub fn scrollBy(self: *SidebarScroll, rows: isize) bool {
+        const max_first: isize = @intCast(self.maxFirstRow());
+        const current: isize = @intCast(@min(self.first_row, self.maxFirstRow()));
+        const next: usize = @intCast(std.math.clamp(current +| rows, 0, max_first));
+        if (next == self.first_row) return false;
+        self.first_row = next;
+        return true;
+    }
+
+    /// Scroll the least distance that puts tab `idx` in a fully visible row.
+    pub fn reveal(self: *SidebarScroll, idx: usize) void {
+        if (idx >= self.tab_count) return;
+        if (idx < self.first_row) {
+            self.first_row = idx;
+        } else if (idx >= self.first_row + self.full_rows) {
+            self.first_row = idx + 1 - self.full_rows;
+        }
+        self.first_row = @min(self.first_row, self.maxFirstRow());
+    }
+};
+
+pub const SidebarScrollThumb = struct { top_px: f32, h: f32 };
+
+/// Position indicator for an overflowing tab list, in pixels from the top of
+/// the window. Null when every tab fits.
+pub fn sidebarScrollThumb(scroll: SidebarScroll, list_top_px: f32, window_height: f32) ?SidebarScrollThumb {
+    if (!scroll.overflows()) return null;
+    const track_h = window_height - list_top_px;
+    if (track_h <= 0) return null;
+    const count: f32 = @floatFromInt(scroll.tab_count);
+    const h = @max(@min(track_h, 12.0), track_h * @as(f32, @floatFromInt(scroll.full_rows)) / count);
+    const travel = track_h - h;
+    const frac = @as(f32, @floatFromInt(scroll.first_row)) / @as(f32, @floatFromInt(scroll.maxFirstRow()));
+    return .{ .top_px = list_top_px + travel * @min(1.0, frac), .h = h };
+}
+
+pub fn sidebarListTop(titlebar_h: f32, header_h: f32) f32 {
+    return titlebar_h + header_h + SIDEBAR_TAB_LIST_TOP_GAP;
+}
+
 pub const SidebarTabRowLayout = struct {
     row_top_px: f32,
     row_y: f32,
@@ -210,7 +296,8 @@ pub fn sidebarTabRowLayout(
     header_h: f32,
     row_h_full: f32,
     sidebar_w: f32,
-    tab_idx: usize,
+    /// Row of the list the tab is drawn in: its index minus the scroll offset.
+    row_slot: usize,
     number_x: f32,
     number_w: f32,
     close_btn_w: f32,
@@ -219,8 +306,8 @@ pub fn sidebarTabRowLayout(
     agent_badge_w: f32,
     show_bell: bool,
 ) ?SidebarTabRowLayout {
-    const list_top_px = titlebar_h + header_h + SIDEBAR_TAB_LIST_TOP_GAP;
-    const row_top_px = list_top_px + @as(f32, @floatFromInt(tab_idx)) * row_h_full;
+    const list_top_px = sidebarListTop(titlebar_h, header_h);
+    const row_top_px = list_top_px + @as(f32, @floatFromInt(row_slot)) * row_h_full;
     if (row_top_px >= window_height) return null;
 
     const row_h = @min(row_h_full, window_height - row_top_px);
@@ -510,6 +597,79 @@ test "sidebarTabRowLayout clips bottom row and reports offscreen rows" {
         @as(?SidebarTabRowLayout, null),
         sidebarTabRowLayout(160, 30, 40, 32, 200, 3, 14, 24, 36, 18, false, 0, false),
     );
+}
+
+test "SidebarScroll keeps the offset in range and scrolls by rows" {
+    var s: SidebarScroll = .{};
+    s.sync(30, 10, 0);
+    try std.testing.expect(s.overflows());
+    try std.testing.expectEqual(@as(usize, 20), s.maxFirstRow());
+
+    try std.testing.expect(!s.scrollBy(-3)); // already at the top
+    try std.testing.expect(s.scrollBy(3));
+    try std.testing.expectEqual(@as(usize, 3), s.first_row);
+    try std.testing.expect(s.scrollBy(100));
+    try std.testing.expectEqual(@as(usize, 20), s.first_row);
+    try std.testing.expect(!s.scrollBy(1)); // already at the bottom
+
+    // A taller window shows more rows: the offset is pulled back in range.
+    s.sync(30, 25, 0);
+    try std.testing.expectEqual(@as(usize, 5), s.first_row);
+    // Everything fits: no overflow, nothing to scroll.
+    s.sync(30, 40, 0);
+    try std.testing.expectEqual(@as(usize, 0), s.first_row);
+    try std.testing.expect(!s.overflows());
+    try std.testing.expect(!s.scrollBy(3));
+}
+
+test "SidebarScroll reveals the active tab only when it changes" {
+    var s: SidebarScroll = .{};
+    s.sync(30, 10, 0);
+    try std.testing.expectEqual(@as(usize, 0), s.first_row);
+
+    // Switching to a tab below the list scrolls it to the last full row.
+    s.sync(30, 10, 14);
+    try std.testing.expectEqual(@as(usize, 5), s.first_row);
+
+    // Scrolling away with the wheel sticks while the active tab is unchanged.
+    try std.testing.expect(s.scrollBy(10));
+    s.sync(30, 10, 14);
+    try std.testing.expectEqual(@as(usize, 15), s.first_row);
+
+    // Switching to a tab above the list scrolls it to the first row.
+    s.sync(30, 10, 2);
+    try std.testing.expectEqual(@as(usize, 2), s.first_row);
+
+    // A new tab at the end (count and active both change) is revealed.
+    s.sync(31, 10, 30);
+    try std.testing.expectEqual(@as(usize, 21), s.first_row);
+
+    // Closing tabs at the end keeps the offset in range.
+    s.sync(12, 10, 11);
+    try std.testing.expectEqual(@as(usize, 2), s.first_row);
+}
+
+test "SidebarScroll.fullRowsFor counts whole rows, at least one" {
+    try std.testing.expectEqual(@as(usize, 3), SidebarScroll.fullRowsFor(100, 32));
+    try std.testing.expectEqual(@as(usize, 1), SidebarScroll.fullRowsFor(10, 32));
+    try std.testing.expectEqual(@as(usize, 1), SidebarScroll.fullRowsFor(-5, 32));
+    try std.testing.expectEqual(@as(usize, 1), SidebarScroll.fullRowsFor(100, 0));
+}
+
+test "sidebarScrollThumb spans the track in proportion to the visible rows" {
+    var s: SidebarScroll = .{};
+    s.sync(10, 20, 0);
+    try std.testing.expectEqual(@as(?SidebarScrollThumb, null), sidebarScrollThumb(s, 100, 500));
+
+    s.sync(40, 10, 0);
+    const top = sidebarScrollThumb(s, 100, 500).?;
+    try std.testing.expectEqual(@as(f32, 100), top.top_px);
+    try std.testing.expectEqual(@as(f32, 100), top.h);
+
+    _ = s.scrollBy(100);
+    const bottom = sidebarScrollThumb(s, 100, 500).?;
+    try std.testing.expectEqual(@as(f32, 400), bottom.top_px);
+    try std.testing.expectEqual(@as(f32, 500), bottom.top_px + bottom.h);
 }
 
 test "sidebarTabRowLayout clamps title width in narrow sidebars" {
