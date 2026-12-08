@@ -20,6 +20,7 @@ const cell_renderer = AppWindow.cell_renderer;
 const font_backend = @import("../platform/font_backend.zig");
 const window_backend = @import("../platform/window_backend.zig");
 const agent_detector = @import("../terminal_agents/detector.zig");
+const mouse_wheel_scroll = @import("../input/mouse_wheel_scroll.zig");
 const update_pill_state = @import("../update_pill_state.zig");
 const i18n = @import("../i18n.zig");
 const primitives = @import("overlays/primitives.zig");
@@ -56,6 +57,12 @@ pub fn titlebarLeftReserved() f32 {
     return @round(TITLEBAR_LEFT_RESERVED_LOGICAL * scale);
 }
 pub threadlocal var g_sidebar_width: f32 = SIDEBAR_WIDTH;
+/// Scroll position of the sidebar tab list. Owned here with the rest of the
+/// sidebar geometry: `renderSidebar` syncs it each frame, input reads it for
+/// hit-testing and scrolls it with the wheel.
+threadlocal var g_sidebar_scroll: titlebar_layout.SidebarScroll = .{};
+/// Carries sub-row wheel deltas (precision touchpads) between events.
+threadlocal var g_sidebar_wheel: mouse_wheel_scroll.Accumulator = .{};
 /// Per-window `window-show-toolbar` reveal state (see toolbar_reveal.zig).
 threadlocal var g_toolbar_reveal: toolbar_reveal.State = .{};
 
@@ -89,6 +96,30 @@ fn toolbarOpacity() f32 {
 
 pub fn sidebarWidth() f32 {
     return if (tab.g_sidebar_visible) g_sidebar_width else 0;
+}
+
+/// Tab drawn in the first row of the sidebar list.
+pub fn sidebarFirstRow() usize {
+    return g_sidebar_scroll.first_row;
+}
+
+/// Scroll the sidebar tab list by one wheel delta (positive = towards the first
+/// tab). Returns true when the list moved and needs a repaint.
+pub fn sidebarScrollWheel(delta: i16) bool {
+    const rows = g_sidebar_wheel.feed(delta);
+    if (rows == 0) return false;
+    return g_sidebar_scroll.scrollBy(-rows);
+}
+
+/// Give the sidebar tab list this frame's geometry: `full_rows` rows fit in
+/// the list, `active` is the active tab. Called by `renderSidebar`.
+pub fn syncSidebarScroll(tab_count: usize, full_rows: usize, active: usize) void {
+    g_sidebar_scroll.sync(tab_count, full_rows, active);
+}
+
+/// Scroll the sidebar tab list so tab `tab_idx` is in view.
+pub fn sidebarRevealTab(tab_idx: usize) void {
+    g_sidebar_scroll.reveal(tab_idx);
 }
 
 pub fn sidebarRowHeight() f32 {
@@ -707,14 +738,23 @@ pub fn renderSidebar(window_width: f32, window_height: f32, titlebar_h: f32) voi
     const number_x: f32 = 14;
     const number_w = sidebarTabNumberWidth();
 
-    for (0..tab.g_tab_count) |tab_idx| {
+    const list_top_px = titlebar_layout.sidebarListTop(titlebar_h, header_h);
+    syncSidebarScroll(
+        tab.g_tab_count,
+        titlebar_layout.SidebarScroll.fullRowsFor(window_height - list_top_px, row_h_full),
+        active_tab_state.g_active_tab,
+    );
+    const first_row = g_sidebar_scroll.first_row;
+
+    for (first_row..tab.g_tab_count) |tab_idx| {
+        const row_slot = tab_idx - first_row;
         const base_row = titlebar_layout.sidebarTabRowLayout(
             window_height,
             titlebar_h,
             header_h,
             row_h_full,
             sidebar_w,
-            tab_idx,
+            row_slot,
             number_x,
             number_w,
             tab.TAB_CLOSE_BTN_W,
@@ -760,7 +800,7 @@ pub fn renderSidebar(window_width: f32, window_height: f32, titlebar_h: f32) voi
             header_h,
             row_h_full,
             sidebar_w,
-            tab_idx,
+            row_slot,
             number_x,
             number_w,
             tab.TAB_CLOSE_BTN_W,
@@ -851,6 +891,12 @@ pub fn renderSidebar(window_width: f32, window_height: f32, titlebar_h: f32) voi
         tab.g_tab_text_x_end[tab_idx] = text_end;
         tab.g_tab_text_y_start[tab_idx] = row.row_top_px;
         tab.g_tab_text_y_end[tab_idx] = row.row_top_px + row.row_h;
+    }
+
+    // Position indicator: the only cue that tabs continue past the window.
+    if (titlebar_layout.sidebarScrollThumb(g_sidebar_scroll, list_top_px, window_height)) |thumb| {
+        const thumb_w: f32 = 3;
+        ui_pipeline.fillQuad(sidebar_w - thumb_w - 2, window_height - thumb.top_px - thumb.h, thumb_w, thumb.h, blend(bg, fg, 0.32));
     }
 }
 

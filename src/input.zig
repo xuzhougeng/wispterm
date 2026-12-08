@@ -1685,6 +1685,52 @@ test "input: terminal viewport mouse wheel scroll requests a repaint" {
     try std.testing.expect(!AppWindow.g_cells_valid);
 }
 
+test "input: mouse wheel over the tab sidebar scrolls an overflowing tab list" {
+    try skipUnlessInputRendererShard();
+    // Regression (#737): the wheel was swallowed over the sidebar and the tab
+    // list had no scroll offset, so tabs past the window height were out of
+    // reach of the mouse.
+    const previous_sidebar = tab.g_sidebar_visible;
+    const previous_tab_count = tab.g_tab_count;
+    const previous_whats_new_visible = overlays.whatsNewVisible();
+    defer {
+        tab.g_sidebar_visible = previous_sidebar;
+        tab.g_tab_count = previous_tab_count;
+        titlebar.syncSidebarScroll(0, 1, 0);
+        if (previous_whats_new_visible) overlays.showWhatsNew() else overlays.hideWhatsNew();
+    }
+
+    tab.g_sidebar_visible = true;
+    tab.g_tab_count = 30;
+    overlays.hideWhatsNew();
+    // 30 tabs, 5 rows fit: what renderSidebar reports for a short window.
+    titlebar.syncSidebarScroll(30, 5, 0);
+    try std.testing.expectEqual(@as(usize, 0), titlebar.sidebarFirstRow());
+
+    const list_y: i32 = @intFromFloat(titlebarHeight() + titlebar.sidebarHeaderHeight() + 6 + titlebar.sidebarRowHeight() / 2);
+
+    // One detent down scrolls three rows and asks for a frame.
+    resetInputRepaintForTest();
+    handleMouseWheel(.{ .delta = -120, .xpos = 20, .ypos = list_y });
+    try std.testing.expectEqual(@as(usize, 3), titlebar.sidebarFirstRow());
+    try std.testing.expect(AppWindow.g_force_rebuild);
+    // The first visible row is now the fourth tab, for clicks and drags alike.
+    try std.testing.expectEqual(@as(?usize, 3), hitTestSidebarTab(20, @floatFromInt(list_y)));
+
+    // Scrolling past the end stops at the last page (30 tabs - 5 rows).
+    for (0..20) |_| handleMouseWheel(.{ .delta = -120, .xpos = 20, .ypos = list_y });
+    try std.testing.expectEqual(@as(usize, 25), titlebar.sidebarFirstRow());
+
+    // At the end there is nothing to draw, so no frame is requested.
+    resetInputRepaintForTest();
+    handleMouseWheel(.{ .delta = -120, .xpos = 20, .ypos = list_y });
+    try std.testing.expect(!AppWindow.g_force_rebuild);
+
+    // One detent up comes back three rows.
+    handleMouseWheel(.{ .delta = 120, .xpos = 20, .ypos = list_y });
+    try std.testing.expectEqual(@as(usize, 22), titlebar.sidebarFirstRow());
+}
+
 test "input: file explorer mouse wheel scroll requests a repaint" {
     try skipUnlessInputRendererShard();
     // Regression: scrolling the file explorer sidebar (Ctrl+Shift+Alt+E) only
@@ -4342,6 +4388,7 @@ fn sidebarLayout() hit_test.SidebarLayout {
         .tab_count = tab.g_tab_count,
         .resize_hit_width = @floatCast(titlebar.SIDEBAR_RESIZE_HIT_WIDTH),
         .close_btn_w = @floatCast(tab.TAB_CLOSE_BTN_W),
+        .first_row = titlebar.sidebarFirstRow(),
     };
 }
 
@@ -4389,6 +4436,8 @@ fn updateSidebarTabDrag(xpos: f64, ypos: f64) bool {
     const target = sidebarTabIndexForDragY(ypos) orelse return true;
     if (target != current and AppWindow.reorderTab(current, target)) {
         g_sidebar_tab_drag_current = target;
+        // Follow the dragged tab past either end of an overflowing list.
+        titlebar.sidebarRevealTab(target);
     }
 
     return true;
@@ -7499,6 +7548,14 @@ fn scrollWideMarkdownTable(
     return true;
 }
 
+/// Wheel over the tab sidebar: scroll an overflowing tab list. The event is
+/// consumed either way, so it never reaches the terminal behind the sidebar.
+fn sidebarWheelEffect(ev: platform_input.MouseWheelEvent) ui_effect.UiEffect {
+    if (!hit_test.sidebarTabList(sidebarLayout(), @floatFromInt(ev.xpos), @floatFromInt(ev.ypos))) return .{ .consumed = true };
+    if (!titlebar.sidebarScrollWheel(ev.delta)) return .{ .consumed = true };
+    return .{ .consumed = true, .needs_rebuild = true };
+}
+
 fn handleMouseWheel(ev: platform_input.MouseWheelEvent) void {
     overlays.startupShortcutsDismiss();
     if (overlays.btwConversationVisible()) {
@@ -7540,7 +7597,10 @@ fn handleMouseWheel(ev: platform_input.MouseWheelEvent) void {
         requestInputRepaint();
         return;
     }
-    if (tab.g_sidebar_visible and ev.xpos >= 0 and ev.xpos < @as(i32, @intFromFloat(titlebar.sidebarWidth()))) return;
+    if (tab.g_sidebar_visible and ev.xpos >= 0 and ev.xpos < @as(i32, @intFromFloat(titlebar.sidebarWidth()))) {
+        applyInputEffect(sidebarWheelEffect(ev));
+        return;
+    }
     if (hitTestBrowserPanel(@floatFromInt(ev.xpos), @floatFromInt(ev.ypos))) return;
     // Scroll in file explorer (beside the sidebar or in the right dock)
     if (fileExplorerRect()) |rect| {

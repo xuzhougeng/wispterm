@@ -12,6 +12,8 @@ pub const SidebarLayout = struct {
     tab_count: usize,
     resize_hit_width: f64, // titlebar.SIDEBAR_RESIZE_HIT_WIDTH
     close_btn_w: f64, // tab.TAB_CLOSE_BTN_W
+    /// Tab drawn in the first row of the list (titlebar.sidebarFirstRow()).
+    first_row: usize = 0,
 };
 
 pub const PANEL_HEADER_CLOSE_BTN_W: f64 = 32;
@@ -45,21 +47,30 @@ pub fn sidebarTabAt(l: SidebarLayout, x: f64, y: f64) ?usize {
     const top = listTop(l);
     if (y < top) return null;
     const idx_f = (y - top) / l.row_h;
-    const idx: usize = @intFromFloat(@floor(idx_f));
+    const idx = @as(usize, @intFromFloat(@floor(idx_f))) +| l.first_row;
     if (idx >= l.tab_count) return null;
     return idx;
 }
 
 /// Drag-target row for a given y: clamps to [0, tab_count-1] instead of
-/// returning null, so a drag above/below the list snaps to the ends.
+/// returning null, so a drag below the list snaps to the last tab. A drag above
+/// the list targets the tab just before the first visible one, which walks a
+/// scrolled list upward one row per mouse move.
 pub fn sidebarTabIndexForDragY(l: SidebarLayout, y: f64) ?usize {
     if (!l.visible or l.tab_count == 0) return null;
     const top = listTop(l);
-    if (y < top) return 0;
+    if (y < top) return @min(l.first_row -| 1, l.tab_count - 1);
     const idx_f = (y - top) / l.row_h;
-    const idx_raw: usize = @intFromFloat(@floor(idx_f));
-    if (idx_raw >= l.tab_count) return l.tab_count - 1;
-    return idx_raw;
+    const idx = @as(usize, @intFromFloat(@floor(idx_f))) +| l.first_row;
+    if (idx >= l.tab_count) return l.tab_count - 1;
+    return idx;
+}
+
+/// True if (x, y) is over the sidebar tab list (below the header), where the
+/// wheel scrolls the tabs.
+pub fn sidebarTabList(l: SidebarLayout, x: f64, y: f64) bool {
+    if (!l.visible) return false;
+    return x >= 0 and x < l.width and y >= l.titlebar_h + l.header_h;
 }
 
 /// True if (x, y) falls within the + (new-tab) button in the sidebar header.
@@ -175,6 +186,35 @@ test "sidebarTabIndexForDragY: clamps to ends" {
     var empty = sample;
     empty.tab_count = 0;
     try std.testing.expectEqual(@as(?usize, null), sidebarTabIndexForDragY(empty, 100));
+}
+
+test "scrolled sidebar: rows map to tabs past the offset" {
+    var l = sample;
+    l.tab_count = 30;
+    l.first_row = 10;
+    try std.testing.expectEqual(@as(?usize, 10), sidebarTabAt(l, 10, 76)); // first row
+    try std.testing.expectEqual(@as(?usize, 12), sidebarTabAt(l, 10, 132)); // third row
+    try std.testing.expectEqual(@as(?usize, null), sidebarTabAt(l, 10, 75)); // header
+    try std.testing.expect(sidebarTabCloseButton(l, 170, 80, 10));
+    try std.testing.expect(!sidebarTabCloseButton(l, 170, 80, 0));
+
+    try std.testing.expectEqual(@as(?usize, 11), sidebarTabIndexForDragY(l, 104));
+    try std.testing.expectEqual(@as(?usize, 9), sidebarTabIndexForDragY(l, 0)); // above -> one row up
+    try std.testing.expectEqual(@as(?usize, 29), sidebarTabIndexForDragY(l, 9999)); // below -> last
+
+    l.first_row = 28; // only two tabs left below the offset
+    try std.testing.expectEqual(@as(?usize, 29), sidebarTabAt(l, 10, 104));
+    try std.testing.expectEqual(@as(?usize, null), sidebarTabAt(l, 10, 132));
+}
+
+test "sidebarTabList: below the header, inside the sidebar" {
+    try std.testing.expect(sidebarTabList(sample, 10, 70));
+    try std.testing.expect(sidebarTabList(sample, 10, 5000)); // empty area under the tabs
+    try std.testing.expect(!sidebarTabList(sample, 10, 69)); // header
+    try std.testing.expect(!sidebarTabList(sample, 200, 100)); // outside
+    var hidden = sample;
+    hidden.visible = false;
+    try std.testing.expect(!sidebarTabList(hidden, 10, 100));
 }
 
 test "sidebarPlusButton: top-right header box" {
