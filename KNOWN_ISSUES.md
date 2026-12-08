@@ -47,7 +47,8 @@ console release unless the release explicitly includes `remote/`.
   pair from v1.47.1 onward. WispTerm v1.47.2 with bundled OpenConsole
   (1.24.260512001) displays JPG and PNG previews in unmodified yazi 26.9.1.
   For previews larger than the pane, yazi requests the cell size via CSI 16 t
-  to scale the entire image into view. See [issue #704](https://github.com/xuzhougeng/wispterm/issues/704).
+  to scale the entire image into view; WispTerm answers that query from
+  v1.47.3 onward, and earlier versions crop such previews. See [issue #704](https://github.com/xuzhougeng/wispterm/issues/704).
 
 ### Accepted D3D11 Phase V Environment Matrix Gaps
 
