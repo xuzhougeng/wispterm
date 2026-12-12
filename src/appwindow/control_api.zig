@@ -58,6 +58,9 @@ var g_spawn_handler: ?SpawnFn = null;
 var g_spawn_mutex: app_io.Mutex = .{};
 const SpawnItem = struct { ticket: u32, cwd: []u8, command: []u8, kind: []u8, split: ctl_protocol.SpawnSplit }; // page_allocator-owned
 var g_spawn_queue: std.ArrayListUnmanaged(SpawnItem) = .empty;
+// The UI thread owns this batch while it creates terminals without the
+// mutex. Keep the tickets visible to spawn-result until outcomes are ready.
+var g_spawn_in_flight: []const SpawnItem = &.{};
 var g_spawn_next_ticket: u32 = 1;
 // ponytail: bounded so a wedged UI thread can't grow this without limit; 32
 // queued tab spawns is far past any real burst. Raise if it ever bites.
@@ -225,9 +228,9 @@ fn ctlSpawnResult(ctx: *anyopaque, allocator: std.mem.Allocator, ticket: u32) an
     for (g_spawn_queue.items) |item| {
         if (item.ticket == ticket) return try allocator.dupe(u8, "{\"pending\":true}");
     }
-    // Tickets are handed out before the queue is drained, so a ticket below
-    // the counter that is in neither place was spawned before this process
-    // tracked outcomes, or is simply too old for the ring.
+    for (g_spawn_in_flight) |*item| {
+        if (item.ticket == ticket) return try allocator.dupe(u8, "{\"pending\":true}");
+    }
     return null;
 }
 
@@ -237,10 +240,21 @@ pub fn drainSpawnQueue() void {
     const handler = g_spawn_handler orelse return;
     const a = std.heap.page_allocator;
     g_spawn_mutex.lock();
+    // Every window can drain. Only one may own a batch at a time.
+    if (g_spawn_queue.items.len == 0 or g_spawn_in_flight.len != 0) {
+        g_spawn_mutex.unlock();
+        return;
+    }
     var items = g_spawn_queue; // move ownership out; process unlocked
     g_spawn_queue = .empty;
+    g_spawn_in_flight = items.items;
     g_spawn_mutex.unlock();
-    defer items.deinit(a);
+    defer {
+        g_spawn_mutex.lock();
+        g_spawn_in_flight = &.{};
+        g_spawn_mutex.unlock();
+        items.deinit(a);
+    }
     for (items.items) |item| {
         const surface = handler(.{ .cwd = item.cwd, .command = item.command, .kind = item.kind, .split = item.split });
         recordSpawnOutcome(item.ticket, surface);
@@ -472,6 +486,29 @@ test "ctl surface callbacks reject an unregistered id without dereferencing" {
 }
 
 var g_test_spawn_log: std.ArrayListUnmanaged(u8) = .empty;
+
+test "spawn-result stays pending while the UI handler creates the terminal" {
+    const Handler = struct {
+        var ticket: u32 = 0;
+        var saw_pending = false;
+        fn spawn(_: SpawnRequest) ?*Surface {
+            const a = std.testing.allocator;
+            const result = (ctlSpawnResult(&g_ctl_ctx, a, ticket) catch unreachable) orelse return null;
+            defer a.free(result);
+            saw_pending = std.mem.eql(u8, result, "{\"pending\":true}");
+            return null;
+        }
+    };
+    defer {
+        g_spawn_handler = null;
+        clearSpawnQueue();
+    }
+    setSpawnHandler(Handler.spawn);
+    Handler.ticket = enqueueSpawn("", "", .{}).?;
+    drainSpawnQueue();
+    try std.testing.expect(Handler.saw_pending);
+}
+
 fn testSpawnHandler(req: SpawnRequest) ?*Surface {
     g_test_spawn_log.appendSlice(std.testing.allocator, req.cwd) catch {};
     g_test_spawn_log.append(std.testing.allocator, '|') catch {};
