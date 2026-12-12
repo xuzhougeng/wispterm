@@ -553,9 +553,9 @@ language: i18n.LanguageSetting = .auto,
 /// When true, moving the mouse into a split pane focuses it.
 @"focus-follows-mouse": bool = false,
 
-/// When true, persist tab/split layout and replayable Pi session paths to the
-/// platform config directory on close, then restore them on next launch (unless
-/// CLI args specify otherwise).
+/// Persist the layout and Pi paths on close and restore them on next launch.
+/// Local agent control and session hooks also enable exact Claude Code and
+/// Codex session IDs in the startup snapshot.
 /// Default false: the file is neither written nor read when this is off.
 @"restore-tabs-on-startup": bool = false,
 
@@ -2114,6 +2114,7 @@ const default_config_template =
     \\# quake-mode = false   # toggle_quake controls the top drop-down window
     \\
     \\# Restore the previous tab/split layout (and working dirs) on next launch.
+    \\# With local control and session hooks, also resume local Claude Code and Codex.
     \\# Saved to session.json on close; off by default (file neither read nor written).
     \\# restore-tabs-on-startup = false
     \\

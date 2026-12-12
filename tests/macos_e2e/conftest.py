@@ -23,7 +23,7 @@ if sys.platform != "darwin":
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # macOS uses .app bundle; Linux uses plain binary. Env overrides let CI/dev
 # point at a prebuilt pair without rebuilding via `make test-linux-e2e`.
-APP_BUNDLE = os.path.join(REPO_ROOT, "zig-out", "bin", "WispTerm.app")
+APP_BUNDLE = os.environ.get("WISPTERM_E2E_APP") or os.path.join(REPO_ROOT, "zig-out", "bin", "WispTerm.app")
 LINUX_BINARY = os.environ.get("WISPTERM_E2E_BINARY") or os.path.join(REPO_ROOT, "zig-out", "bin", "wispterm")
 CTL_BINARY = os.environ.get("WISPTERM_E2E_CTL") or os.path.join(REPO_ROOT, "zig-out", "bin", "wisptermctl")
 

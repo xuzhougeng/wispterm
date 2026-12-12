@@ -50,6 +50,7 @@ English | [简体中文](README.zh-CN.md)
 - **Agent status badges** and desktop notifications tell you when Claude Code, Codex, Gemini CLI and other agents need input or finish. WispTerm checks OSC 7501 program reports first, then agent hooks, then herdr's screen detection rules (`agent-screen-detection`).
 - **Terminal automation** with [wisptermctl](docs/agent-control.md) lets you run labeled jobs, wait for their exit codes and stream activity as JSON.
 - **Claude Code and Codex** can identify their own pane and coordinate other terminals with the [WispTerm skill and session hooks](docs/agent-control.md#claude-code-and-codex-integration). Install with `wisptermctl skill setup`.
+- **[Program Resume](docs/agent-control.md#program-resume)** reopens local Claude Code and Codex conversations in their original splits and project directories when session hooks, local control and startup restore are enabled. An uncertain match leaves an ordinary shell.
 - **Kitty Graphics protocol** - display inline images and PDFs from remote shells via `imgcat.py` / `pdfcat.py`
 - **Opt-in remote access** - share a session key over a Cloudflare-hosted relay (disabled by default)
 

@@ -685,9 +685,7 @@ test "AppWindow: applyUiEffect maps repaint to dirty globals" {
         g_cells_valid = previous_cells_valid;
     }
 
-    g_force_rebuild = false;
-    g_cells_valid = true;
-
+    markFrameClean();
     applyUiEffect(UiEffect.repaint);
 
     try std.testing.expect(g_force_rebuild);
@@ -702,9 +700,7 @@ test "AppWindow: applyUiEffect none leaves dirty globals unchanged" {
         g_cells_valid = previous_cells_valid;
     }
 
-    g_force_rebuild = false;
-    g_cells_valid = true;
-
+    markFrameClean();
     applyUiEffect(UiEffect.none);
 
     try std.testing.expect(!g_force_rebuild);
@@ -757,8 +753,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
     }
 
     const session = activeSkillCenter() orelse return error.ExpectedSkillCenterTab;
-    g_force_rebuild = false;
-    g_cells_valid = true;
+    markFrameClean();
     try std.testing.expect(skillCenterImport());
     try std.testing.expect(g_force_rebuild);
     try std.testing.expect(!g_cells_valid);
@@ -802,8 +797,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
     skill_path_owned = false;
     session.mutex.unlock();
 
-    g_force_rebuild = false;
-    g_cells_valid = true;
+    markFrameClean();
     try std.testing.expect(!skillCenterOpenPicker(.import_));
     try std.testing.expect(!g_force_rebuild);
     try std.testing.expect(g_cells_valid);
@@ -3725,6 +3719,11 @@ pub fn aiHistoryHandleMousePress(xpos: f64, ypos: f64) bool {
 
 fn markUiDirty() void {
     applyUiEffect(.repaint);
+}
+
+fn markFrameClean() void {
+    g_force_rebuild = false;
+    g_cells_valid = true;
 }
 
 /// Apply a UI-thread effect to AppWindow's legacy dirty flags.
@@ -8618,6 +8617,7 @@ fn runMainLoop(self: *AppWindow) !void {
             const should_try_restore = restore_once and restore_enabled and initial_cwd == null and !recipe_staged;
             const restored = recipe_restored or (should_try_restore and tab.restoreSessionFromFile(
                 allocator,
+                self.app.agent_control_server != null,
                 term_cols,
                 term_rows,
                 g_cursor_style,
@@ -9302,8 +9302,7 @@ fn runMainLoop(self: *AppWindow) !void {
             platform_window_state.settleD3dBringup(allocator);
         }
         recordFrameLatencyIfInputDriven();
-        g_force_rebuild = false;
-        g_cells_valid = true;
+        markFrameClean();
         if (bench_driver.isEnabled()) {
             // Records this frame's pipeline sample, feeds the next VT chunk for
             // the upcoming frame, and advances the scenario schedule. On the

@@ -171,7 +171,7 @@ pub const Server = struct {
                 const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "sessions unavailable");
                 const session = protocol.Session.parse(req.kind, req.session_id) orelse return try protocol.encodeError(self.allocator, "invalid session");
                 if (!protocol.validHexId(req.id, 16) or !protocol.validHexId(req.launch_id, 32) or
-                    !activity.updateSession(req.id, req.launch_id, session, req.cmd == .session_start))
+                    !activity.updateSession(req.id, req.launch_id, session, req.cmd == .session_start, req.cwd))
                     return try protocol.encodeError(self.allocator, "unknown pane launch");
                 return try protocol.encodeOk(self.allocator);
             },

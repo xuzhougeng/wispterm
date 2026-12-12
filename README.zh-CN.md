@@ -47,6 +47,7 @@
 - **AI 历史浏览器** —— 浏览本地、WSL 与 SSH 上的 Codex / Claude Code / Kimi Code / OpenCode 历史，并从原始项目目录恢复会话
 - **终端任务编排** 支持 OSC 7501 状态上报、Agent hook 和读屏兜底。用 [wisptermctl](docs/agent-control.md) 启动带标签的任务、获取退出码并订阅 JSON 事件流。
 - **Claude Code 和 Codex 集成**：运行 `wisptermctl skill setup` 安装 [WispTerm Skill 和会话 Hook](docs/agent-control.md#claude-code-and-codex-integration)，让 Agent 识别自己所在的分屏并协作操作其他终端。
+- **[Program Resume](docs/agent-control.md#program-resume)** 安装会话 Hook 并启用 `agent-control-enabled` 和 `restore-tabs-on-startup` 后，重启时可在原分屏和项目目录续接本地 Claude Code 和 Codex 对话。无法确认会话时只打开普通终端。
 - **Kitty 图形协议** —— 通过 `imgcat.py` / `pdfcat.py` 在远程 shell 中内联显示图片和 PDF
 - **可选的远程访问** —— 通过 Cloudflare 托管的中继分享会话密钥（默认关闭）
 

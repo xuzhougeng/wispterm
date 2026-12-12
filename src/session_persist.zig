@@ -3,6 +3,7 @@ const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_atomic_file = @import("platform/atomic_file.zig");
+const program_resume = @import("terminal_agents/program_resume.zig");
 
 const log = std.log.scoped(.session_persist);
 
@@ -75,6 +76,8 @@ pub const SurfaceSnap = union(enum) {
     pub const LocalShellSnap = struct {
         cwd: ?[]const u8 = null,
         command: ?[]const []const u8 = null,
+        /// Only startup snapshots can carry a live local agent binding.
+        program: ?program_resume.Program = null,
         /// Absolute Pi JSONL session path reported by the companion.
         /// Absent in older snapshots and for ordinary shells.
         pi_session_path: ?[]const u8 = null,
@@ -211,6 +214,51 @@ pub fn normalize(session: *Session) void {
     }
 }
 
+const ProgramIndex = std.AutoHashMapUnmanaged(program_resume.Program.Key, *SurfaceSnap.LocalShellSnap);
+
+/// Check the entire snapshot before opening any PTY so a duplicate in a
+/// later tab can also disqualify the first occurrence.
+pub fn prepareStartupPrograms(allocator: std.mem.Allocator, session: *Session) void {
+    var seen: ProgramIndex = .empty;
+    defer seen.deinit(allocator);
+    for (session.tabs) |*tab| prepareNode(allocator, &seen, &tab.tree);
+}
+
+fn prepareNode(allocator: std.mem.Allocator, seen: *ProgramIndex, node: *NodeSnap) void {
+    switch (node.*) {
+        .split => |split| {
+            prepareNode(allocator, seen, split.left);
+            prepareNode(allocator, seen, split.right);
+        },
+        .leaf => |*leaf| {
+            if (leaf.kind != .terminal or leaf.surface != .local_shell) return;
+            const shell = &leaf.surface.local_shell;
+            const program = shell.program orelse return;
+            shell.program = null;
+            if (shell.pi_launch_kind != .local or shell.pi_session_path != null or shell.command != null) return;
+            const cwd = shell.cwd orelse return;
+            if (!program_resume.validCwd(cwd) or !directoryExists(cwd)) {
+                shell.cwd = null;
+                return;
+            }
+            const key = program.key() orelse return;
+            const entry = seen.getOrPut(allocator, key) catch return;
+            if (entry.found_existing) {
+                entry.value_ptr.*.program = null;
+                return;
+            }
+            entry.value_ptr.* = shell;
+            shell.program = program;
+        },
+    }
+}
+
+fn directoryExists(path: []const u8) bool {
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), path, .{}) catch return false;
+    dir.close(app_io.io());
+    return true;
+}
+
 fn clampRatios(node: *NodeSnap) void {
     switch (node.*) {
         .leaf => {},
@@ -236,6 +284,59 @@ test "session_persist: empty Session compiles and has expected defaults" {
     try std.testing.expectEqual(@as(u32, SCHEMA_VERSION), empty.version);
     try std.testing.expectEqual(@as(u32, 0), empty.active_tab);
     try std.testing.expectEqual(@as(usize, 0), empty.tabs.len);
+}
+
+test "startup programs survive a round trip and reject duplicates across splits and tabs" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = buf[0..try tmp.dir.realPath(app_io.io(), &buf)];
+    const id = "019abcde-1234-7456-a890-123456789abc";
+    const shell: SurfaceSnap.LocalShellSnap = .{
+        .cwd = cwd,
+        .program = .{ .agent = "codex", .session_id = id },
+    };
+    var left: NodeSnap = .{ .leaf = .{ .surface = .{ .local_shell = shell } } };
+    var right = left;
+    right.leaf.surface.local_shell.program.?.agent = "claude_code";
+    var tabs = [_]TabSnap{
+        .{ .tree = .{ .split = .{ .layout = .horizontal, .ratio = 0.5, .left = &left, .right = &right } }, .focused_leaf = 1 },
+        .{ .tree = left },
+        .{ .tree = right },
+    };
+    tabs[1].tree.leaf.surface.local_shell.program.?.session_id = "019ABCDE-1234-7456-A890-123456789ABC";
+    tabs[2].tree.leaf.surface.local_shell.cwd = try std.mem.concat(allocator, u8, &.{ cwd, "/missing" });
+    defer allocator.free(tabs[2].tree.leaf.surface.local_shell.cwd.?);
+    const bytes = try dumpSessionToString(allocator, .{ .tabs = &tabs });
+    defer allocator.free(bytes);
+    var parsed = try loadSessionFromString(allocator, bytes);
+    defer parsed.deinit();
+    prepareStartupPrograms(allocator, &parsed.value);
+    const result = parsed.value.tabs;
+    try std.testing.expectEqual(1, result[0].focused_leaf);
+    try std.testing.expect(result[0].tree.split.left.leaf.surface.local_shell.program == null);
+    try std.testing.expect(result[1].tree.leaf.surface.local_shell.program == null);
+    const claude = result[0].tree.split.right.leaf.surface.local_shell.program.?;
+    try std.testing.expectEqualStrings("claude_code", claude.agent);
+    try std.testing.expectEqualStrings(id, claude.session_id);
+    try std.testing.expect(result[2].tree.leaf.surface.local_shell.program == null);
+    try std.testing.expect(result[2].tree.leaf.surface.local_shell.cwd == null);
+}
+
+test "legacy and malformed optional program metadata keep the ordinary terminal" {
+    const allocator = std.testing.allocator;
+    var loaded = try loadSessionFromString(allocator,
+        \\{"version":2,"tabs":[
+        \\ {"tree":{"leaf":{"surface":{"local_shell":{}}}}},
+        \\ {"tree":{"leaf":{"surface":{"local_shell":{"program":"codex --last"}}}}},
+        \\ {"tree":{"leaf":{"surface":{"local_shell":{"program":{"agent":"codex","session_id":7}}}}}}
+        \\]}
+    );
+    defer loaded.deinit();
+    prepareStartupPrograms(allocator, &loaded.value);
+    try std.testing.expectEqual(3, loaded.value.tabs.len);
+    for (loaded.value.tabs) |tab| try std.testing.expect(tab.tree.leaf.surface.local_shell.program == null);
 }
 
 test "session_persist: round-trip simple local-shell session via JSON" {

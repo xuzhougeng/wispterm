@@ -91,6 +91,80 @@ def test_skill_hooks_bind_only_the_launching_pane(isolated_ctl):
     assert skill("remove") == skill("remove")
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses macOS application termination")
+@pytest.mark.parametrize("shell_path,profile", [("/bin/sh", ".profile"), ("/bin/zsh", ".zshrc")])
+def test_program_resume_across_normal_quit(tmp_path, shell_path, profile):
+    """Exercise real hooks, shutdown and fresh PTYs without invoking a user's agents."""
+    AppKit = pytest.importorskip("AppKit")
+    if not Path(APP_BUNDLE).is_dir() or not Path(CTL_BINARY).is_file():
+        pytest.skip("build macos-app and wisptermctl first")
+    from .driver.macos import MacDriver
+
+    settings = "restore-tabs-on-startup = true\nconfirm-close-running-program = false\n"
+    cases = [
+        ("codex", "019abcde-1234-7456-a890-123456789abc", "codex", "resume"),
+        ("claude_code", "cbcc39a0-2005-44c4-9f2c-c22f3e6e3aca", "claude", "--resume"),
+    ]
+
+    def split_panes(ctl):
+        # Node storage order can change when rebuilding the tree.
+        panes = ctl.panes()["tabs"][0]["surfaces"]
+        if len(panes) == 2:
+            return sorted(panes, key=lambda pane: pane["x"])
+
+    driver = MacDriver(APP_BUNDLE, CTL_BINARY)
+    with driver.visual_window(extra_config=settings):
+        ctl = driver.ctl
+        ctl.spawn(split="right")
+        panes = wait_until(lambda: split_panes(ctl), timeout=5)
+        focus = [pane["focused"] for pane in panes]
+        for pane, (agent, sid, exe, _) in zip(panes, cases):
+            cwd = tmp_path / f"{exe} project"
+            cwd.mkdir()
+            payload = json.dumps(dict(hook_event_name="SessionStart", session_id=sid, cwd=str(cwd)))
+            script = (f"printf %s {shlex.quote(payload)} | {shlex.quote(CTL_BINARY)} "
+                      f"skill hook {agent}; read -r answer")
+            ctl._run(["send-text", "-t", pane["id"], "--submit", script])
+
+            def bound():
+                return json.loads(ctl._run(["agent-state", "-t", pane["id"]])).get("agentSession")
+
+            assert wait_until(bound, timeout=5) == {"app": agent, "id": sid}
+
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(driver.pid)
+        assert app and app.terminate()
+        path = Path(driver._config_dir()) / "session.json"
+        wait_until(path.exists, timeout=10)
+        snapshot = path.read_bytes()
+        split = json.loads(snapshot)["tabs"][0]["tree"]["split"]
+        for side, (agent, sid, exe, _) in zip(("left", "right"), cases):
+            shell = split[side]["leaf"]["surface"]["local_shell"]
+            assert shell["program"] == {"agent": agent, "session_id": sid}
+            assert shell["cwd"] == str(tmp_path / f"{exe} project")
+            assert not shell.get("command")
+
+    # A separate HOME rules out reusing the first process's in-memory state.
+    driver = MacDriver(APP_BUNDLE, CTL_BINARY)
+    home = Path(driver.home)
+    config = Path(driver._config_dir())
+    config.mkdir(parents=True)
+    (config / "session.json").write_bytes(snapshot)
+    (home / profile).write_text('export PATH="$HOME:/usr/bin:/bin"\n')
+    for _, _, exe, _ in cases:
+        stub = home / exe
+        stub.write_text('#!/bin/sh\nprintf "started %s %s\\n" "$1" "$2" > "$PWD/resumed"\n'
+                        'printf "stub-%s\\n" "$2"\n')
+        stub.chmod(0o755)
+    with driver.visual_window(extra_config=settings + f"shell = {shell_path}\nenv = PATH={home}:/usr/bin:/bin\n"):
+        panes = wait_until(lambda: split_panes(driver.ctl), timeout=5)
+        assert [pane["focused"] for pane in panes] == focus
+        for pane, (_, sid, exe, verb) in zip(panes, cases):
+            marker = tmp_path / f"{exe} project" / "resumed"
+            wait_until(marker.exists, timeout=5)
+            assert marker.read_text() == f"started {verb} {sid}\n"
+            driver.ctl.wait_for(pane["id"], f"stub-{sid}")
+
+
 def event_lines(proc):
     pending = b""
     while True:

@@ -14,6 +14,7 @@ const input_key = @import("../input/key.zig");
 const remote_hub = @import("../remote_hub.zig");
 const ctl_activity = &@import("../ctl/activity.zig").shared;
 const session_persist = @import("../session_persist.zig");
+const program_resume = @import("program_resume.zig");
 const recipe_store = @import("../recipe/store.zig");
 const ai_chat = @import("../assistant/conversation/session.zig");
 const ai_history_session = @import("../terminal_agents/sessions/session.zig");
@@ -2292,6 +2293,12 @@ test "snapshotActiveIndex follows the active tab past skipped tabs" {
 /// Walk all live tabs and build a complete Session POD. Caller owns the
 /// returned ArenaAllocator; deinit it after the Session is no longer needed.
 pub fn collectSessionSnapshot(arena: *std.heap.ArenaAllocator) !session_persist.Session {
+    return collectSnapshot(arena, .layout);
+}
+
+const SnapshotPurpose = enum { layout, startup };
+
+fn collectSnapshot(arena: *std.heap.ArenaAllocator, purpose: SnapshotPurpose) !session_persist.Session {
     const alloc = arena.allocator();
     if (g_tab_count == 0) return error.NoTabs;
 
@@ -2308,6 +2315,9 @@ pub fn collectSessionSnapshot(arena: *std.heap.ArenaAllocator) !session_persist.
         if (g_tabs[i]) |t| {
             if (t.tmux_window_id != null) continue;
             tabs[written] = snapshotTab(alloc, t) catch continue;
+            if (purpose == .startup and t.kind == .terminal) {
+                program_resume.capture(alloc, &t.tree, &tabs[written].tree);
+            }
             written += 1;
         }
     }
@@ -2327,7 +2337,7 @@ pub fn dumpSessionToFile(allocator: std.mem.Allocator) void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
 
-    const session = collectSessionSnapshot(&arena) catch |err| {
+    const session = collectSnapshot(&arena, .startup) catch |err| {
         std.debug.print("dumpSessionToFile: collect failed: {}\n", .{err});
         return;
     };
@@ -2349,6 +2359,7 @@ pub fn dumpSessionToFile(allocator: std.mem.Allocator) void {
 /// Caller passes the same cols/rows/cursor that openDefaultTab would use.
 pub fn restoreSessionFromFile(
     allocator: std.mem.Allocator,
+    agent_control_active: bool,
     cols: u16,
     rows: u16,
     cursor_style: CursorStyle,
@@ -2361,8 +2372,10 @@ pub fn restoreSessionFromFile(
     defer loaded.deinit();
 
     session_persist.normalize(&loaded.value);
+    session_persist.prepareStartupPrograms(allocator, &loaded.value);
 
-    const result = restoreParsedSession(allocator, &loaded.value, cols, rows, cursor_style, cursor_blink);
+    const purpose: SnapshotPurpose = if (agent_control_active) .startup else .layout;
+    const result = restoreParsedSession(allocator, &loaded.value, purpose, cols, rows, cursor_style, cursor_blink);
     return result.any();
 }
 
@@ -2385,8 +2398,8 @@ pub const RestoreResult = struct {
 /// from restoreSessionFromFile: the file is never renamed to .bak when
 /// corrupt (recipes are user data, not the startup session), and local-shell
 /// cwds that no longer exist on this machine are dropped to the default
-/// directory instead of spawning a broken shell. Both differences are
-/// recipe-only; the startup-restore behavior above is unchanged.
+/// directory instead of spawning a broken shell. Recipes never run a saved
+/// Claude Code or Codex session, including when importing startup JSON.
 pub fn restoreSessionFromPath(
     allocator: std.mem.Allocator,
     path: []const u8,
@@ -2403,12 +2416,13 @@ pub fn restoreSessionFromPath(
 
     _ = recipe_store.dropMissingLocalCwds(&loaded.value);
 
-    return restoreParsedSession(allocator, &loaded.value, cols, rows, cursor_style, cursor_blink);
+    return restoreParsedSession(allocator, &loaded.value, .layout, cols, rows, cursor_style, cursor_blink);
 }
 
 fn restoreParsedSession(
     allocator: std.mem.Allocator,
     session: *const session_persist.Session,
+    purpose: SnapshotPurpose,
     cols: u16,
     rows: u16,
     cursor_style: CursorStyle,
@@ -2417,6 +2431,9 @@ fn restoreParsedSession(
     var result: RestoreResult = .{};
     for (session.tabs) |*snap| {
         if (restoreTab(allocator, snap, cols, rows, cursor_style, cursor_blink)) {
+            if (purpose == .startup and snap.ai_session_id == null and snap.ai_history == null) {
+                if (activeTab()) |t| program_resume.restore(&t.tree, &snap.tree, getShellCmd());
+            }
             result.restored += 1;
         } else {
             if (snap.ai_session_id != null or snap.ai_history != null) result.ai_failed += 1;

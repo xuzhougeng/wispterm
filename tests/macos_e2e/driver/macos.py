@@ -105,12 +105,12 @@ class MacDriver:
         self.focus()
 
     @contextmanager
-    def visual_window(self, *, cols=100, rows=30):
+    def visual_window(self, *, cols=100, rows=30, extra_config=""):
         """Drive only our own process via ctl. This path needs no IMK or AX."""
         proc = None
         try:
             env = self._prepare_home(cols, rows, "shell = /bin/sh\nwindow-show-toolbar = always\n"
-                                     "unfocused-split-opacity = 0.7\n")
+                                     "unfocused-split-opacity = 0.7\n" + extra_config)
             env.update(PS1="", ENV="", ZDOTDIR=self.home, XDG_CONFIG_HOME=os.path.join(self.home, ".config"))
             binary = os.path.join(self.app_bundle, "Contents", "MacOS", "WispTerm")
             proc = subprocess.Popen([os.path.abspath(binary)], cwd=self.home, env=env)

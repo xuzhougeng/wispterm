@@ -7,6 +7,7 @@ pub fn parse(arena: Allocator, provider: protocol.Provider, surface: []const u8,
     const payload = try std.json.parseFromSliceLeaky(struct {
         hook_event_name: enum { SessionStart, SessionEnd },
         session_id: []const u8,
+        cwd: ?[]const u8 = null,
         agent_id: ?[]const u8 = null,
         parent_session_id: ?[]const u8 = null,
     }, arena, input, .{ .ignore_unknown_fields = true });
@@ -19,6 +20,7 @@ pub fn parse(arena: Allocator, provider: protocol.Provider, surface: []const u8,
         .id = surface,
         .launch_id = launch,
         .session_id = payload.session_id,
+        .cwd = if (payload.hook_event_name == .SessionStart) payload.cwd orelse "" else "",
     };
 }
 
@@ -41,6 +43,7 @@ test "hook validates pane, event and session, ignores subagents and does not ech
     const request = try parse(alloc, .codex, surface, launch, input);
     try std.testing.expectEqual(.session_start, request.cmd);
     try std.testing.expectEqualStrings("abc-123", request.session_id);
+    try std.testing.expectEqualStrings("secret", request.cwd);
     const output = try context(alloc, request.id);
     try std.testing.expect(std.mem.indexOf(u8, output, surface) != null);
     for ([_][]const u8{ launch, "abc-123", "secret" }) |private| {

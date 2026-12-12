@@ -79,17 +79,45 @@ skills in place. Status reports file contents, not runtime approval.
 
 Each native local child gets `WISPTERM_SURFACE_ID` and a fresh
 `WISPTERM_LAUNCH_ID` before it starts, not the API token. The hook reads the
-agent's JSON on stdin and submits only the provider, event and identifiers to
-the authenticated loopback API. On success, the start hook tells the agent its
+agent's JSON on stdin and submits the provider, event and identifiers to
+the authenticated loopback API. The start hook also reports the project
+directory when supplied by the agent. On success it tells the agent its
 own pane ID and how to find the skill. It stays silent outside WispTerm or
 when the API is unavailable. No remote installation or forwarding is done.
 
-The binding is in memory only. A matching session end, a fresh shell prompt
-(OSC 133 A), process exit, reconnect or pane close clears it. Conflicting
+The live binding clears on a matching session end, a fresh shell prompt
+(OSC 133 A), process exit, reconnect or pane close. Conflicting
 session starts in one launch suppress the binding until the next prompt or
 reconnect. The launch ID prevents accidental cross-instance matches, not
-impersonation by other processes in that pane. No conversation is resumed
-automatically.
+impersonation by other processes in that pane.
+
+### Program Resume
+
+Use a matching version of `wisptermctl`, run `wisptermctl skill setup` and
+trust the session hooks as described above. Set both options in WispTerm's
+config and restart before starting a local Claude Code or Codex session.
+
+```ini
+agent-control-enabled = true
+restore-tabs-on-startup = true
+```
+
+Quit normally with the agent still open. The last window saves its layout
+to `session.json` in the config directory. For each eligible pane the file
+contains the provider, exact session UUID and start directory in plain text.
+It excludes the launch ID, control token, transcript and agent command line.
+
+On the next ordinary launch WispTerm opens a local shell in the saved directory
+and submits `claude --resume <uuid>` or `codex resume <uuid>` in that split.
+The CLI must be available on the shell's PATH and have access to the saved
+conversation. CLI errors remain visible in the terminal. Background jobs and
+running builds end when WispTerm exits.
+
+Missing or conflicting hook data, duplicate bindings, unavailable directories
+and unrecognized shell commands leave a regular terminal. WispTerm never picks
+the latest conversation from history. SSH, WSL, workspace recipes and Undo
+Close do not trigger Claude Code or Codex resume. Launch with
+`--working-directory` to skip startup restore once.
 
 ### Run a job and collect its exit code
 

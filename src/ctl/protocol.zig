@@ -121,7 +121,7 @@ pub const Request = struct {
     /// send-keys: key names in press order (`key_names.zig` grammar). The
     /// server encodes them with the surface's live key encoder.
     keys: []const []const u8 = &.{},
-    cwd: []const u8 = "", // spawn working directory ("" = inherit active tab's)
+    cwd: []const u8 = "", // spawn working directory or SessionStart project directory
     /// spawn: agent kind label ("" = plain command); the UI seeds the new
     /// surface's agent identity with it.
     kind: []const u8 = "",
