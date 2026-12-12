@@ -392,6 +392,8 @@ test {
     _ = @import("lan_stream.zig");
     _ = @import("remote_hub.zig");
     _ = @import("ctl/client.zig");
+    _ = @import("ctl/skill.zig");
+    _ = @import("ctl/session_hook.zig");
     _ = @import("ctl/key_names.zig");
     _ = @import("ctl/transport.zig");
     _ = @import("ctl/ui_state.zig");

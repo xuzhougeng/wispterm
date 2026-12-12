@@ -39,6 +39,58 @@ app bundle). Build it with:
 zig build wisptermctl        # → zig-out/bin/wisptermctl
 ```
 
+### Claude Code and Codex integration
+
+Put the standalone client in a stable location on your PATH. These four
+commands work offline, even before you enable the control API:
+
+```sh
+wisptermctl skill print    # inspect the bundled SKILL.md
+wisptermctl skill status   # inspect both installations without writing
+wisptermctl skill setup    # install or repair missing files and hooks
+wisptermctl skill remove   # uninstall this client's hooks and unmodified skills
+```
+
+| Agent | Skill | SessionStart and SessionEnd |
+| --- | --- | --- |
+| Claude Code | `~/.claude/skills/wispterm/SKILL.md` | `~/.claude/settings.json` |
+| Codex | `~/.agents/skills/wispterm/SKILL.md` | `~/.codex/hooks.json` |
+
+The home directory is `USERPROFILE` on Windows. An absolute
+`CLAUDE_CONFIG_DIR` replaces `~/.claude`; `CODEX_HOME` replaces `~/.codex`,
+not the [Codex user skill directory](https://developers.openai.com/codex/skills/).
+The installer uses the current executable's absolute path. Run `remove`
+before moving it, then run `setup` from the new location. Setup checks both
+configurations before writing, merges JSON without replacing unrelated hooks,
+and does not touch Codex's `notify`, trust settings or WispTerm's config.
+Invalid JSON and conflicting skill files stop setup. Remove leaves edited
+skills in place. Status reports file contents, not runtime approval.
+
+1. Enable [local control](#enabling) and restart WispTerm.
+2. Start a new local Claude Code or Codex session. Review and trust the
+   installed [Codex hooks](https://developers.openai.com/codex/hooks/) in
+   `/hooks` and start a new session if needed. Use versions supporting
+   [Claude Code session hooks](https://code.claude.com/docs/en/hooks) or
+   Codex session hooks, respectively.
+3. From another pane, run `wisptermctl panes` and then
+   `wisptermctl agent-state -t ID`. For an unambiguous live binding the
+   response includes `"agentSession":{"app":"codex","id":"..."}` (or
+   `claude_code`). This is independent of badge and OSC 7501 status.
+
+Each native local child gets `WISPTERM_SURFACE_ID` and a fresh
+`WISPTERM_LAUNCH_ID` before it starts, not the API token. The hook reads the
+agent's JSON on stdin and submits only the provider, event and identifiers to
+the authenticated loopback API. On success, the start hook tells the agent its
+own pane ID and how to find the skill. It stays silent outside WispTerm or
+when the API is unavailable. No remote installation or forwarding is done.
+
+The binding is in memory only. A matching session end, a fresh shell prompt
+(OSC 133 A), process exit, reconnect or pane close clears it. Conflicting
+session starts in one launch suppress the binding until the next prompt or
+reconnect. The launch ID prevents accidental cross-instance matches, not
+impersonation by other processes in that pane. No conversation is resumed
+automatically.
+
 ### Run a job and collect its exit code
 
 ```sh

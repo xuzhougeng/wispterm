@@ -574,10 +574,12 @@ fn allocTerminalEnvironmentBlock(
     command: CommandLine,
     env_map_out: *?std.process.Environ.Map,
     advertise_terminal_capabilities: bool,
+    pane: ?@import("pty_command.zig").PaneIdentity,
 ) !?[:0]const u16 {
     const launch_kind = launchKindForCommand(command);
     const user_env = shell_env.entries();
-    if (launch_kind == .ssh and !advertise_terminal_capabilities and user_env.len == 0) return null;
+    if (launch_kind == .ssh and !advertise_terminal_capabilities and user_env.len == 0 and
+        !app_io.environ().containsConstant("WISPTERM_SURFACE_ID") and !app_io.environ().containsConstant("WISPTERM_LAUNCH_ID")) return null;
 
     var env = try app_io.environ().createMap(allocator);
     errdefer env.deinit();
@@ -590,6 +592,13 @@ fn allocTerminalEnvironmentBlock(
     // User `env = KEY=VALUE` config last, so it overrides the values above
     // (Ghostty applies `config.env` the same way in termio/Exec.zig).
     for (user_env) |entry| try env.put(entry.key, entry.value);
+    if (pane) |identity| {
+        try env.put("WISPTERM_SURFACE_ID", &identity.id);
+        try env.put("WISPTERM_LAUNCH_ID", &identity.launch);
+    } else {
+        _ = env.swapRemove("WISPTERM_SURFACE_ID");
+        _ = env.swapRemove("WISPTERM_LAUNCH_ID");
+    }
 
     const env_block = (try env.createWindowsBlock(allocator, .{})).slice;
     env_map_out.* = env;
@@ -601,6 +610,8 @@ pub const Command = struct {
         exited: u32,
         unknown,
     };
+
+    pane: ?@import("pty_command.zig").PaneIdentity = null,
 
     process: HANDLE = INVALID_HANDLE_VALUE,
     thread: HANDLE = INVALID_HANDLE_VALUE,
@@ -664,7 +675,7 @@ pub const Command = struct {
         var env_map: ?std.process.Environ.Map = null;
         defer if (env_map) |*map| map.deinit();
 
-        const env_block = try allocTerminalEnvironmentBlock(std.heap.page_allocator, command, &env_map, advertise_terminal_capabilities);
+        const env_block = try allocTerminalEnvironmentBlock(std.heap.page_allocator, command, &env_map, advertise_terminal_capabilities, self.pane);
         defer if (env_block) |block| std.heap.page_allocator.free(block);
 
         const creation_flags: DWORD = extended_startupinfo_present |
@@ -956,9 +967,16 @@ test "windows pty command leaves SSH environment untouched" {
     defer freeCommandLine(allocator, ssh);
 
     var env_map: ?std.process.Environ.Map = null;
-    const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &env_map, false);
-    try std.testing.expect(env_block == null);
-    try std.testing.expect(env_map == null);
+    const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &env_map, false, null);
+    defer if (env_block) |block| allocator.free(block);
+    defer if (env_map) |*map| map.deinit();
+    if (app_io.environ().containsConstant("WISPTERM_SURFACE_ID") or app_io.environ().containsConstant("WISPTERM_LAUNCH_ID")) {
+        try std.testing.expect(!env_map.?.contains("WISPTERM_SURFACE_ID"));
+        try std.testing.expect(!env_map.?.contains("WISPTERM_LAUNCH_ID"));
+    } else {
+        try std.testing.expect(env_block == null);
+        try std.testing.expect(env_map == null);
+    }
 }
 
 test "windows pty command opts into SSH terminal environment" {
@@ -967,7 +985,7 @@ test "windows pty command opts into SSH terminal environment" {
     defer freeCommandLine(allocator, ssh);
 
     var env_map: ?std.process.Environ.Map = null;
-    const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &env_map, true);
+    const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &env_map, true, null);
     defer if (env_block) |block| allocator.free(block);
     defer if (env_map) |*map| map.deinit();
 
@@ -988,10 +1006,13 @@ test "windows pty command applies user env config over terminal defaults" {
     const local = try allocCommandLineFromUtf8(allocator, "cmd.exe");
     defer freeCommandLine(allocator, local);
     var env_map: ?std.process.Environ.Map = null;
-    const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(local), &env_map, false);
+    const pane = @import("pty_command.zig").PaneIdentity.init("00000000000000af".*);
+    const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(local), &env_map, false, pane);
     defer if (env_block) |block| allocator.free(block);
     defer if (env_map) |*m| m.deinit();
     try std.testing.expectEqualStrings("CLANG64", env_map.?.get("MSYSTEM").?);
+    try std.testing.expectEqualStrings(&pane.id, env_map.?.get("WISPTERM_SURFACE_ID").?);
+    try std.testing.expectEqualStrings(&pane.launch, env_map.?.get("WISPTERM_LAUNCH_ID").?);
     try std.testing.expectEqualStrings("custom", env_map.?.get("TERM_PROGRAM").?);
 
     // SSH without capability advertising still receives the user env (the
@@ -1000,7 +1021,7 @@ test "windows pty command applies user env config over terminal defaults" {
     const ssh = try allocCommandLineFromUtf8(allocator, "cmd.exe /c ssh.exe -tt user@example.test");
     defer freeCommandLine(allocator, ssh);
     var ssh_env: ?std.process.Environ.Map = null;
-    const ssh_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &ssh_env, false);
+    const ssh_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &ssh_env, false, null);
     defer if (ssh_block) |block| allocator.free(block);
     defer if (ssh_env) |*m| m.deinit();
     try std.testing.expect(ssh_block != null);

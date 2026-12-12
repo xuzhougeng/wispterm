@@ -14,6 +14,15 @@ pub const Exit = platform_command.Command.Exit;
 
 impl: platform_command.Command = .{},
 
+pub fn forPane(id: [16]u8, command: platform_command.CommandLine) Command {
+    if (platform_command.launchKindForCommand(command) != .local) return .{};
+    return .{ .impl = .{ .pane = .init(id) } };
+}
+
+pub fn launchId(self: *const Command) ?[32]u8 {
+    return if (self.impl.pane) |pane| pane.launch else null;
+}
+
 pub fn start(self: *Command, pty: *Pty, command: platform_command.CommandLine, cwd: platform_command.Cwd, advertise_terminal_capabilities: bool) !void {
     return pty.startCommand(&self.impl, command, cwd, advertise_terminal_capabilities);
 }

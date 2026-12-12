@@ -2,6 +2,7 @@
 import json
 import os
 import select
+import shlex
 import subprocess
 import sys
 import time
@@ -37,6 +38,57 @@ def isolated_ctl():
             driver.quit()
     else:
         pytest.skip("requires a POSIX PTY")
+
+
+def test_skill_hooks_bind_only_the_launching_pane(isolated_ctl):
+    ctl = isolated_ctl
+    env = ctl._env()
+    home = Path(ctl.home)
+    env.update(CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"))
+    for name in ("WISPTERM_SURFACE_ID", "WISPTERM_LAUNCH_ID"):
+        env.pop(name, None)
+
+    def skill(action):
+        return subprocess.run([ctl.binary, "skill", action], env=env, check=True,
+                              text=True, capture_output=True, timeout=5).stdout
+
+    def session(pane):
+        return json.loads(ctl._run(["agent-state", "-t", pane])).get("agentSession")
+
+    assert skill("setup") == skill("status") == skill("setup")
+    original = primary_pane_id(ctl.panes())
+    children = {}
+    for provider, settings, skill_root in (
+        ("claude_code", ".claude/settings.json", ".claude"),
+        ("codex", ".codex/hooks.json", ".agents"),
+    ):
+        assert (home / skill_root / "skills/wispterm/SKILL.md").read_text() == skill("print")
+        hooks = json.loads((home / settings).read_text())["hooks"]
+        start = hooks["SessionStart"][0]["hooks"][0]["command"]
+        end = hooks["SessionEnd"][0]["hooks"][0]["command"]
+        sid = f"session-{provider}"
+        payload = json.dumps({"hook_event_name": "SessionStart", "session_id": sid})
+        outside = subprocess.run(["/bin/sh", "-c", start], input=payload, env=env, check=True,
+                                 text=True, capture_output=True, timeout=5)
+        assert not outside.stdout and not outside.stderr
+        script = (
+            f"printf %s {shlex.quote(payload)} | {start}; "
+            'printf "\ncontext-done\n"; read -r answer; '
+            f"printf %s {shlex.quote(payload.replace('SessionStart', 'SessionEnd'))} | {end}; "
+            'printf "\nend-done\n"; read -r answer'
+        )
+        pane = json.loads(ctl._run(["run", "--", "/bin/sh", "-c", script]))["surfaceId"]
+        ctl.wait_for(pane, "context-done")
+        output = ctl.get_text(pane)
+        assert pane in output and "additionalContext" in output and sid not in output
+        children[pane] = {"app": provider, "id": sid}
+    assert session(original) is None
+    for pane, expected in children.items():
+        assert session(pane) == expected
+        ctl._run(["send-text", "-t", pane, "--submit", "end"])
+        ctl.wait_for(pane, "end-done")
+        assert session(pane) is None
+    assert skill("remove") == skill("remove")
 
 
 def event_lines(proc):

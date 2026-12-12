@@ -6,7 +6,34 @@ const std = @import("std");
 
 pub const max_request_bytes = 64 * 1024;
 
-pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, job_status, label, events };
+pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, job_status, label, events, session_start, session_end };
+
+pub const Provider = enum { claude_code, codex };
+
+pub fn validHexId(value: []const u8, length: usize) bool {
+    if (value.len != length) return false;
+    for (value) |byte| if (!std.ascii.isHex(byte)) return false;
+    return true;
+}
+
+pub const Session = struct {
+    provider: Provider,
+    bytes: [128]u8 = @splat(0),
+    len: u8,
+
+    pub fn parse(kind: []const u8, id: []const u8) ?Session {
+        const provider = std.meta.stringToEnum(Provider, kind) orelse return null;
+        if (id.len == 0 or id.len > 128 or !std.ascii.isAlphanumeric(id[0])) return null;
+        for (id) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return null;
+        var session: Session = .{ .provider = provider, .len = @intCast(id.len) };
+        @memcpy(session.bytes[0..id.len], id);
+        return session;
+    }
+
+    pub fn idSlice(self: *const Session) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
 
 /// Keep the namespace disjoint from WispTerm's 16-digit hexadecimal ids.
 pub const Label = struct {
@@ -45,6 +72,8 @@ pub fn cmdToStr(c: Cmd) []const u8 {
         .label => "label",
         .events => "events",
         .agent_state => "agent-state",
+        .session_start => "session-start",
+        .session_end => "session-end",
         .spawn_result => "spawn-result",
     };
 }
@@ -84,6 +113,8 @@ pub const Request = struct {
     token: []const u8 = "",
     cmd: Cmd,
     id: []const u8 = "",
+    launch_id: []const u8 = "",
+    session_id: []const u8 = "",
     label: Label = .{},
     recent: ?u32 = null,
     data: []const u8 = "", // send-text input, or spawn's command line
@@ -110,6 +141,12 @@ pub fn encodeRequest(allocator: std.mem.Allocator, req: Request) ![]u8 {
     if (req.id.len != 0) {
         try out.appendSlice(allocator, ",\"id\":");
         try writeJsonString(allocator, &out, req.id);
+    }
+    if (req.cmd == .session_start or req.cmd == .session_end) {
+        try out.appendSlice(allocator, ",\"launchId\":");
+        try writeJsonString(allocator, &out, req.launch_id);
+        try out.appendSlice(allocator, ",\"sessionId\":");
+        try writeJsonString(allocator, &out, req.session_id);
     }
     if (req.recent) |n| {
         try out.appendSlice(allocator, ",\"recent\":");
@@ -174,6 +211,8 @@ pub fn parseRequest(allocator: std.mem.Allocator, line: []const u8) !ParsedReque
     var req = Request{ .cmd = cmd };
     req.token = stringField(obj, "token") orelse "";
     req.id = stringField(obj, "id") orelse "";
+    req.launch_id = stringField(obj, "launchId") orelse "";
+    req.session_id = stringField(obj, "sessionId") orelse "";
     req.data = stringField(obj, "data") orelse "";
     req.cwd = stringField(obj, "cwd") orelse "";
     req.kind = stringField(obj, "kind") orelse "";
