@@ -12,6 +12,7 @@ const PreviewPane = @import("../preview/pane.zig");
 const markdown_preview = @import("../preview/markdown.zig");
 const input_key = @import("../input/key.zig");
 const remote_hub = @import("../remote_hub.zig");
+const ctl_activity = &@import("../ctl/activity.zig").shared;
 const session_persist = @import("../session_persist.zig");
 const recipe_store = @import("../recipe/store.zig");
 const ai_chat = @import("../assistant/conversation/session.zig");
@@ -563,9 +564,7 @@ pub fn spawnTabWithCommandAndCwd(allocator: std.mem.Allocator, cols: u16, rows: 
     };
     t.* = .{ .kind = .terminal, .tree = tree };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
 
     std.debug.print("New tab spawned (count={}), active: {}\n", .{ g_tab_count, active_tab_state.g_active_tab });
     return true;
@@ -625,9 +624,7 @@ pub fn spawnBenchmarkTab(
     };
     t.* = .{ .kind = .terminal, .tree = tree };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
 
     return .{ .surface = surface, .controller = pair.controller };
 }
@@ -685,9 +682,7 @@ pub fn spawnAiChatSession(allocator: std.mem.Allocator, session: *ai_chat.Sessio
     installAiChatHistoryHook(session);
     t.* = .{ .kind = .ai_chat, .tree = .empty, .ai_chat_session = session };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -724,9 +719,7 @@ pub fn spawnAiHistoryTab(allocator: std.mem.Allocator, source: ai_history_source
     };
     t.* = .{ .kind = .ai_history, .tree = .empty, .ai_history_session = session_ptr };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -742,9 +735,7 @@ pub fn spawnMemoryCenterTab(allocator: std.mem.Allocator) bool {
     };
     t.* = .{ .kind = .memory_center, .tree = .empty, .memory_center_session = session_ptr };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -773,9 +764,7 @@ pub fn spawnConversationCenterTab(allocator: std.mem.Allocator) bool {
         .conversation_center_session = session_ptr,
     };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -792,9 +781,7 @@ pub fn spawnSkillCenterTab(allocator: std.mem.Allocator) bool {
     };
     t.* = .{ .kind = .skill_center, .tree = .empty, .skill_center_session = session_ptr };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -814,9 +801,7 @@ pub fn spawnPortForwardingTab(allocator: std.mem.Allocator) bool {
     };
     t.* = .{ .kind = .port_forwarding, .tree = .empty, .port_forwarding_session = session_ptr };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -834,9 +819,7 @@ pub fn openSettingsTab(allocator: std.mem.Allocator) bool {
     const t = allocator.create(TabState) catch return false;
     t.* = .{ .kind = .settings, .tree = .empty };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -854,9 +837,7 @@ pub fn openPasswordStoreTab(allocator: std.mem.Allocator) bool {
     const t = allocator.create(TabState) catch return false;
     t.* = .{ .kind = .password_store, .tree = .empty };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -874,9 +855,7 @@ pub fn openSyncTab(allocator: std.mem.Allocator) bool {
     const t = allocator.create(TabState) catch return false;
     t.* = .{ .kind = .sync, .tree = .empty };
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 
@@ -937,6 +916,16 @@ pub fn activePortForwarding() ?*port_forwarding.Session {
     return t.port_forwarding_session;
 }
 
+/// Publish a constructed tab and its focus change together, including
+/// mirrored tmux windows. The caller has already checked MAX_TABS.
+pub fn appendActiveTab(t: *TabState) void {
+    const index = g_tab_count;
+    g_tabs[index] = t;
+    active_tab_state.g_active_tab = index;
+    g_tab_count += 1;
+    ctl_activity.tab(.tab_opened, index, if (t.focusedSurface()) |s| s.remote_id else null);
+}
+
 /// Close the tab at the given index.
 /// The caller is responsible for clearing selection state and setting rebuild flags.
 pub fn closeTab(idx: usize, allocator: std.mem.Allocator) void {
@@ -944,6 +933,7 @@ pub fn closeTab(idx: usize, allocator: std.mem.Allocator) void {
     if (idx >= g_tab_count) return;
 
     if (g_tabs[idx]) |t| {
+        ctl_activity.tab(.tab_closed, idx, if (t.focusedSurface()) |s| s.remote_id else null);
         t.deinit(allocator);
         allocator.destroy(t);
     }
@@ -2217,9 +2207,7 @@ pub fn restoreTab(
     }
     applyRestoredTabMetadata(t, snap);
 
-    g_tabs[g_tab_count] = t;
-    active_tab_state.g_active_tab = g_tab_count;
-    g_tab_count += 1;
+    appendActiveTab(t);
     return true;
 }
 

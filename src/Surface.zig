@@ -22,6 +22,7 @@ const Renderer = @import("renderer/Renderer.zig");
 const RemoteHub = @import("remote_hub.zig");
 const threading = @import("platform/threading.zig");
 const agent_detector = @import("terminal_agents/detector.zig");
+const program_status = @import("terminal_agents/program_status.zig");
 const live_transcript = @import("terminal_agents/live_transcript.zig");
 const screen_detect = @import("terminal_agents/screen_detect.zig");
 const session_persist = @import("session_persist.zig");
@@ -31,6 +32,7 @@ const mouse_wheel_scroll = @import("input/mouse_wheel_scroll.zig");
 const notification = @import("notification.zig");
 const platform_pty_command = @import("platform/pty_command.zig");
 const surface_registry = @import("surface_registry.zig");
+const ctl_activity = &@import("ctl/activity.zig").shared;
 const platform_process = @import("platform/process.zig");
 const platform_local_path = @import("platform/local_path.zig");
 const ssh_connection_mod = @import("ssh/connection.zig");
@@ -183,10 +185,21 @@ pub const VtHandler = struct {
         inner.effects.device_attributes = &deviceAttributes;
         inner.effects.xtversion = &xtversion;
         inner.effects.size = &reportSize;
+        inner.effects.program_status = &programStatus;
         return .{
             .inner = inner,
             .surface = surface,
         };
+    }
+
+    fn programStatus(handler: *InnerHandler, report: program_status.Report) void {
+        const surface: *Surface = @fieldParentPtr("terminal", handler.terminal);
+        const before = surface.agentDetectionShared();
+        surface.program_statuses.apply(surface.allocator, report) catch return;
+        if (!std.meta.eql(before, surface.agentDetectionShared())) {
+            surface.publishControlState();
+            window_backend.postWakeup();
+        }
     }
 
     fn deviceAttributes(_: *InnerHandler) DeviceAttributes {
@@ -268,6 +281,10 @@ pub const VtHandler = struct {
             => value.mode == .synchronized_output,
             else => false,
         };
+        // Only OSC 133 A denotes a new shell prompt for OSC 7501. Ghostty's
+        // higher-level prompt_start callback would include P and N as well.
+        if (action == .semantic_prompt and value.action == .fresh_line_new_prompt)
+            self.surface.endProgramCommand();
         self.inner.vt(action, value);
         const sync_after = self.surface.terminal.modes.get(.synchronized_output);
         if (sync_mode_touched or sync_before != sync_after) {
@@ -296,6 +313,7 @@ advertise_terminal_capabilities: bool,
 ssh_connection: ?SshConnection,
 remote_hub: ?*RemoteHub.Hub,
 remote_id: [16]u8,
+ctl_tracked: bool = false,
 
 /// The command + cwd this surface was launched with, owned copies kept so the
 /// panel can be re-run in place after its process exits (Enter-to-reconnect).
@@ -471,6 +489,9 @@ initial_cwd_path_len: usize = 0,
 // markers or, without a hook, from screen detection (`agent_screen`); app
 // identity may also be seeded from the foreground command.
 agent_detection: agent_detector.Detection = .{},
+
+/// The hook and screen mirror remains available when OSC 7501 is cleared.
+program_statuses: program_status.Store = .{},
 
 /// Session log of the agent running in this pane, rendered for remote clients
 /// (see terminal_agents/live_transcript.zig). Main thread only.
@@ -705,6 +726,10 @@ fn finishInit(
     errdefer thread_state.deinit();
     surface.io_thread_state = thread_state;
 
+    // A short-lived child may exit before either spawn call returns.
+    surface.ctl_tracked = ctl_activity.open(surface.remote_id);
+    errdefer if (surface.ctl_tracked) ctl_activity.close(surface.remote_id);
+
     // Spawn IO writer thread (xev event loop — handles resize, future messages)
     surface.io_writer_thread = std.Thread.spawn(threading.surface_thread_spawn_config, termio.Thread.threadMain, .{ thread_state, surface }) catch |err| {
         std.debug.print("Failed to spawn IO writer thread: {}\n", .{err});
@@ -776,6 +801,7 @@ pub fn deinit(self: *Surface, allocator: std.mem.Allocator) void {
     // blocks until any in-flight guarded access on the agent request worker
     // finishes, so nothing below can tear state out from under it.
     surface_registry.unregister(self);
+    if (self.ctl_tracked) ctl_activity.close(self.remote_id);
     self.agent_transcript.deinit(allocator);
 
     // 1. Release renderer-owned CPU buffers.
@@ -823,6 +849,7 @@ pub fn deinit(self: *Surface, allocator: std.mem.Allocator) void {
     }
     self.freeRespawnTarget(allocator);
     self.wispterm_image_osc_buf.deinit(allocator);
+    self.program_statuses.deinit(allocator);
     self.vt_stream.deinit();
     self.command.deinit();
     self.pty.deinit();
@@ -960,6 +987,10 @@ pub fn markExited(self: *Surface, reason: ExitReason, status: ?Command.Exit) voi
     io_log.info("surface io exited reason={s}", .{@tagName(reason)});
     self.requestWriterStop();
     self.paintIoStatus(.{ .exited = info });
+    if (self.ctl_tracked) ctl_activity.exited(self.remote_id, if (status) |s| switch (s) {
+        .exited => |code| code,
+        .unknown => null,
+    } else null);
     window_backend.postWakeup();
 }
 
@@ -991,6 +1022,7 @@ pub fn failIo(self: *Surface, operation: Operation, err: anyerror) void {
     self.requestWriterStop();
     if (self.io_reader_thread != null) self.pty.cancelOutputRead();
     self.paintIoStatus(.{ .failed = failure });
+    if (self.ctl_tracked) ctl_activity.exited(self.remote_id, null);
     window_backend.postWakeup();
 }
 
@@ -1032,9 +1064,17 @@ fn formatIoStatusMessage(buf: []u8, state: IoState, show_reconnect_hint: bool) ?
     };
 }
 
+fn endProgramCommand(self: *Surface) void {
+    if (self.program_statuses.entries.items.len == 0) return;
+    self.program_statuses.endCommand(self.allocator);
+    self.publishControlState();
+    window_backend.postWakeup();
+}
+
 fn paintIoStatus(self: *Surface, state: IoState) void {
     self.render_state.mutex.lock();
     defer self.render_state.mutex.unlock();
+    self.endProgramCommand();
 
     var buf: [256]u8 = undefined;
     // Only a panel with a stored command can actually reconnect (virtual/tmux
@@ -1125,6 +1165,7 @@ pub fn respawn(self: *Surface) void {
     self.command = new_command;
     self.mailbox = new_mailbox;
     self.io_thread_state = new_state;
+    if (self.ctl_tracked) ctl_activity.restarted(self.remote_id);
 
     // Sync the retained grid to the (possibly resized-while-exited) pane size,
     // clear the visible screen, then print a separator.
@@ -1433,11 +1474,16 @@ pub fn noteAgentCommand(self: *Surface, app: agent_detector.App) void {
 /// Refresh the cross-thread mirror after `agent_detection` changed.
 pub fn publishAgentDetection(self: *Surface) void {
     self.agent_detection_shared.store(self.agent_detection.pack(), .release);
+    self.publishControlState();
+}
+
+fn publishControlState(self: *const Surface) void {
+    if (self.ctl_tracked) ctl_activity.agent(self.remote_id, self.agentDetectionShared());
 }
 
 /// `agent_detection` as last published, readable from any thread.
 pub fn agentDetectionShared(self: *const Surface) agent_detector.Detection {
-    return agent_detector.Detection.unpack(self.agent_detection_shared.load(.acquire));
+    return self.program_statuses.detection() orelse agent_detector.Detection.unpack(self.agent_detection_shared.load(.acquire));
 }
 
 /// Queue a command into the existing PTY mailbox. This is used only during
@@ -2049,6 +2095,7 @@ test "Surface exposes init and initVirtual (forces analysis of the shared finish
 // Build just enough of a Surface to drive the VT stream and capture the bytes
 // the terminal writes back to the PTY (no real PTY or IO threads).
 fn vtResponseHarness(surface: *Surface) !void {
+    applyFieldDefaults(surface);
     surface.allocator = std.testing.allocator;
     surface.terminal = try ghostty_vt.Terminal.init(app_io.io(), std.testing.allocator, .{
         .cols = 80,
@@ -2062,6 +2109,8 @@ fn vtResponseHarness(surface: *Surface) !void {
 }
 
 fn vtResponseHarnessDeinit(surface: *Surface) void {
+    surface.program_statuses.deinit(std.testing.allocator);
+    surface.wispterm_image_osc_buf.deinit(std.testing.allocator);
     surface.vt_stream.deinit();
     surface.mailbox.deinit();
     surface.terminal.deinit(std.testing.allocator);
@@ -2118,6 +2167,39 @@ test "primary device attributes query is answered back to the PTY" {
         },
         else => return error.UnexpectedMessage,
     }
+}
+
+test "OSC 7501 uses VT framing, fixed queries, record lifetime and hook fallback" {
+    var s: Surface = undefined;
+    try vtResponseHarness(&s);
+    defer vtResponseHarnessDeinit(&s);
+    for ([_][]const u8{ "\x07", "\x1b\\" }) |term| {
+        s.feedVtWithWispTermImageFallback("\x1b]7501;?");
+        s.feedVtWithWispTermImageFallback(term);
+        var buf: [128]u8 = undefined;
+        try expectPtyResponse(&s, try std.mem.print(&buf, "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth{s}", .{term}));
+    }
+    s.feedVtWithWispTermImageFallback("\x1b]7748;wispterm-agent;app=codex;state=idle\x07");
+    const input = "\x1b]7501;state=working:app=cargo\x07\x1b]7501;state=blocked:id=test:kind=auth:msg=SGk\x1b\\";
+    for (input) |c| s.feedVtWithWispTermImageFallback(&.{c});
+    try std.testing.expectEqual(.needs_input, s.agentDetectionShared().state);
+    try std.testing.expect(screen_detect.poll(&s, false, 0));
+    try std.testing.expectEqual(.program, s.agent_detection.app);
+    const json = (try s.program_statuses.primaryJson(s.allocator)).?;
+    defer s.allocator.free(json);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"msg\":\"Hi\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"app\":\"cargo\"") != null);
+    s.vt_stream.nextSlice("\x1b]7501;state=done:id=test:msg=Cg==\x07\x1b]7501;state=clear:id=bad//id\x07");
+    try std.testing.expectEqual(.needs_input, s.agentDetectionShared().state);
+    s.vt_stream.nextSlice("\x1b]7501;state=error:id=other\x07\x1b]133;A\x07");
+    try std.testing.expectEqual(.failed, s.agentDetectionShared().state);
+    s.vt_stream.nextSlice("\x1b[?1049h\x1b[?1049l\x1b[!p");
+    try std.testing.expectEqual(.failed, s.agentDetectionShared().state);
+    s.vt_stream.nextSlice("\x1bc");
+    try std.testing.expect(screen_detect.poll(&s, false, 0));
+    try std.testing.expectEqual(.idle, s.agentDetectionShared().state);
+    try std.testing.expectEqual(.codex, s.agent_detection.app);
+    try std.testing.expect(s.mailbox.popWrite() == null);
 }
 
 test "XTVERSION query reports WispTerm and its version" {
@@ -2225,6 +2307,7 @@ test "queuePtyWrite enqueues a write onto the payload ring on success" {
 }
 
 fn ioStateHarness(surface: *Surface) !void {
+    applyFieldDefaults(surface);
     surface.allocator = std.testing.allocator;
     surface.terminal = try ghostty_vt.Terminal.init(app_io.io(), std.testing.allocator, .{
         .cols = 80,

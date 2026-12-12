@@ -16,7 +16,7 @@ const transport = @import("transport.zig");
 /// Upper bound on keys per `send-keys` request (stack-allocated specs).
 pub const max_send_keys: usize = 64;
 
-const MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_REQUEST_BYTES = protocol.max_request_bytes;
 pub const default_rows: u32 = 1000;
 
 /// Per-recv timeout on an accepted connection. Bounds how long a stalled or
@@ -32,6 +32,8 @@ pub const Server = struct {
     listener: std.Io.net.Server,
     port: u16,
     thread: ?std.Thread = null,
+    subscriptions: std.Io.Group = .init,
+    subscribers: std.atomic.Value(u32) = .init(0),
     stop_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     /// Binds 127.0.0.1:`port` (0 = OS-assigned). Dupes `token`. Caller owns.
@@ -65,6 +67,7 @@ pub const Server = struct {
             if (addr.connect(app_io.io(), .{ .mode = .stream })) |s| s.close(app_io.io()) else |_| {}
         } else |_| {}
         self.thread.?.join();
+        self.subscriptions.cancel(app_io.io());
         self.thread = null;
     }
 
@@ -84,105 +87,188 @@ pub const Server = struct {
                 app_io.sleep(10 * std.time.ns_per_ms);
                 continue;
             };
-            defer conn.close(app_io.io());
-            if (self.stop_flag.load(.acquire)) return;
-            self.handleConnection(conn) catch {};
+            if (self.stop_flag.load(.acquire)) {
+                conn.close(app_io.io());
+                return;
+            }
+            const transferred = self.handleConnection(conn) catch false;
+            if (!transferred) conn.close(app_io.io());
         }
     }
 
-    fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
+    /// True only when an authenticated subscription took ownership.
+    fn handleConnection(self: *Server, stream: std.Io.net.Stream) !bool {
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
         var chunk: [4096]u8 = undefined;
         while (buf.items.len < MAX_REQUEST_BYTES) {
-            if (self.stop_flag.load(.acquire)) return; // bail promptly on shutdown
-            const n = socket_io.read(stream.socket.handle, &chunk, READ_TIMEOUT_MS) catch return;
+            if (self.stop_flag.load(.acquire)) return false;
+            const n = socket_io.read(stream.socket.handle, &chunk, READ_TIMEOUT_MS) catch return false;
             if (n == 0) break;
             try buf.appendSlice(self.allocator, chunk[0..n]);
             if (std.mem.indexOfScalar(u8, buf.items, '\n') != null) break;
         }
         const nl = std.mem.indexOfScalar(u8, buf.items, '\n') orelse buf.items.len;
-        const reply = try self.dispatch(buf.items[0..nl]);
+        if (nl >= MAX_REQUEST_BYTES) {
+            const err = try protocol.encodeError(self.allocator, "request too large");
+            defer self.allocator.free(err);
+            transport.sendAll(stream.socket.handle, err) catch {};
+            return false;
+        }
+        const reply = (try self.dispatchWithStream(buf.items[0..nl], stream)) orelse return true;
         defer self.allocator.free(reply);
         transport.sendAll(stream.socket.handle, reply) catch {};
+        return false;
     }
 
     /// Parse + authenticate + act. Returns an owned, newline-terminated reply.
     fn dispatch(self: *Server, line: []const u8) ![]u8 {
+        return (try self.dispatchWithStream(line, null)).?;
+    }
+
+    fn streamEvents(self: *Server, stream: std.Io.net.Stream, start_seq: u64) std.Io.Cancelable!void {
+        defer _ = self.subscribers.fetchSub(1, .release);
+        defer stream.close(app_io.io());
+        const handle = stream.socket.handle;
+        var cursor = start_seq;
+        var buf: [80]u8 = undefined;
+        const ready = std.mem.print(&buf, "{{\"type\":\"ready\",\"seq\":{d}}}\n", .{cursor}) catch unreachable;
+        socket_io.writeAll(handle, ready) catch return;
+        while (!self.stop_flag.load(.acquire)) {
+            const event = (try self.control.activity.?.next(&cursor)) orelse {
+                // Empty keepalive detects abandoned streams during idle periods.
+                socket_io.writeAll(handle, "\n") catch return;
+                continue;
+            };
+            const json = event.json(self.allocator) catch return;
+            defer self.allocator.free(json);
+            socket_io.writeAll(handle, json) catch return;
+            socket_io.writeAll(handle, "\n") catch return;
+        }
+    }
+
+    fn dispatchWithStream(self: *Server, line: []const u8, conn: ?std.Io.net.Stream) !?[]u8 {
         var parsed = protocol.parseRequest(self.allocator, line) catch
-            return protocol.encodeError(self.allocator, "invalid request");
+            return try protocol.encodeError(self.allocator, "invalid request");
         defer parsed.deinit();
-        const req = parsed.value;
+        var req = parsed.value;
 
         if (!tokenEqual(self.token, req.token))
-            return protocol.encodeError(self.allocator, "unauthorized");
+            return try protocol.encodeError(self.allocator, "unauthorized");
+
+        var resolved_id: @import("activity.zig").Id = undefined;
+        if (req.id.len != 0 and req.cmd != .job_status) {
+            if (self.control.activity) |activity| {
+                if (activity.lookup(req.id, false)) |job| {
+                    resolved_id = job.id;
+                    req.id = &resolved_id;
+                }
+            }
+        }
 
         switch (req.cmd) {
+            .events => {
+                const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "events unavailable");
+                const stream = conn orelse return try protocol.encodeError(self.allocator, "missing event connection");
+                if (self.subscribers.fetchAdd(1, .acq_rel) >= 16) {
+                    _ = self.subscribers.fetchSub(1, .release);
+                    return try protocol.encodeError(self.allocator, "too many event subscribers");
+                }
+                self.subscriptions.concurrent(app_io.io(), streamEvents, .{ self, stream, activity.cursor() }) catch {
+                    _ = self.subscribers.fetchSub(1, .release);
+                    return try protocol.encodeError(self.allocator, "event subscription unavailable");
+                };
+                return null;
+            },
+            .job_status => {
+                const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "jobs unavailable");
+                const job = activity.lookup(req.id, true) orelse return try protocol.encodeError(self.allocator, "job not found");
+                const json = try job.json(self.allocator);
+                defer self.allocator.free(json);
+                return try protocol.encodeOkRawJson(self.allocator, json);
+            },
+            .label => {
+                const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "labels unavailable");
+                if (req.label.len == 0) return try protocol.encodeError(self.allocator, "missing label");
+                activity.rename(req.id, req.label) catch |err| return try protocol.encodeError(self.allocator, switch (err) {
+                    error.NotFound => "surface not found",
+                    error.DuplicateLabel => "label already in use",
+                });
+                return try protocol.encodeOk(self.allocator);
+            },
             .panes => {
                 const json = (try self.control.listPanes(self.allocator)) orelse
-                    return protocol.encodeError(self.allocator, "panes not available");
+                    return try protocol.encodeError(self.allocator, "panes not available");
                 defer self.allocator.free(json);
-                return protocol.encodeOkRawJson(self.allocator, json);
+                return try protocol.encodeOkRawJson(self.allocator, json);
             },
             .ui_state => {
                 const json = (try self.control.uiState(self.allocator)) orelse
-                    return protocol.encodeError(self.allocator, "ui-state not available");
+                    return try protocol.encodeError(self.allocator, "ui-state not available");
                 defer self.allocator.free(json);
-                return protocol.encodeOkRawJson(self.allocator, json);
+                return try protocol.encodeOkRawJson(self.allocator, json);
             },
             .get_text => {
-                if (req.id.len == 0) return protocol.encodeError(self.allocator, "missing id");
+                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
                 const text = (try self.control.getText(self.allocator, req.id, req.recent)) orelse
-                    return protocol.encodeError(self.allocator, "surface not found");
+                    return try protocol.encodeError(self.allocator, "surface not found");
                 defer self.allocator.free(text);
-                return protocol.encodeOkText(self.allocator, text);
+                return try protocol.encodeOkText(self.allocator, text);
             },
             .send_text => {
-                if (req.id.len == 0) return protocol.encodeError(self.allocator, "missing id");
+                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
                 if (!self.control.sendText(req.id, req.data))
-                    return protocol.encodeError(self.allocator, "surface not found");
-                return protocol.encodeOk(self.allocator);
+                    return try protocol.encodeError(self.allocator, "surface not found");
+                return try protocol.encodeOk(self.allocator);
             },
             .send_keys => {
-                if (req.id.len == 0) return protocol.encodeError(self.allocator, "missing id");
-                if (req.keys.len == 0) return protocol.encodeError(self.allocator, "missing keys");
-                if (req.keys.len > max_send_keys) return protocol.encodeError(self.allocator, "too many keys");
+                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
+                if (req.keys.len == 0) return try protocol.encodeError(self.allocator, "missing keys");
+                if (req.keys.len > max_send_keys) return try protocol.encodeError(self.allocator, "too many keys");
                 var specs: [max_send_keys]key_names.Spec = undefined;
                 for (req.keys, 0..) |name, i| {
                     specs[i] = key_names.parse(name) orelse {
                         const msg = try self.allocator.print("unknown key: {s}", .{name});
                         defer self.allocator.free(msg);
-                        return protocol.encodeError(self.allocator, msg);
+                        return try protocol.encodeError(self.allocator, msg);
                     };
                 }
                 return switch (self.control.sendKeys(req.id, specs[0..req.keys.len])) {
-                    .ok => protocol.encodeOk(self.allocator),
-                    .surface_not_found => protocol.encodeError(self.allocator, "surface not found"),
-                    .unencodable_key => protocol.encodeError(self.allocator, "key has no encoding in this terminal mode"),
+                    .ok => try protocol.encodeOk(self.allocator),
+                    .surface_not_found => try protocol.encodeError(self.allocator, "surface not found"),
+                    .unencodable_key => try protocol.encodeError(self.allocator, "key has no encoding in this terminal mode"),
                 };
             },
-            .spawn => {
+            .spawn, .run => {
+                if (req.cmd == .run and req.data.len == 0)
+                    return try protocol.encodeError(self.allocator, "missing command");
+                if (req.label.len != 0) {
+                    const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "labels unavailable");
+                    if (!activity.reserve(req.label)) return try protocol.encodeError(self.allocator, "label already in use");
+                }
                 // Queued for the UI thread (tab creation is not thread-safe here);
                 // the ticket is polled with spawn-result for the new surface id.
-                const ticket = self.control.spawn(req.cwd, req.data, .{ .kind = req.kind, .split = req.split }) orelse
-                    return protocol.encodeError(self.allocator, "spawn queue full or unavailable");
+                const ticket = self.control.spawn(req.cwd, req.data, .{ .kind = req.kind, .split = req.split, .label = req.label }) orelse {
+                    if (self.control.activity) |activity| activity.finishSpawn(req.label, null);
+                    return try protocol.encodeError(self.allocator, "spawn queue full or unavailable");
+                };
                 var raw: [48]u8 = undefined;
                 const json = std.mem.print(&raw, "{{\"ticket\":{d}}}", .{ticket}) catch unreachable;
-                return protocol.encodeOkRawJson(self.allocator, json);
+                return try protocol.encodeOkRawJson(self.allocator, json);
             },
             .agent_state => {
-                if (req.id.len == 0) return protocol.encodeError(self.allocator, "missing id");
+                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
                 const json = (try self.control.agentState(self.allocator, req.id)) orelse
-                    return protocol.encodeError(self.allocator, "surface not found");
+                    return try protocol.encodeError(self.allocator, "surface not found");
                 defer self.allocator.free(json);
-                return protocol.encodeOkRawJson(self.allocator, json);
+                return try protocol.encodeOkRawJson(self.allocator, json);
             },
             .spawn_result => {
-                const ticket = req.ticket orelse return protocol.encodeError(self.allocator, "missing ticket");
+                const ticket = req.ticket orelse return try protocol.encodeError(self.allocator, "missing ticket");
                 const json = (try self.control.spawnResult(self.allocator, ticket)) orelse
-                    return protocol.encodeError(self.allocator, "unknown ticket");
+                    return try protocol.encodeError(self.allocator, "unknown ticket");
                 defer self.allocator.free(json);
-                return protocol.encodeOkRawJson(self.allocator, json);
+                return try protocol.encodeOkRawJson(self.allocator, json);
             },
         }
     }

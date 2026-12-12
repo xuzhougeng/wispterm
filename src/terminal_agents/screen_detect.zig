@@ -1,8 +1,8 @@
 //! Screen-based terminal-agent detection driver: the glue between a live
 //! `Surface` and the pure manifest engine (`screen_manifest.zig`).
 //!
-//! Hook markers (OSC 7748) stay authoritative: while `agent_osc_active` is
-//! set this module does nothing. Otherwise, once per frame per surface, it
+//! Apply explicit OSC 7501 records before hook markers (OSC 7748).
+//! Without either source, once per frame per surface this module
 //!
 //!   1. refreshes the agent *identity* (throttled to ~1 Hz): the PTY's
 //!      foreground process on local tabs, a seed from tmux / the launcher,
@@ -39,6 +39,7 @@ pub fn appForProvider(provider: session_types.ProviderId) detector.App {
 
 /// Per-surface bookkeeping. The IO thread only touches `output_epoch`.
 pub const SurfaceState = struct {
+    showing_program: bool = false,
     /// Bumped by the IO thread per output chunk; the UI thread compares it to
     /// `seen_epoch` to skip re-classifying an unchanged screen.
     output_epoch: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
@@ -105,10 +106,21 @@ fn recognizes(name: []const u8) bool {
 /// becomes `idle` once the user looks). Returns true when `agent_detection`
 /// changed, so the caller can request a repaint.
 pub fn poll(surface: *Surface, focused: bool, now_ms: i64) bool {
-    if (!g_enabled) return false;
-    if (surface.agent_osc_active) return false;
     const st = &surface.agent_screen;
+    if (surface.program_statuses.detection()) |reported| {
+        st.showing_program = true;
+        if (std.meta.eql(surface.agent_detection, reported)) return false;
+        surface.agent_detection = reported;
+        return true;
+    }
     var changed = false;
+    if (st.showing_program) {
+        st.showing_program = false;
+        surface.agent_detection = surface.agentDetectionShared();
+        st.pending = true;
+        changed = true;
+    }
+    if (!g_enabled or surface.agent_osc_active) return changed;
 
     if (now_ms - st.last_identity_ms >= identity_interval_ms) {
         st.last_identity_ms = now_ms;
