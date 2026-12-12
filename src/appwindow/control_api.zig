@@ -301,6 +301,11 @@ fn ctlAgentState(ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) 
     try remote.appendJsonString(&out, allocator, id);
     try out.append(allocator, '"');
     try surface_snapshots.appendAgentDetectionValuesJson(allocator, &out, det);
+    if (activity.lookup(id, false)) |job| {
+        if (job.session) |session| {
+            try out.print(allocator, ",\"agentSession\":{{\"app\":\"{s}\",\"id\":\"{s}\"}}", .{ @tagName(session.provider), session.idSlice() });
+        }
+    }
     if (try surface.program_statuses.primaryJson(allocator)) |json| {
         defer allocator.free(json);
         try out.appendSlice(allocator, ",\"programStatus\":");

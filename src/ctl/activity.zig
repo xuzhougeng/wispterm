@@ -23,6 +23,9 @@ pub const Id = [16]u8;
 pub const Label = protocol.Label;
 const Job = struct {
     id: Id,
+    launch_id: ?[32]u8 = null,
+    session: ?protocol.Session = null,
+    ambiguous: bool = false,
     label: Label = .{},
     state: enum { running, exited, unknown } = .running,
     code: ?u32 = null,
@@ -164,13 +167,40 @@ pub const Activity = struct {
         return null;
     }
 
-    pub fn open(self: *Activity, id: Id) bool {
+    pub fn updateSession(self: *Activity, id: []const u8, launch: []const u8, session: protocol.Session, starting: bool) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        const job = self.byId(id) orelse return false;
+        const current = job.launch_id orelse return false;
+        if (job.state != .running or !std.mem.eql(u8, &current, launch)) return false;
+        if (job.session) |active| {
+            if (!std.meta.eql(active, session)) {
+                if (starting) {
+                    job.session = null;
+                    job.ambiguous = true;
+                }
+                return true;
+            }
+        }
+        if (!job.ambiguous) job.session = if (starting) session else null;
+        return true;
+    }
+
+    pub fn clearSession(self: *Activity, id: Id) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        const job = self.byId(&id) orelse return;
+        job.session = null;
+        job.ambiguous = false;
+    }
+
+    pub fn open(self: *Activity, id: Id, launch_id: ?[32]u8) bool {
         self.mutex.lock();
         defer self.mutex.unlock();
         if (self.count == self.live.len) return false;
         const label = opening_label;
         opening_label = .{};
-        self.live[self.count] = .{ .id = id, .label = label };
+        self.live[self.count] = .{ .id = id, .label = label, .launch_id = launch_id };
         self.count += 1;
         self.emit(.{ .kind = .pane_opened, .id = id, .label = label });
         return true;
@@ -181,6 +211,8 @@ pub const Activity = struct {
         defer self.mutex.unlock();
         const job = self.byId(&id) orelse return;
         if (job.state == .running) job.state = .unknown;
+        job.session = null;
+        job.launch_id = null;
         self.closed[self.next_closed] = job.*;
         self.next_closed = (self.next_closed + 1) % self.closed.len;
         self.emit(.{ .kind = .pane_closed, .id = id, .label = job.label, .code = job.code });
@@ -188,11 +220,14 @@ pub const Activity = struct {
         job.* = self.live[self.count];
     }
 
-    pub fn restarted(self: *Activity, id: Id) void {
+    pub fn restarted(self: *Activity, id: Id, launch_id: ?[32]u8) void {
         self.mutex.lock();
         defer self.mutex.unlock();
         const job = self.byId(&id) orelse return;
         job.state = .running;
+        job.launch_id = launch_id;
+        job.session = null;
+        job.ambiguous = false;
         job.code = null;
         self.emit(.{ .kind = .process_started, .id = id, .label = job.label });
     }
@@ -204,6 +239,8 @@ pub const Activity = struct {
         if (job.state != .running) return;
         job.code = code;
         job.state = if (code == null) .unknown else .exited;
+        job.session = null;
+        job.launch_id = null;
         self.emit(.{ .kind = .process_exited, .id = id, .label = job.label, .code = code });
     }
 
@@ -270,7 +307,7 @@ test "labels are exclusive while spawning, released on failure, and reusable aft
     try std.testing.expect(!act.reserve(label));
     act.finishSpawn(label, null);
     try std.testing.expect(act.reserve(label));
-    try std.testing.expect(act.open(id) and act.open(another));
+    try std.testing.expect(act.open(id, null) and act.open(another, null));
     act.finishSpawn(label, id);
     try std.testing.expectError(error.DuplicateLabel, act.rename(&another, label));
     act.exited(id, 37);
@@ -285,7 +322,7 @@ test "labels are exclusive while spawning, released on failure, and reusable aft
 test "event stream preserves short transitions and reports gaps to slow subscribers" {
     var act: Activity = .{};
     const id = "0000000000000001".*;
-    try std.testing.expect(act.open(id));
+    try std.testing.expect(act.open(id, null));
     var pos = act.cursor();
     act.agent(id, .{ .app = .program, .state = .running });
     act.agent(id, .{ .app = .program, .state = .running });
@@ -295,4 +332,32 @@ test "event stream preserves short transitions and reports gaps to slow subscrib
     for (0..event_capacity + 5) |_| act.tab(.tab_closed, 0, id);
     try std.testing.expectEqual(5, (try act.next(&pos)).?.dropped.?);
     try std.testing.expectEqual(.tab_closed, (try act.next(&pos)).?.kind);
+}
+
+test "session identity follows only the current pane launch and an unambiguous session" {
+    var activity: Activity = .{};
+    const id = "0000000000000001".*;
+    const launch = "00000000000000000000000000000001".*;
+    const next = "00000000000000000000000000000002".*;
+    const codex = protocol.Session.parse("codex", "abc-123").?;
+    const claude = protocol.Session.parse("claude_code", "abc-123").?;
+    try std.testing.expect(activity.open(id, launch));
+    try std.testing.expect(!activity.updateSession(&id, &next, codex, true));
+    try std.testing.expect(activity.updateSession(&id, &launch, codex, true));
+    try std.testing.expect(activity.updateSession(&id, &launch, codex, true));
+    try std.testing.expect(activity.updateSession(&id, &launch, claude, false));
+    try std.testing.expectEqual(codex, activity.lookup(&id, false).?.session.?);
+    try std.testing.expect(activity.updateSession(&id, &launch, claude, true));
+    try std.testing.expect(activity.updateSession(&id, &launch, codex, true));
+    try std.testing.expect(activity.lookup(&id, false).?.session == null);
+    activity.clearSession(id);
+    try std.testing.expect(activity.updateSession(&id, &launch, claude, true));
+    try std.testing.expectEqual(claude, activity.lookup(&id, false).?.session.?);
+    activity.exited(id, 0);
+    try std.testing.expect(activity.lookup(&id, false).?.session == null);
+    activity.restarted(id, next);
+    try std.testing.expect(!activity.updateSession(&id, &launch, codex, true));
+    try std.testing.expect(activity.updateSession(&id, &next, codex, true));
+    activity.close(id);
+    try std.testing.expect(activity.lookup(&id, true).?.session == null);
 }

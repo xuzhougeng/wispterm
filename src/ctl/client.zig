@@ -10,6 +10,17 @@ const agent_detector = @import("../terminal_agents/detector.zig");
 
 pub const AgentState = agent_detector.State;
 pub const AgentApp = agent_detector.App;
+pub const SkillAction = enum { setup, status, remove, print };
+
+test "skill actions accept only the explicit management commands and supported hook providers" {
+    inline for (@typeInfo(SkillAction).@"enum".field_names) |name| {
+        try std.testing.expectEqual(@field(SkillAction, name), (try parseArgs(&.{ "skill", name })).skill);
+    }
+    try std.testing.expectEqual(.claude_code, (try parseArgs(&.{ "skill", "hook", "claude_code" })).skill_hook);
+    try std.testing.expectError(error.ExpectedSkillAction, parseArgs(&.{"skill"}));
+    try std.testing.expectError(error.ExpectedSkillAction, parseArgs(&.{ "skill", "remove", "all" }));
+    try std.testing.expectError(error.InvalidProvider, parseArgs(&.{ "skill", "hook", "other" }));
+}
 
 /// Agent lifecycle states a wait can stop on, as `--until` spells them.
 /// `ready` = idle / done / waiting_approval / needs_input (the default set:
@@ -45,6 +56,8 @@ pub const UntilSet = struct {
 };
 
 pub const Action = union(enum) {
+    skill: SkillAction,
+    skill_hook: protocol.Provider,
     panes,
     get_text: struct { id: []const u8, recent: ?u32 },
     send_text: struct { id: []const u8, data: []const u8, submit: bool }, // data still escaped
@@ -235,6 +248,12 @@ pub fn parseArgs(args: []const []const u8) !Action {
     if (args.len == 0) return error.NoCommand;
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "--help")) return .help;
+    if (std.mem.eql(u8, cmd, "skill")) {
+        if (args.len == 3 and std.mem.eql(u8, args[1], "hook"))
+            return .{ .skill_hook = std.meta.stringToEnum(protocol.Provider, args[2]) orelse return error.InvalidProvider };
+        if (args.len != 2) return error.ExpectedSkillAction;
+        return .{ .skill = std.meta.stringToEnum(SkillAction, args[1]) orelse return error.ExpectedSkillAction };
+    }
     if (std.mem.eql(u8, cmd, "panes")) return .panes;
     if (std.mem.eql(u8, cmd, "ui-state")) return .ui_state;
     if (std.mem.eql(u8, cmd, "events")) {

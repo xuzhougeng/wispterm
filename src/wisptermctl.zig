@@ -27,6 +27,8 @@ const protocol = @import("ctl/protocol.zig");
 const discovery = @import("ctl/discovery.zig");
 const client = @import("ctl/client.zig");
 const transport = @import("ctl/transport.zig");
+const skill = @import("ctl/skill.zig");
+const session_hook = @import("ctl/session_hook.zig");
 
 const ResultKind = enum { raw, text, ok_only };
 
@@ -65,6 +67,17 @@ pub fn main(context: std.process.Init) !void {
         try stdoutAll(USAGE); // explicit help: usage to stdout, exit 0
         return;
     }
+    if (action == .skill) {
+        const result = skill.run(args_arena.allocator(), action.skill) catch |err| {
+            try stderrPrint(allocator, "wisptermctl skill {s}: {s}\n", .{ @tagName(action.skill), @errorName(err) });
+            std.process.exit(1);
+        };
+        return stdoutAll(result);
+    }
+    if (action == .skill_hook) {
+        runSessionHook(args_arena.allocator(), action.skill_hook) catch {};
+        return;
+    }
 
     const info = (try discovery.read(allocator)) orelse {
         try stderrAll("wisptermctl: agent control is not enabled. Set `agent-control-enabled = true` in your WispTerm config and restart.\n");
@@ -73,6 +86,7 @@ pub fn main(context: std.process.Init) !void {
     defer allocator.free(info.token);
 
     switch (action) {
+        .skill, .skill_hook => unreachable,
         .panes => try runOnce(allocator, info, .{ .token = info.token, .cmd = .panes }, .raw),
         .ui_state => try runOnce(allocator, info, .{ .token = info.token, .cmd = .ui_state }, .raw),
         .get_text => |g| try runOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = g.id, .recent = g.recent }, .text),
@@ -90,6 +104,23 @@ pub fn main(context: std.process.Init) !void {
         },
         .prompt => |p| try runPrompt(allocator, info, p),
         .help => try stdoutAll(USAGE),
+    }
+}
+
+fn runSessionHook(arena: std.mem.Allocator, provider: protocol.Provider) !void {
+    const env = app_io.environ();
+    const surface = try env.getAlloc(arena, "WISPTERM_SURFACE_ID");
+    const launch = try env.getAlloc(arena, "WISPTERM_LAUNCH_ID");
+    const input = try app_io.readToEndAlloc(.stdin(), arena, protocol.max_request_bytes);
+    var request = try session_hook.parse(arena, provider, surface, launch, input);
+    const info = (try discovery.read(arena)) orelse return;
+    request.token = info.token;
+    const reply = try requestOnce(arena, info, request);
+    var response = try protocol.parseResponse(arena, reply);
+    defer response.deinit();
+    if (response.ok and request.cmd == .session_start) {
+        try stdoutAll(try session_hook.context(arena, surface));
+        try stdoutAll("\n");
     }
 }
 
@@ -422,11 +453,16 @@ fn requestOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol
     }
     try transport.sendAll(stream.socket.handle, line);
 
+    const is_hook = req.cmd == .session_start or req.cmd == .session_end;
+    const limit: usize = if (is_hook) 4096 else 16 * 1024 * 1024;
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(allocator);
     var chunk: [4096]u8 = undefined;
-    while (buf.items.len < 16 * 1024 * 1024) {
-        const n = transport.recv(stream.socket.handle, &chunk) catch break;
+    while (buf.items.len < limit) {
+        const n = if (is_hook)
+            try @import("platform/socket_io.zig").read(stream.socket.handle, &chunk, 750)
+        else
+            transport.recv(stream.socket.handle, &chunk) catch break;
         if (n == 0) break;
         try buf.appendSlice(allocator, chunk[0..n]);
         if (std.mem.indexOfScalar(u8, buf.items, '\n') != null) break;
@@ -522,6 +558,9 @@ const USAGE =
     \\wisptermctl — control WispTerm terminals from external agents/scripts
     \\
     \\Usage:
+    \\  wisptermctl skill setup|status|remove|print
+    \\      Install, inspect or remove Claude Code and Codex skills and session
+    \\      hooks, or print the bundled SKILL.md. No running WispTerm required.
     \\  wisptermctl panes
     \\      List tabs/panes as JSON (id, title, cwd, cols/rows, cursor, focus, geometry).
     \\  wisptermctl ui-state

@@ -111,6 +111,8 @@ pub const Command = struct {
         unknown,
     };
 
+    pane: ?@import("pty_command.zig").PaneIdentity = null,
+
     /// Child PID populated by the POSIX `Pty.startCommand`. `-1` means "no
     /// child" (not yet spawned, or already reaped).
     pid: std.c.pid_t = -1,

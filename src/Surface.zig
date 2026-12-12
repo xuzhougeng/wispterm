@@ -542,6 +542,7 @@ fn createTerminalSurface(
     const surface = try allocator.create(Surface);
     errdefer allocator.destroy(surface);
     applyFieldDefaults(surface);
+    RemoteHub.nextSurfaceId(&surface.remote_id);
 
     surface.kitty_temp_dir = @import("platform/dirs.zig").tempDir(allocator) catch null;
     errdefer if (surface.kitty_temp_dir) |dir| allocator.free(dir);
@@ -593,7 +594,7 @@ pub fn init(
     surface.pty = try Pty.open(.{ .ws_col = cols, .ws_row = rows });
     errdefer surface.pty.deinit();
 
-    surface.command = .{};
+    surface.command = Command.forPane(surface.remote_id, shell_cmd);
     try surface.command.start(&surface.pty, shell_cmd, cwd, advertise_terminal_capabilities);
     errdefer surface.command.deinit();
 
@@ -644,7 +645,6 @@ fn finishInit(
     surface.respawn_command = null;
     surface.respawn_cwd = null;
     surface.remote_hub = null;
-    RemoteHub.nextSurfaceId(&surface.remote_id);
     surface.vt_stream = surface.initVtStream();
     errdefer surface.vt_stream.deinit();
     surface.dirty = std.atomic.Value(bool).init(true);
@@ -727,7 +727,7 @@ fn finishInit(
     surface.io_thread_state = thread_state;
 
     // A short-lived child may exit before either spawn call returns.
-    surface.ctl_tracked = ctl_activity.open(surface.remote_id);
+    surface.ctl_tracked = ctl_activity.open(surface.remote_id, surface.command.launchId());
     errdefer if (surface.ctl_tracked) ctl_activity.close(surface.remote_id);
 
     // Spawn IO writer thread (xev event loop — handles resize, future messages)
@@ -1065,6 +1065,7 @@ fn formatIoStatusMessage(buf: []u8, state: IoState, show_reconnect_hint: bool) ?
 }
 
 fn endProgramCommand(self: *Surface) void {
+    if (self.ctl_tracked) ctl_activity.clearSession(self.remote_id);
     if (self.program_statuses.entries.items.len == 0) return;
     self.program_statuses.endCommand(self.allocator);
     self.publishControlState();
@@ -1128,7 +1129,7 @@ pub fn respawn(self: *Surface) void {
     // deinit-safe — we just report failure and the old "exited" state holds.
     var new_pty = Pty.open(.{ .ws_col = cols, .ws_row = rows }) catch |err|
         return self.respawnFailed(err);
-    var new_command: Command = .{};
+    var new_command = Command.forPane(self.remote_id, cmd);
     new_command.start(&new_pty, cmd, cwd, self.advertise_terminal_capabilities) catch |err| {
         new_pty.deinit();
         return self.respawnFailed(err);
@@ -1165,7 +1166,7 @@ pub fn respawn(self: *Surface) void {
     self.command = new_command;
     self.mailbox = new_mailbox;
     self.io_thread_state = new_state;
-    if (self.ctl_tracked) ctl_activity.restarted(self.remote_id);
+    if (self.ctl_tracked) ctl_activity.restarted(self.remote_id, new_command.launchId());
 
     // Sync the retained grid to the (possibly resized-while-exited) pane size,
     // clear the visible screen, then print a separator.

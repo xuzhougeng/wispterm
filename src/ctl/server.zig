@@ -157,7 +157,7 @@ pub const Server = struct {
             return try protocol.encodeError(self.allocator, "unauthorized");
 
         var resolved_id: @import("activity.zig").Id = undefined;
-        if (req.id.len != 0 and req.cmd != .job_status) {
+        if (req.id.len != 0 and req.cmd != .job_status and req.cmd != .session_start and req.cmd != .session_end) {
             if (self.control.activity) |activity| {
                 if (activity.lookup(req.id, false)) |job| {
                     resolved_id = job.id;
@@ -167,6 +167,14 @@ pub const Server = struct {
         }
 
         switch (req.cmd) {
+            .session_start, .session_end => {
+                const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "sessions unavailable");
+                const session = protocol.Session.parse(req.kind, req.session_id) orelse return try protocol.encodeError(self.allocator, "invalid session");
+                if (!protocol.validHexId(req.id, 16) or !protocol.validHexId(req.launch_id, 32) or
+                    !activity.updateSession(req.id, req.launch_id, session, req.cmd == .session_start))
+                    return try protocol.encodeError(self.allocator, "unknown pane launch");
+                return try protocol.encodeOk(self.allocator);
+            },
             .events => {
                 const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "events unavailable");
                 const stream = conn orelse return try protocol.encodeError(self.allocator, "missing event connection");

@@ -234,7 +234,7 @@ pub const Pty = struct {
         if (pid < 0) return error.ForkFailed;
         if (pid == 0) {
             // Child: set up the slave as the controlling tty, then exec.
-            childExec(self.master, self.slave_path[0..], self.cancel_pipe, self.size, command_line, cwd, advertise_terminal_capabilities);
+            childExec(self.master, self.slave_path[0..], self.cancel_pipe, self.size, command_line, cwd, advertise_terminal_capabilities, command.pane);
             // childExec never returns; if it somehow does, bail out.
             _exit(127);
         }
@@ -378,6 +378,7 @@ fn childExec(
     command_line: pty_command.CommandLine,
     cwd: pty_command.Cwd,
     advertise_terminal_capabilities: bool,
+    pane: ?pty_command.PaneIdentity,
 ) void {
     // New session so we can claim a controlling terminal.
     _ = c.setsid();
@@ -447,6 +448,13 @@ fn childExec(
     // User `env = KEY=VALUE` config last, so it overrides the values above
     // (Ghostty applies `config.env` the same way in termio/Exec.zig).
     for (shell_env.entries()) |entry| _ = setenv(entry.key.ptr, entry.value.ptr, 1);
+    if (pane) |identity| {
+        _ = setenv("WISPTERM_SURFACE_ID", &identity.id, 1);
+        _ = setenv("WISPTERM_LAUNCH_ID", &identity.launch, 1);
+    } else {
+        _ = unsetenv("WISPTERM_SURFACE_ID");
+        _ = unsetenv("WISPTERM_LAUNCH_ID");
+    }
 
     // Parse command line into argv (split on ASCII whitespace).
     var arg_storage: [ARG_BUF]u8 = undefined;
@@ -660,7 +668,8 @@ test "spawn child inherits the env config entries" {
     var command: pty_command.Command = .{};
     defer command.deinit();
 
-    try pty.startCommand(&command, "/usr/bin/printenv WISPTERM_ENV_TEST", null, false);
+    command.pane = .init("000000000000002a".*);
+    try pty.startCommand(&command, "/bin/sh -c 'echo \"$WISPTERM_ENV_TEST $WISPTERM_SURFACE_ID $WISPTERM_LAUNCH_ID\"'", null, false);
 
     var buf: [4096]u8 = undefined;
     var collected: std.ArrayListUnmanaged(u8) = .empty;
@@ -675,12 +684,14 @@ test "spawn child inherits the env config entries" {
         };
         if (n == 0) break;
         try collected.appendSlice(std.testing.allocator, buf[0..n]);
-        if (std.mem.indexOf(u8, collected.items, "msys2-marker") != null) {
+        if (std.mem.indexOf(u8, collected.items, &command.pane.?.launch) != null) {
             saw_marker = true;
             break;
         }
     }
     try std.testing.expect(saw_marker);
+    try std.testing.expect(std.mem.indexOf(u8, collected.items, "msys2-marker") != null);
+    try std.testing.expect(std.mem.indexOf(u8, collected.items, "000000000000002a") != null);
 }
 
 test "child exit surfaces BrokenPipe/EOF and wait reports exit code" {

@@ -39,6 +39,20 @@ pub const OwnedCwd = impl.OwnedCwd;
 pub const Command = impl.Command;
 pub const LaunchKind = impl.LaunchKind;
 
+pub const PaneIdentity = struct {
+    id: [16:0]u8,
+    launch: [32:0]u8,
+
+    pub fn init(id: [16]u8) PaneIdentity {
+        var random: [16]u8 = undefined;
+        @import("../runtime.zig").io().random(&random);
+        return .{
+            .id = id ++ [0:0]u8{},
+            .launch = std.fmt.bytesToHex(random, .lower) ++ [0:0]u8{},
+        };
+    }
+};
+
 pub fn allocCommandLineFromUtf8(allocator: std.mem.Allocator, command: []const u8) !OwnedCommandLine {
     return impl.allocCommandLineFromUtf8(allocator, command);
 }
