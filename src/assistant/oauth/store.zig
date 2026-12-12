@@ -1,6 +1,7 @@
 //! Subscription credentials in `<config>/oauth.json` (mode 0600).
 //! The file holds Codex, Kimi, and xAI tokens. Callers copy a credential out
 //! before doing network I/O so the lock is not held across a refresh.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const codec = @import("codec.zig");
 const platform_atomic_file = @import("../../platform/atomic_file.zig");
@@ -12,12 +13,12 @@ const Slot = struct {
     expires_ms: i64,
 };
 
-var g_lock: std.Thread.Mutex = .{};
+var g_lock: app_io.Mutex = .{};
 var g_loaded: bool = false;
 var g_slots: [3]?Slot = .{ null, null, null };
 
 fn slotIndex(provider: codec.Provider) usize {
-    return @intFromEnum(provider);
+    return @backingInt(provider);
 }
 
 pub fn has(provider: codec.Provider) bool {
@@ -80,7 +81,7 @@ fn ensureLoadedLocked() !void {
     g_loaded = true;
     const path = platform_dirs.pathInConfigDir(std.heap.page_allocator, "oauth.json") catch return;
     defer std.heap.page_allocator.free(path);
-    const body = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 256 * 1024) catch return;
+    const body = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, std.heap.page_allocator, .limited(256 * 1024)) catch return;
     defer std.heap.page_allocator.free(body);
     loadBody(body) catch {};
 }
@@ -151,7 +152,7 @@ fn writeSlot(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), nam
     try appendJsonString(allocator, out, slot.access);
     try out.appendSlice(allocator, ",\"refresh\":");
     try appendJsonString(allocator, out, slot.refresh);
-    try out.writer(allocator).print(",\"expires\":{d}}}", .{slot.expires_ms});
+    try out.print(allocator, ",\"expires\":{d}}}", .{slot.expires_ms});
 }
 
 fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
@@ -160,7 +161,7 @@ fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u
         '"' => try out.appendSlice(allocator, "\\\""),
         '\\' => try out.appendSlice(allocator, "\\\\"),
         else => if (ch < 0x20) {
-            try out.writer(allocator).print("\\u{x:0>4}", .{ch});
+            try out.print(allocator, "\\u{x:0>4}", .{ch});
         } else try out.append(allocator, ch),
     };
     try out.append(allocator, '"');

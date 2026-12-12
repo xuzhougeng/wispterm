@@ -6,6 +6,7 @@
 //! file-transfer tool; this is a WispTerm agent capability on top of the
 //! existing OpenSSH helpers in `src/ssh/scp.zig` (the same path File Explorer
 //! uses). `copy_file` stays the small-artifact helper.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("../assistant/conversation/types.zig");
 const platform_wsl = @import("../platform/wsl.zig");
@@ -119,10 +120,10 @@ pub fn stagingLeafName(name: []const u8) ?[]const u8 {
 pub fn localPathExists(path: []const u8) bool {
     if (path.len == 0) return false;
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
         return true;
     }
-    std.fs.cwd().access(path, .{}) catch return false;
+    std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch return false;
     return true;
 }
 
@@ -131,21 +132,21 @@ pub const LocalKind = enum { missing, file, directory };
 pub fn localPathKind(path: []const u8) LocalKind {
     if (path.len == 0) return .missing;
     var dir = if (std.fs.path.isAbsolute(path))
-        std.fs.openDirAbsolute(path, .{}) catch {
+        std.Io.Dir.openDirAbsolute(app_io.io(), path, .{}) catch {
             var file = if (std.fs.path.isAbsolute(path))
-                std.fs.openFileAbsolute(path, .{}) catch return .missing
+                std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch return .missing
             else
-                std.fs.cwd().openFile(path, .{}) catch return .missing;
-            file.close();
+                std.Io.Dir.cwd().openFile(app_io.io(), path, .{}) catch return .missing;
+            file.close(app_io.io());
             return .file;
         }
     else
-        std.fs.cwd().openDir(path, .{}) catch {
-            var file = std.fs.cwd().openFile(path, .{}) catch return .missing;
-            file.close();
+        std.Io.Dir.cwd().openDir(app_io.io(), path, .{}) catch {
+            var file = std.Io.Dir.cwd().openFile(app_io.io(), path, .{}) catch return .missing;
+            file.close(app_io.io());
             return .file;
         };
-    dir.close();
+    dir.close(app_io.io());
     return .directory;
 }
 
@@ -236,8 +237,7 @@ fn resolveEndpoint(ctx: *ToolContext, id: []const u8, access: SurfaceAccess, dep
         return .{ .ssh = .{ .conn = conn, .surface = null, .label = id } };
     }
 
-    return .{ .err = try std.fmt.allocPrint(
-        ctx.allocator,
+    return .{ .err = try ctx.allocator.print(
         "Unknown context '{s}'. Use `local`, an open terminal surface_id from terminal_list, a saved SSH profile name, or that profile's host.",
         .{id},
     ) };
@@ -257,7 +257,7 @@ fn endpointFromSurface(ctx: *ToolContext, surface: ToolSurface, access: SurfaceA
     if (ctx.sshConnectionForSurface(surface.id)) |conn| {
         return .{ .ssh = .{ .conn = conn, .surface = surface, .label = surface.title } };
     }
-    return .{ .err = try std.fmt.allocPrint(ctx.allocator, "Surface {s} is an SSH terminal but its connection is unavailable.", .{surface.id}) };
+    return .{ .err = try ctx.allocator.print("Surface {s} is an SSH terminal but its connection is unavailable.", .{surface.id}) };
 }
 
 fn localPathForEndpoint(ctx: *ToolContext, endpoint: Endpoint, path: []const u8) ![]u8 {
@@ -285,15 +285,15 @@ fn kindLabel(kind: enum { file, directory }) []const u8 {
 fn removePartial(path: []const u8) void {
     if (path.len == 0) return;
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.deleteTreeAbsolute(path) catch {};
+        std.Io.Dir.cwd().deleteTree(app_io.io(), path) catch {};
     } else {
-        std.fs.cwd().deleteTree(path) catch {};
+        std.Io.Dir.cwd().deleteTree(app_io.io(), path) catch {};
     }
 }
 
 fn ensureLocalParent(path: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| {
-        if (parent.len > 0) try std.fs.cwd().makePath(parent);
+        if (parent.len > 0) try std.Io.Dir.cwd().createDirPath(app_io.io(), parent);
     }
 }
 
@@ -326,7 +326,7 @@ fn transferWithCancel(
                     self.control.cancel();
                     return;
                 }
-                std.Thread.sleep(50 * std.time.ns_per_ms);
+                app_io.sleep(50 * std.time.ns_per_ms);
             }
         }
     };
@@ -356,12 +356,12 @@ fn downloadToLocal(
     deps: Deps,
 ) ![]u8 {
     const local_dest = localPathForEndpoint(ctx, dest_endpoint, dest_path_in) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to map destination path {s}: {s}", .{ dest_path_in, @errorName(err) });
+        return ctx.allocator.print("Failed to map destination path {s}: {s}", .{ dest_path_in, @errorName(err) });
     };
     defer ctx.allocator.free(local_dest);
 
     if (localPathExists(local_dest)) {
-        return std.fmt.allocPrint(ctx.allocator, "Local destination already exists: {s}. transfer_between_contexts never overwrites.", .{local_dest});
+        return ctx.allocator.print("Local destination already exists: {s}. transfer_between_contexts never overwrites.", .{local_dest});
     }
 
     const leaf = stagingLeafName(itemBasename(local_dest)) orelse {
@@ -372,12 +372,12 @@ fn downloadToLocal(
     };
 
     const remote_kind = deps.probe_remote(ctx.allocator, &conn, remote_path) orelse {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to probe SSH path {s} on {s}.", .{ remote_path, source_label });
+        return ctx.allocator.print("Failed to probe SSH path {s} on {s}.", .{ remote_path, source_label });
     };
     const recursive = switch (remote_kind) {
         .directory => true,
         .file => false,
-        .missing => return std.fmt.allocPrint(ctx.allocator, "SSH source does not exist: {s}", .{remote_path}),
+        .missing => return ctx.allocator.print("SSH source does not exist: {s}", .{remote_path}),
     };
     const kind_name = kindLabel(if (recursive) .directory else .file);
 
@@ -387,7 +387,7 @@ fn downloadToLocal(
         else => unreachable,
     };
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
-        const reason = try std.fmt.allocPrint(ctx.allocator, "Download {s} {s}:{s} -> {s}", .{ kind_name, source_label, remote_path, local_dest });
+        const reason = try ctx.allocator.print("Download {s} {s}:{s} -> {s}", .{ kind_name, source_label, remote_path, local_dest });
         defer ctx.allocator.free(reason);
         if (!ctx.requestApproval("transfer_between_contexts", local_dest, reason)) {
             return ctx.allocator.dupe(u8, "operator rejected transfer");
@@ -395,7 +395,7 @@ fn downloadToLocal(
     }
 
     var staging_name_buf: [256]u8 = undefined;
-    const staging_leaf = std.fmt.bufPrint(&staging_name_buf, "{s}{s}", .{ STAGING_PREFIX, leaf }) catch {
+    const staging_leaf = std.mem.print(&staging_name_buf, "{s}{s}", .{ STAGING_PREFIX, leaf }) catch {
         return ctx.allocator.dupe(u8, "destination name is too long to stage.");
     };
     const staging = joinParent(ctx.allocator, parent, staging_leaf) catch {
@@ -405,16 +405,15 @@ fn downloadToLocal(
     if (localPathExists(staging)) removePartial(staging);
 
     ensureLocalParent(local_dest) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to create destination parent for {s}: {s}", .{ local_dest, @errorName(err) });
+        return ctx.allocator.print("Failed to create destination parent for {s}: {s}", .{ local_dest, @errorName(err) });
     };
 
     var remote_buf: [512]u8 = undefined;
     const remote_src = remoteSpecChecked(&remote_buf, &conn, remote_path) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to build SSH source path: {s}", .{@errorName(err)});
+        return ctx.allocator.print("Failed to build SSH source path: {s}", .{@errorName(err)});
     };
 
-    const progress = try std.fmt.allocPrint(
-        ctx.allocator,
+    const progress = try ctx.allocator.print(
         "Transferring {s} ssh:{s}:{s} -> local:{s}",
         .{ kind_name, source_label, remote_path, local_dest },
     );
@@ -425,23 +424,22 @@ fn downloadToLocal(
     if (result != .ok) {
         removePartial(staging);
         if (result == .cancelled or ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
-        return std.fmt.allocPrint(ctx.allocator, "Failed to download ssh:{s}:{s} to {s}: {s}", .{ source_label, remote_path, local_dest, @tagName(result) });
+        return ctx.allocator.print("Failed to download ssh:{s}:{s} to {s}: {s}", .{ source_label, remote_path, local_dest, @tagName(result) });
     }
     if (ctx.isCancelled()) {
         removePartial(staging);
         return ctx.allocator.dupe(u8, "Canceled.");
     }
     if (!localPathExists(staging)) {
-        return std.fmt.allocPrint(ctx.allocator, "Download reported success but staging path is missing: {s}", .{staging});
+        return ctx.allocator.print("Download reported success but staging path is missing: {s}", .{staging});
     }
 
-    std.fs.renameAbsolute(staging, local_dest) catch |err| {
+    std.Io.Dir.renameAbsolute(staging, local_dest, app_io.io()) catch |err| {
         removePartial(staging);
-        return std.fmt.allocPrint(ctx.allocator, "Downloaded into staging but failed to move to {s}: {s}", .{ local_dest, @errorName(err) });
+        return ctx.allocator.print("Downloaded into staging but failed to move to {s}: {s}", .{ local_dest, @errorName(err) });
     };
 
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "transferred kind={s} source=ssh:{s}:{s} destination=local:{s}",
         .{ kind_name, source_label, remote_path, local_dest },
     );
@@ -457,7 +455,7 @@ fn uploadToSsh(
     deps: Deps,
 ) ![]u8 {
     const local_source = localPathForEndpoint(ctx, source_endpoint, source_path_in) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to map source path {s}: {s}", .{ source_path_in, @errorName(err) });
+        return ctx.allocator.print("Failed to map source path {s}: {s}", .{ source_path_in, @errorName(err) });
     };
     defer ctx.allocator.free(local_source);
 
@@ -465,20 +463,20 @@ fn uploadToSsh(
     const recursive = switch (local_kind) {
         .directory => true,
         .file => false,
-        .missing => return std.fmt.allocPrint(ctx.allocator, "Local source does not exist: {s}", .{local_source}),
+        .missing => return ctx.allocator.print("Local source does not exist: {s}", .{local_source}),
     };
     const kind_name = kindLabel(if (recursive) .directory else .file);
 
     const remote_kind = deps.probe_remote(ctx.allocator, &conn, remote_dest) orelse {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to probe SSH path {s} on {s}.", .{ remote_dest, dest_label });
+        return ctx.allocator.print("Failed to probe SSH path {s} on {s}.", .{ remote_dest, dest_label });
     };
     if (remote_kind != .missing) {
-        return std.fmt.allocPrint(ctx.allocator, "SSH destination already exists: {s}. transfer_between_contexts never overwrites.", .{remote_dest});
+        return ctx.allocator.print("SSH destination already exists: {s}. transfer_between_contexts never overwrites.", .{remote_dest});
     }
 
     const gate = tool_access.remoteFileGate(true);
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
-        const reason = try std.fmt.allocPrint(ctx.allocator, "Upload {s} {s} -> {s}:{s}", .{ kind_name, local_source, dest_label, remote_dest });
+        const reason = try ctx.allocator.print("Upload {s} {s} -> {s}:{s}", .{ kind_name, local_source, dest_label, remote_dest });
         defer ctx.allocator.free(reason);
         if (!ctx.requestApproval("transfer_between_contexts", remote_dest, reason)) {
             return ctx.allocator.dupe(u8, "operator rejected transfer");
@@ -487,11 +485,10 @@ fn uploadToSsh(
 
     var remote_buf: [512]u8 = undefined;
     const remote_dst = remoteSpecChecked(&remote_buf, &conn, remote_dest) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to build SSH destination path: {s}", .{@errorName(err)});
+        return ctx.allocator.print("Failed to build SSH destination path: {s}", .{@errorName(err)});
     };
 
-    const progress = try std.fmt.allocPrint(
-        ctx.allocator,
+    const progress = try ctx.allocator.print(
         "Transferring {s} local:{s} -> ssh:{s}:{s}",
         .{ kind_name, local_source, dest_label, remote_dest },
     );
@@ -501,10 +498,9 @@ fn uploadToSsh(
     const result = transferWithCancel(ctx, &conn, local_source, remote_dst, recursive, deps);
     if (result == .cancelled or ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
     if (result != .ok) {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to upload {s} to ssh:{s}:{s}: {s}", .{ local_source, dest_label, remote_dest, @tagName(result) });
+        return ctx.allocator.print("Failed to upload {s} to ssh:{s}:{s}: {s}", .{ local_source, dest_label, remote_dest, @tagName(result) });
     }
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "transferred kind={s} source=local:{s} destination=ssh:{s}:{s}",
         .{ kind_name, local_source, dest_label, remote_dest },
     );
@@ -565,20 +561,20 @@ fn unusedTransfer(_: std.mem.Allocator, _: *const SshConnection, _: []const u8, 
 }
 
 fn writeStagingDir(_: std.mem.Allocator, _: *const SshConnection, _: []const u8, dst: []const u8, _: *scp.TransferControl) scp.TransferResult {
-    std.fs.cwd().makePath(dst) catch return .failed;
-    var dir = std.fs.openDirAbsolute(dst, .{}) catch return .failed;
-    defer dir.close();
-    dir.writeFile(.{ .sub_path = "hello.txt", .data = "hello" }) catch return .failed;
+    std.Io.Dir.cwd().createDirPath(app_io.io(), dst) catch return .failed;
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), dst, .{}) catch return .failed;
+    defer dir.close(app_io.io());
+    dir.writeFile(app_io.io(), .{ .sub_path = "hello.txt", .data = "hello" }) catch return .failed;
     return .ok;
 }
 
 fn writeStagingFile(_: std.mem.Allocator, _: *const SshConnection, _: []const u8, dst: []const u8, _: *scp.TransferControl) scp.TransferResult {
     if (std.fs.path.dirname(dst)) |parent| {
-        if (parent.len > 0) std.fs.cwd().makePath(parent) catch return .failed;
+        if (parent.len > 0) std.Io.Dir.cwd().createDirPath(app_io.io(), parent) catch return .failed;
     }
-    var file = std.fs.createFileAbsolute(dst, .{}) catch return .failed;
-    defer file.close();
-    file.writeAll("payload") catch return .failed;
+    var file = std.Io.Dir.createFileAbsolute(app_io.io(), dst, .{}) catch return .failed;
+    defer file.close(app_io.io());
+    file.writeStreamingAll(app_io.io(), "payload") catch return .failed;
     return .ok;
 }
 
@@ -646,8 +642,8 @@ test "transfer_between_contexts rejects an existing local destination" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "osrc", .data = "already" });
-    const dest = try tmp.dir.realpathAlloc(a, "osrc");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "osrc", .data = "already" });
+    const dest = try tmp.dir.realPathFileAlloc(app_io.io(), "osrc", a);
     defer a.free(dest);
 
     var ctx = dummyCtx(a, null);
@@ -665,7 +661,7 @@ test "transfer_between_contexts downloads a directory through staging then renam
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const dest = try std.fs.path.join(a, &.{ root, "osrc" });
     defer a.free(dest);
@@ -681,7 +677,7 @@ test "transfer_between_contexts downloads a directory through staging then renam
     try std.testing.expect(std.mem.indexOf(u8, out, "kind=directory") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, dest) != null);
 
-    const hello = try tmp.dir.readFileAlloc(a, "osrc/hello.txt", 64);
+    const hello = try tmp.dir.readFileAlloc(app_io.io(), "osrc/hello.txt", a, .limited(64));
     defer a.free(hello);
     try std.testing.expectEqualStrings("hello", hello);
     const leftover_staging = try std.fs.path.join(a, &.{ root, ".wispterm-xfer-osrc" });
@@ -693,7 +689,7 @@ test "transfer_between_contexts downloads a file through staging then rename" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const dest = try std.fs.path.join(a, &.{ root, "counts.tsv" });
     defer a.free(dest);
@@ -707,7 +703,7 @@ test "transfer_between_contexts downloads a file through staging then rename" {
     });
     defer a.free(out);
     try std.testing.expect(std.mem.indexOf(u8, out, "kind=file") != null);
-    const body = try tmp.dir.readFileAlloc(a, "counts.tsv", 64);
+    const body = try tmp.dir.readFileAlloc(app_io.io(), "counts.tsv", a, .limited(64));
     defer a.free(body);
     try std.testing.expectEqualStrings("payload", body);
 }
@@ -716,8 +712,8 @@ test "transfer_between_contexts uploads a local file when the remote dest is mis
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "plot.png", .data = "png" });
-    const src = try tmp.dir.realpathAlloc(a, "plot.png");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "plot.png", .data = "png" });
+    const src = try tmp.dir.realPathFileAlloc(app_io.io(), "plot.png", a);
     defer a.free(src);
 
     var ctx = dummyCtx(a, null);
@@ -736,8 +732,8 @@ test "transfer_between_contexts rejects an existing remote destination" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "plot.png", .data = "png" });
-    const src = try tmp.dir.realpathAlloc(a, "plot.png");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "plot.png", .data = "png" });
+    const src = try tmp.dir.realPathFileAlloc(app_io.io(), "plot.png", a);
     defer a.free(src);
 
     var ctx = dummyCtx(a, null);
@@ -755,7 +751,7 @@ test "transfer_between_contexts rejects glob remote sources" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const dest = try std.fs.path.join(a, &.{ root, "out" });
     defer a.free(dest);

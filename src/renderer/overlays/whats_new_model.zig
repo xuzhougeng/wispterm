@@ -69,7 +69,7 @@ pub const WrappedRows = struct {
         while (self.offset < self.text.len and
             (self.text[self.offset] == ' ' or self.text[self.offset] == '\t')) self.offset += 1;
         self.done = self.offset == self.text.len;
-        return std.mem.trimRight(u8, self.text[start..end], " \t");
+        return std.mem.trimEnd(u8, self.text[start..end], " \t");
     }
 };
 
@@ -147,7 +147,7 @@ pub const Document = struct {
 /// divider. The modal shows the first (English) section in-app.
 pub fn englishNotes(notes: []const u8) []const u8 {
     const end = std.mem.indexOf(u8, notes, "\n---") orelse notes.len;
-    return std.mem.trimRight(u8, notes[0..end], " \t\r\n");
+    return std.mem.trimEnd(u8, notes[0..end], " \t\r\n");
 }
 
 /// All release text, including the full opening summary, belongs in the
@@ -166,7 +166,7 @@ pub fn bodyNotes(notes: []const u8) []const u8 {
         }
     }
 
-    return std.mem.trimLeft(u8, english[cursor..], " \t\r\n");
+    return std.mem.trimStart(u8, english[cursor..], " \t\r\n");
 }
 
 /// Clamp a (possibly negative or overscrolled) line offset into range.
@@ -191,8 +191,8 @@ pub const fallback_url = "https://github.com/xuzhougeng/wispterm/releases/latest
 /// Build the release page URL for `version` (e.g. ".../releases/tag/v1.10.0").
 /// Falls back to the latest-releases page if formatting fails.
 pub fn releaseTagUrl(buf: []u8, version: []const u8) []const u8 {
-    const v = std.mem.trimLeft(u8, version, "vV");
-    return std.fmt.bufPrint(
+    const v = std.mem.trimStart(u8, version, "vV");
+    return std.mem.print(
         buf,
         "https://github.com/xuzhougeng/wispterm/releases/tag/v{s}",
         .{v},
@@ -421,7 +421,7 @@ test "large fonts and small viewports keep body and buttons in separate bands" {
 }
 
 test "long release summary remains complete and scrollable" {
-    const notes = "# WispTerm v1.47.0\n\n> " ++ ("A long release summary with agents and updates. " ** 30) ++ "End of summary.\n\n## Security\nLast body line";
+    const notes = "# WispTerm v1.47.0\n\n> " ++ (@import("../../test_data.zig").repeat("A long release summary with agents and updates. ", 30)) ++ "End of summary.\n\n## Security\nLast body line";
     const body = bodyNotes(notes);
     try std.testing.expect(body.len > 1024);
     try std.testing.expect(std.mem.indexOf(u8, body, "End of summary.") != null);

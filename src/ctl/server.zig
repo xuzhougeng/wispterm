@@ -5,6 +5,7 @@
 //! pins surfaces via surface_registry rather than Win32 SendMessage (a no-op on
 //! Linux). Lifecycle mirrors weixin/controller.zig: created by App with a live
 //! Control, owns its accept thread.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const protocol = @import("protocol.zig");
@@ -28,16 +29,16 @@ pub const Server = struct {
     allocator: std.mem.Allocator,
     control: control_mod.Control,
     token: []u8, // owned
-    listener: std.net.Server,
+    listener: std.Io.net.Server,
     port: u16,
     thread: ?std.Thread = null,
     stop_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     /// Binds 127.0.0.1:`port` (0 = OS-assigned). Dupes `token`. Caller owns.
     pub fn create(allocator: std.mem.Allocator, control: control_mod.Control, token: []const u8, port: u16) !*Server {
-        const address = try std.net.Address.parseIp4("127.0.0.1", port);
-        var listener = try address.listen(.{ .reuse_address = true });
-        errdefer listener.deinit();
+        const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", port);
+        var listener = try address.listen(app_io.io(), .{ .reuse_address = true });
+        errdefer listener.deinit(app_io.io());
         const owned_token = try allocator.dupe(u8, token);
         errdefer allocator.free(owned_token);
         const self = try allocator.create(Server);
@@ -46,7 +47,7 @@ pub const Server = struct {
             .control = control,
             .token = owned_token,
             .listener = listener,
-            .port = listener.listen_address.getPort(),
+            .port = listener.socket.address.getPort(),
         };
         return self;
     }
@@ -60,8 +61,8 @@ pub const Server = struct {
         if (self.thread == null) return;
         self.stop_flag.store(true, .release);
         // Unblock the blocking accept() with a throwaway self-connection.
-        if (std.net.Address.parseIp4("127.0.0.1", self.port)) |addr| {
-            if (std.net.tcpConnectToAddress(addr)) |s| s.close() else |_| {}
+        if (std.Io.net.IpAddress.parseIp4("127.0.0.1", self.port)) |addr| {
+            if (addr.connect(app_io.io(), .{ .mode = .stream })) |s| s.close(app_io.io()) else |_| {}
         } else |_| {}
         self.thread.?.join();
         self.thread = null;
@@ -69,29 +70,29 @@ pub const Server = struct {
 
     pub fn destroy(self: *Server) void {
         self.stop();
-        self.listener.deinit();
+        self.listener.deinit(app_io.io());
         self.allocator.free(self.token);
         self.allocator.destroy(self);
     }
 
     fn acceptLoop(self: *Server) void {
         while (!self.stop_flag.load(.acquire)) {
-            const conn = self.listener.accept() catch {
+            const conn = self.listener.accept(app_io.io()) catch {
                 // A persistent accept error (e.g. EMFILE/ENFILE) must not spin
                 // the loop at 100% CPU; back off briefly and re-check stop.
                 if (self.stop_flag.load(.acquire)) return;
-                std.Thread.sleep(10 * std.time.ns_per_ms);
+                app_io.sleep(10 * std.time.ns_per_ms);
                 continue;
             };
-            defer conn.stream.close();
+            defer conn.close(app_io.io());
             if (self.stop_flag.load(.acquire)) return;
-            self.handleConnection(conn.stream) catch {};
+            self.handleConnection(conn) catch {};
         }
     }
 
-    fn handleConnection(self: *Server, stream: std.net.Stream) !void {
+    fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
         // Bound each recv so a stalled client cannot block the loop indefinitely.
-        setReadTimeout(stream.handle, READ_TIMEOUT_MS);
+        setReadTimeout(stream.socket.handle, READ_TIMEOUT_MS);
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
         var chunk: [4096]u8 = undefined;
@@ -99,7 +100,7 @@ pub const Server = struct {
             if (self.stop_flag.load(.acquire)) return; // bail promptly on shutdown
             // posix.recv, not the deprecated Stream.read: the latter is broken on
             // Windows overlapped sockets (ReadFile + NULL OVERLAPPED). See transport.zig.
-            const n = transport.recv(stream.handle, &chunk) catch break; // includes recv timeout (WouldBlock)
+            const n = transport.recv(stream.socket.handle, &chunk) catch break; // includes recv timeout (WouldBlock)
             if (n == 0) break;
             try buf.appendSlice(self.allocator, chunk[0..n]);
             if (std.mem.indexOfScalar(u8, buf.items, '\n') != null) break;
@@ -107,7 +108,7 @@ pub const Server = struct {
         const nl = std.mem.indexOfScalar(u8, buf.items, '\n') orelse buf.items.len;
         const reply = try self.dispatch(buf.items[0..nl]);
         defer self.allocator.free(reply);
-        transport.sendAll(stream.handle, reply) catch {};
+        transport.sendAll(stream.socket.handle, reply) catch {};
     }
 
     /// Parse + authenticate + act. Returns an owned, newline-terminated reply.
@@ -153,7 +154,7 @@ pub const Server = struct {
                 var specs: [max_send_keys]key_names.Spec = undefined;
                 for (req.keys, 0..) |name, i| {
                     specs[i] = key_names.parse(name) orelse {
-                        const msg = try std.fmt.allocPrint(self.allocator, "unknown key: {s}", .{name});
+                        const msg = try self.allocator.print("unknown key: {s}", .{name});
                         defer self.allocator.free(msg);
                         return protocol.encodeError(self.allocator, msg);
                     };
@@ -170,7 +171,7 @@ pub const Server = struct {
                 const ticket = self.control.spawn(req.cwd, req.data, .{ .kind = req.kind, .split = req.split }) orelse
                     return protocol.encodeError(self.allocator, "spawn queue full or unavailable");
                 var raw: [48]u8 = undefined;
-                const json = std.fmt.bufPrint(&raw, "{{\"ticket\":{d}}}", .{ticket}) catch unreachable;
+                const json = std.mem.print(&raw, "{{\"ticket\":{d}}}", .{ticket}) catch unreachable;
                 return protocol.encodeOkRawJson(self.allocator, json);
             },
             .agent_state => {
@@ -193,9 +194,9 @@ pub const Server = struct {
 
 /// Set a receive timeout on an accepted socket (best-effort; failures are
 /// ignored — a missing timeout only weakens the stall bound, never correctness).
-fn setReadTimeout(handle: std.net.Stream.Handle, ms: u32) void {
+fn setReadTimeout(handle: std.Io.net.Socket.Handle, ms: u32) void {
     if (builtin.os.tag == .windows) {
-        const ws2 = std.os.windows.ws2_32;
+        const ws2 = @import("../platform/winsock.zig");
         const timeout: u32 = ms; // SO_RCVTIMEO is a DWORD of milliseconds on Windows
         _ = ws2.setsockopt(handle, ws2.SOL.SOCKET, ws2.SO.RCVTIMEO, @ptrCast(&timeout), @sizeOf(u32));
     } else {

@@ -1,5 +1,6 @@
 //! Agent terminal control (wisptermctl) API and UI-published caches.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Surface = @import("../Surface.zig");
 const remote = @import("../remote_hub.zig");
@@ -15,7 +16,7 @@ const surface_snapshots = @import("surface_snapshots.zig");
 
 var g_agent_control_enabled = std.atomic.Value(bool).init(false);
 var g_ctl_ctx: u8 = 0;
-var g_ctl_panes_mutex: std.Thread.Mutex = .{};
+var g_ctl_panes_mutex: app_io.Mutex = .{};
 var g_ctl_panes_json: []u8 = &.{}; // page_allocator-owned latest panes JSON
 // Atomic: syncPanes runs from every window's render thread (the panes cache
 // is process-global, last-writer-wins - acceptable, matching the relay layout
@@ -25,7 +26,7 @@ var g_ctl_panes_last_ms = std.atomic.Value(i64).init(0);
 // Overlay semantic state for `ui-state`, published the same way as panes: the UI
 // thread serializes the threadlocal command-center globals on the render tick,
 // the ctl server thread only ever reads this buffer under the mutex.
-var g_ctl_ui_state_mutex: std.Thread.Mutex = .{};
+var g_ctl_ui_state_mutex: app_io.Mutex = .{};
 var g_ctl_ui_state_json: []u8 = &.{}; // page_allocator-owned latest ui-state JSON
 var g_ctl_ui_state_last_ms = std.atomic.Value(i64).init(0);
 
@@ -54,7 +55,7 @@ pub const SpawnRequest = struct {
 /// UI-thread spawn handler: returns the new surface (null on failure).
 pub const SpawnFn = *const fn (req: SpawnRequest) ?*Surface;
 var g_spawn_handler: ?SpawnFn = null;
-var g_spawn_mutex: std.Thread.Mutex = .{};
+var g_spawn_mutex: app_io.Mutex = .{};
 const SpawnItem = struct { ticket: u32, cwd: []u8, command: []u8, kind: []u8, split: ctl_protocol.SpawnSplit }; // page_allocator-owned
 var g_spawn_queue: std.ArrayListUnmanaged(SpawnItem) = .empty;
 var g_spawn_next_ticket: u32 = 1;
@@ -308,7 +309,7 @@ pub fn clearPanesCache() void {
 /// render loop next to syncRemoteLayout. No-op unless ctl is enabled.
 pub fn syncPanes(allocator: std.mem.Allocator) void {
     if (!g_agent_control_enabled.load(.acquire)) return;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (now - g_ctl_panes_last_ms.load(.monotonic) < 200) return;
     g_ctl_panes_last_ms.store(now, .monotonic);
 
@@ -335,7 +336,7 @@ pub fn clearUiStateCache() void {
 pub fn syncUiState(allocator: std.mem.Allocator) void {
     if (!g_agent_control_enabled.load(.acquire)) return;
     const build_ui_state_json = g_build_ui_state_json orelse return;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (now - g_ctl_ui_state_last_ms.load(.monotonic) < 200) return;
     g_ctl_ui_state_last_ms.store(now, .monotonic);
 

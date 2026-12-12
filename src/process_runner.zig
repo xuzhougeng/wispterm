@@ -3,16 +3,11 @@
 //! wants "run argv, capture bounded stdout/stderr, with a timeout and a cancel
 //! switch" should call `runCapture` instead of hand-rolling spawn/drain/wait.
 //!
-//! The hard invariant: every successful `child.spawn()` is matched by exactly
-//! one `child.wait()` (reap), on every path — normal exit, timeout, cancel,
-//! kill error, wait error. No early return may leak a live child handle or a
-//! zombie.
+//! Each successful spawn has one owner for cleanup. POSIX childExited
+//! reaps via waitpid, while Windows retains the handle until Child.wait.
 //!
-//! Concurrency model — a single `std.Io.poll` over BOTH pipes:
-//!   • `std.Io.poll(stdout, stderr)` multiplexes the two fds in one syscall, so
-//!     a child writing only stderr past the pipe buffer can never wedge a
-//!     stdout-first reader — both streams always make progress concurrently
-//!     without a second OS thread. This is the deadlock-free drain.
+//!   • std.Io.File.MultiReader drains both pipes concurrently, including
+//!     when a child writes more than a pipeful to stderr before stdout.
 //!   • The same loop polls the direct child for exit, checks the cancel token,
 //!     and checks the wall-clock deadline each step (POLL_STEP_MS granularity).
 //!     On timeout or cancel it terminates the child (SIGTERM, escalating to
@@ -26,10 +21,7 @@
 //!     chatty child is truncated, not killed, while timeout/cancel still bound
 //!     the run.
 //!
-//! No second thread, no lock held across a blocking wait, no busy-spin (the
-//! poll itself blocks up to the step), no deadlock. The one matching reap is in
-//! `finish`.
-
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_process = @import("platform/process.zig");
@@ -112,12 +104,13 @@ pub const RunOptions = struct {
     /// Working directory for the child (passed straight to std.process.Child).
     cwd: ?[]const u8 = null,
     /// Environment for the child. null = inherit the parent environment.
-    env_map: ?*const std.process.EnvMap = null,
+    env_map: ?*const std.process.Environ.Map = null,
 };
 
 pub const RunError = error{
-    /// std.process.Child.spawn() failed (binary not found, fork/exec error).
+    /// std.process.spawn failed (binary not found, fork/exec error).
     SpawnFailed,
+    CaptureFailed,
 } || std.mem.Allocator.Error;
 
 /// Poll granularity: the loop blocks in poll() up to this long each step, then
@@ -158,7 +151,7 @@ fn dupeCappedAfterPosixExitDrain(
     allocator: std.mem.Allocator,
     src: []const u8,
     max: usize,
-    file: std.fs.File,
+    file: std.Io.File,
 ) RunError![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -194,51 +187,52 @@ pub fn runCapture(
     argv: []const []const u8,
     options: RunOptions,
 ) RunError!RunResult {
-    var child = std.process.Child.init(argv, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    child.cwd = options.cwd;
-    child.env_map = options.env_map;
-    child.create_no_window = true;
-    child.spawn() catch return error.SpawnFailed;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .pipe;
+    spawn_options.stderr = .pipe;
+    if (options.cwd) |cwd| spawn_options.cwd = .{ .path = cwd };
+    spawn_options.environ_map = options.env_map;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch return error.SpawnFailed;
 
-    // From here on the child is LIVE. Every path below either reaps via
-    // child.wait() at the end or via finishWithError/finishOom — there is no
-    // early `return` that bypasses the single matching reap.
-    const StreamEnum = enum { stdout, stderr };
-    var poller = std.Io.poll(allocator, StreamEnum, .{
-        .stdout = child.stdout.?,
-        .stderr = child.stderr.?,
-    });
-    // The poller READS child.stdout/child.stderr but does NOT own/close them;
-    // child.wait() (cleanupStreams) closes the fds, so we leave them set on
-    // `child` and never close them ourselves.
+    // A POSIX pid may be reused immediately after childExited reaps it.
+    // Never signal it again, even if copying the captured output fails.
+    var child_done = false;
+    errdefer if (child_done) {
+        platform_process.finishReapedChild(&child);
+    } else {
+        terminate(child.id.?, options.kill_tree, true);
+        _ = child.wait(app_io.io()) catch {};
+    };
+
+    var streams: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var poller: std.Io.File.MultiReader = undefined;
+    poller.init(allocator, app_io.io(), streams.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    // Cancel outstanding reads before releasing the child-owned pipes.
+    errdefer poller.deinit();
 
     const deadline_ms: ?i64 = if (options.timeout_ms) |t|
-        std.time.milliTimestamp() + @as(i64, @intCast(@min(t, std.math.maxInt(i64))))
+        app_io.milliTimestamp() + @as(i64, @intCast(@min(t, std.math.maxInt(i64))))
     else
         null;
 
     var timed_out = false;
     var cancelled = false;
-    var child_done = false;
     var exit_code: ?u32 = null;
-    var killed_unknown = false;
     var terminate_requested = false;
     var hard_deadline_ms: i64 = 0;
-    var poll_open = true;
 
     while (true) {
-        capStoredOutput(poller.reader(.stdout), options.max_stdout_bytes);
-        capStoredOutput(poller.reader(.stderr), options.max_stderr_bytes);
+        capStoredOutput(poller.reader(0), options.max_stdout_bytes);
+        capStoredOutput(poller.reader(1), options.max_stderr_bytes);
 
         // Cap reached: default is to stop and terminate the child. Callers
         // that must let a chatty child finish (agent exec) set
         // kill_on_output_cap=false and keep draining, discarding extra.
         if (options.kill_on_output_cap and
-            (poller.reader(.stdout).bufferedLen() >= options.max_stdout_bytes or
-                poller.reader(.stderr).bufferedLen() >= options.max_stderr_bytes))
+            (poller.reader(0).bufferedLen() >= options.max_stdout_bytes or
+                poller.reader(1).bufferedLen() >= options.max_stderr_bytes))
         {
             break;
         }
@@ -249,24 +243,24 @@ pub fn runCapture(
             if (options.cancel) |c| {
                 if (c.isCancelled()) {
                     cancelled = true;
-                    terminate(child.id, options.kill_tree, false);
+                    terminate(child.id.?, options.kill_tree, false);
                     terminate_requested = true;
-                    hard_deadline_ms = std.time.milliTimestamp() + KILL_GRACE_MS;
+                    hard_deadline_ms = app_io.milliTimestamp() + KILL_GRACE_MS;
                 }
             }
             if (!terminate_requested) {
                 if (deadline_ms) |deadline| {
-                    if (std.time.milliTimestamp() >= deadline) {
+                    if (app_io.milliTimestamp() >= deadline) {
                         timed_out = true;
-                        terminate(child.id, options.kill_tree, false);
+                        terminate(child.id.?, options.kill_tree, false);
                         terminate_requested = true;
-                        hard_deadline_ms = std.time.milliTimestamp() + KILL_GRACE_MS;
+                        hard_deadline_ms = app_io.milliTimestamp() + KILL_GRACE_MS;
                     }
                 }
             }
-        } else if (std.time.milliTimestamp() >= hard_deadline_ms) {
+        } else if (app_io.milliTimestamp() >= hard_deadline_ms) {
             // Stubborn child ignored SIGTERM; escalate so we never hang.
-            terminate(child.id, options.kill_tree, true);
+            terminate(child.id.?, options.kill_tree, true);
             hard_deadline_ms = std.math.maxInt(i64); // escalate once.
         }
 
@@ -275,31 +269,29 @@ pub fn runCapture(
         const remaining = if (terminate_requested or deadline_ms == null)
             POLL_STEP_MS
         else blk: {
-            const r = @max(@as(i64, 0), deadline_ms.? - std.time.milliTimestamp());
+            const r = @max(@as(i64, 0), deadline_ms.? - app_io.milliTimestamp());
             break :blk @as(u32, @intCast(@min(@as(i64, POLL_STEP_MS), r)));
         };
-        const still_open = poller.pollTimeout(@as(u64, remaining) * std.time.ns_per_ms) catch {
-            // OOM (poller buffers could not grow) or a poll error: we have
-            // captured up to this point. Stop, terminate, and reap so the child
-            // never leaks, then report OOM.
-            poller.deinit();
-            poll_open = false;
-            return finishOom(&child);
+        const still_open = if (poller.fill(4096, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(remaining) } })) true else |err| switch (err) {
+            error.Timeout => true,
+            error.EndOfStream => false,
+            else => return error.CaptureFailed,
+        };
+        poller.checkAnyError() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.CaptureFailed,
         };
 
         // Has the DIRECT child exited? If so we stop draining even when a
         // grandchild still holds a pipe open (phase-1 grandchild behavior).
-        switch (platform_process.childExited(child.id, 0)) {
+        switch (platform_process.childExited(child.id.?, 0)) {
             .running => {},
             .exited => |code| {
-                if (builtin.os.tag != .windows) child.term = .{ .Exited = @intCast(code) };
                 exit_code = code;
                 child_done = true;
                 break;
             },
             .gone => {
-                if (builtin.os.tag != .windows) child.term = .{ .Unknown = 0 };
-                killed_unknown = true;
                 child_done = true;
                 break;
             },
@@ -309,32 +301,39 @@ pub fn runCapture(
             // Pipes are EOF but childExited said running: a transient race;
             // loop once more — the next childExited will catch the exit. Avoid a
             // busy spin by sleeping the poll step.
-            std.Thread.sleep(@as(u64, POLL_STEP_MS) * std.time.ns_per_ms);
+            app_io.sleep(@as(u64, POLL_STEP_MS) * std.time.ns_per_ms);
         }
     }
 
-    // Snapshot captured bytes BEFORE deinit frees the poller buffers.
-    const stdout_slice = (if (builtin.os.tag != .windows and child_done)
-        dupeCappedAfterPosixExitDrain(allocator, poller.reader(.stdout).buffered(), options.max_stdout_bytes, child.stdout.?)
-    else
-        dupeCapped(allocator, poller.reader(.stdout).buffered(), options.max_stdout_bytes)) catch |err| {
-        if (poll_open) poller.deinit();
-        return finishWithError(&child, err);
-    };
-    errdefer allocator.free(stdout_slice);
-    const stderr_slice = (if (builtin.os.tag != .windows and child_done)
-        dupeCappedAfterPosixExitDrain(allocator, poller.reader(.stderr).buffered(), options.max_stderr_bytes, child.stderr.?)
-    else
-        dupeCapped(allocator, poller.reader(.stderr).buffered(), options.max_stderr_bytes)) catch |err| {
-        if (poll_open) poller.deinit();
-        return finishWithError(&child, err);
-    };
-    errdefer allocator.free(stderr_slice);
+    // MultiReader may initially read only a few bytes. On Windows a child
+    // can exit while more data is still queued. Bound the final drain even
+    // if a grandchild inherited a pipe and keeps writing to it.
+    if (builtin.os.tag == .windows and child_done) {
+        const until = app_io.milliTimestamp() + POLL_STEP_MS;
+        while (app_io.milliTimestamp() < until) {
+            poller.fill(4096, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(1) } }) catch |err| switch (err) {
+                error.EndOfStream, error.Timeout => break,
+                else => return error.CaptureFailed,
+            };
+            poller.checkAnyError() catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.CaptureFailed,
+            };
+            capStoredOutput(poller.reader(0), options.max_stdout_bytes);
+            capStoredOutput(poller.reader(1), options.max_stderr_bytes);
+        }
+    }
 
-    // Free the poller's internal buffers. NOTE: std.Io.Poller.deinit does NOT
-    // close the underlying fds (the caller owns them) — child.wait() below
-    // closes child.stdout/child.stderr, so we leave them set here.
-    if (poll_open) poller.deinit();
+    const stdout_slice = if (builtin.os.tag != .windows and child_done)
+        try dupeCappedAfterPosixExitDrain(allocator, poller.reader(0).buffered(), options.max_stdout_bytes, child.stdout.?)
+    else
+        try dupeCapped(allocator, poller.reader(0).buffered(), options.max_stdout_bytes);
+    errdefer allocator.free(stdout_slice);
+    const stderr_slice = if (builtin.os.tag != .windows and child_done)
+        try dupeCappedAfterPosixExitDrain(allocator, poller.reader(1).buffered(), options.max_stderr_bytes, child.stderr.?)
+    else
+        try dupeCapped(allocator, poller.reader(1).buffered(), options.max_stderr_bytes);
+    poller.deinit();
 
     // If we stopped draining before observing the direct child's exit (cap
     // reached, or a stubborn child after timeout/cancel), settle the child so
@@ -343,43 +342,28 @@ pub fn runCapture(
     // reported `.exited`, not `.killed`. Only if it is still running do we
     // terminate (escalating to a hard kill), then reap.
     if (!child_done) {
-        switch (platform_process.childExited(child.id, if (terminate_requested) 0 else POLL_STEP_MS)) {
+        switch (platform_process.childExited(child.id.?, if (terminate_requested) 0 else POLL_STEP_MS)) {
             .exited => |code| {
-                if (builtin.os.tag != .windows) child.term = .{ .Exited = @intCast(code) };
                 exit_code = code;
             },
-            .gone => {
-                if (builtin.os.tag != .windows) child.term = .{ .Unknown = 0 };
-                killed_unknown = true;
-            },
+            .gone => {},
             .running => {
                 // Genuinely still running: force it down and wait, bounded. It
                 // did not exit on its own, so the outcome is `.killed`.
-                if (!terminate_requested) terminate(child.id, options.kill_tree, false);
-                if (platform_process.childExited(child.id, REAP_AFTER_KILL_MS) == .running) {
-                    terminate(child.id, options.kill_tree, true);
-                    _ = platform_process.childExited(child.id, REAP_AFTER_KILL_MS);
+                if (!terminate_requested) terminate(child.id.?, options.kill_tree, false);
+                if (platform_process.childExited(child.id.?, REAP_AFTER_KILL_MS) == .running) {
+                    terminate(child.id.?, options.kill_tree, true);
+                    _ = child.wait(app_io.io()) catch {};
                 }
-                if (builtin.os.tag != .windows) child.term = .{ .Unknown = 0 };
-                killed_unknown = true;
             },
         }
     }
 
-    // THE single matching reap. On POSIX childExited already reaped the zombie
-    // and pre-set child.term, so wait() takes std's cleanup-only fast path (no
-    // second waitpid → no ECHILD abort). On Windows wait() closes the handle.
-    const term = child.wait() catch std.process.Child.Term{ .Unknown = 0 };
+    // On POSIX the non-blocking wait already reaped the child. Only
+    // Windows still has to wait and release the process handles.
+    if (child.id != null) platform_process.finishReapedChild(&child);
 
-    const termination: Termination = blk: {
-        if (exit_code) |code| break :blk .{ .exited = code };
-        if (killed_unknown) break :blk .killed;
-        break :blk switch (term) {
-            .Exited => |code| .{ .exited = code },
-            .Signal, .Stopped, .Unknown => .killed,
-        };
-    };
-
+    const termination: Termination = if (exit_code) |code| .{ .exited = code } else .killed;
     return .{
         .termination = termination,
         .stdout = stdout_slice,
@@ -389,27 +373,8 @@ pub fn runCapture(
     };
 }
 
-/// Reap the child and propagate `err`. Used when the poller OOM'd or output
-/// duplication failed: we still must not leak the child. The poller's deinit
-/// does not close the pipe fds, so child.wait() (cleanupStreams) closes them.
-fn finishWithError(child: *std.process.Child, err: RunError) RunError {
-    // Make sure the child cannot outlive us: terminate, then reap exactly once.
-    terminate(child.id, true, true);
-    _ = platform_process.childExited(child.id, REAP_AFTER_KILL_MS);
-    if (builtin.os.tag != .windows) child.term = .{ .Unknown = 0 };
-    _ = child.wait() catch {};
-    return err;
-}
-
-/// OOM-specific reap helper (poller already deinited by the caller).
-fn finishOom(child: *std.process.Child) RunError {
-    return finishWithError(child, error.OutOfMemory);
-}
-
 // ---------------------------------------------------------------------------
-// Tests. These spawn real child processes, so they only run on POSIX hosts in
-// the fast test suite (Windows shapes go through test-full's cross-compile,
-// which does not RUN). Gate the spawn-based ones on non-Windows.
+// Tests using sh are POSIX-only. The portable pipe tests also run on Windows.
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
@@ -441,6 +406,27 @@ test "CancelToken probe is observed without flipping the flag" {
     try testing.expect(!tok.isCancelled());
     tok.cancel();
     try testing.expect(tok.isCancelled());
+}
+
+test "runCapture preserves both pipes on an immediate child exit" {
+    const argv: []const []const u8 = if (builtin.os.tag == .windows)
+        &.{ "cmd.exe", "/d", "/c", "echo 0123456789abcdef&echo fedcba9876543210 1>&2" }
+    else
+        &.{ "sh", "-c", "printf 0123456789abcdef; printf fedcba9876543210 1>&2" };
+    var res = try runCapture(testing.allocator, argv, .{ .timeout_ms = 5000, .max_stdout_bytes = 1024, .max_stderr_bytes = 1024 });
+    defer res.deinit(testing.allocator);
+    try testing.expectEqual(Termination{ .exited = 0 }, res.termination);
+    try testing.expectEqualStrings("0123456789abcdef", std.mem.trimEnd(u8, res.stdout, " \r\n"));
+    try testing.expectEqualStrings("fedcba9876543210", std.mem.trimEnd(u8, res.stderr, " \r\n"));
+}
+
+test "runCapture reaps the child when pipe buffer allocation fails" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const argv: []const []const u8 = if (builtin.os.tag == .windows)
+        &.{ "cmd.exe", "/d", "/c", "echo output" }
+    else
+        &.{ "sh", "-c", "printf output" };
+    try testing.expectError(error.OutOfMemory, runCapture(failing.allocator(), argv, .{ .timeout_ms = 5000, .max_stdout_bytes = 1024, .max_stderr_bytes = 1024 }));
 }
 
 test "runCapture captures stdout and reaps a normal exit" {
@@ -497,10 +483,10 @@ test "runCapture caps a never-ending streamer and terminates+reaps it" {
     // Child floods stdout forever. Hitting the cap is the stopping reason; the
     // runner must terminate and reap it (never hang), reporting `.killed`.
     var argv = shArgv("while true; do printf 'xxxxxxxxxxxxxxxx'; done");
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     var res = try runCapture(a, &argv, .{ .max_stdout_bytes = 4096, .max_stderr_bytes = 4096 });
     defer res.deinit(a);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try testing.expectEqual(@as(usize, 4096), res.stdout.len); // capped
     try testing.expectEqual(Termination.killed, res.termination);
     try testing.expect(!res.timed_out);
@@ -512,14 +498,14 @@ test "runCapture times out and reaps a child that never exits" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const a = testing.allocator;
     var argv = shArgv("sleep 30");
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     var res = try runCapture(a, &argv, .{
         .timeout_ms = 150,
         .max_stdout_bytes = 4096,
         .max_stderr_bytes = 4096,
     });
     defer res.deinit(a);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try testing.expect(res.timed_out);
     try testing.expect(!res.cancelled);
     try testing.expectEqual(Termination.killed, res.termination);
@@ -533,7 +519,7 @@ test "runCapture cancels and reaps a child after spawn" {
     var tok = CancelToken.init();
     tok.cancel(); // already cancelled before the run starts
     var argv = shArgv("sleep 30");
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     var res = try runCapture(a, &argv, .{
         .cancel = &tok,
         .timeout_ms = 10_000,
@@ -541,7 +527,7 @@ test "runCapture cancels and reaps a child after spawn" {
         .max_stderr_bytes = 4096,
     });
     defer res.deinit(a);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try testing.expect(res.cancelled);
     try testing.expect(!res.timed_out);
     try testing.expectEqual(Termination.killed, res.termination);
@@ -556,7 +542,7 @@ test "runCapture cancels mid-stream while the child is still writing" {
     // flip cancel from another thread shortly after spawn.
     const Flipper = struct {
         fn run(t: *CancelToken) void {
-            std.Thread.sleep(100 * std.time.ns_per_ms);
+            app_io.sleep(100 * std.time.ns_per_ms);
             t.cancel();
         }
     };
@@ -599,14 +585,14 @@ test "runCapture phase-1: a grandchild holding stdout does not hang the run" {
     // grandchild is NOT tree-killed (phase-2 TODO), so completion comes via the
     // timeout path rather than promptly.
     var argv = shArgv("( sleep 1 ) & printf done; exit 0");
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     var res = try runCapture(a, &argv, .{
         .timeout_ms = 4000,
         .max_stdout_bytes = 4096,
         .max_stderr_bytes = 4096,
     });
     defer res.deinit(a);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     // The grandchild here sleeps only 1s and then closes the fd, so the drain
     // reaches EOF on its own well within the timeout; the run completes.
     try testing.expect(std.mem.indexOf(u8, res.stdout, "done") != null);
@@ -663,7 +649,7 @@ test "runCapture with kill_on_output_cap=false still times out a never-ending ch
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const a = testing.allocator;
     var argv = shArgv("while true; do printf 'xxxxxxxxxxxxxxxx'; done");
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     var res = try runCapture(a, &argv, .{
         .timeout_ms = 200,
         .max_stdout_bytes = 64,
@@ -671,7 +657,7 @@ test "runCapture with kill_on_output_cap=false still times out a never-ending ch
         .kill_on_output_cap = false,
     });
     defer res.deinit(a);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try testing.expect(res.timed_out);
     try testing.expectEqual(Termination.killed, res.termination);
     try testing.expectEqual(@as(usize, 64), res.stdout.len);

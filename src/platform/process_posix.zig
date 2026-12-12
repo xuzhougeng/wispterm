@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const shared = @import("process_shared.zig");
@@ -21,10 +22,10 @@ pub fn processCwd(allocator: std.mem.Allocator, pid: i32) ?[]u8 {
         return allocator.dupe(u8, buf[0..@intCast(len)]) catch null;
     } else {
         var link_buf: [64]u8 = undefined;
-        const link = std.fmt.bufPrint(&link_buf, "/proc/{d}/cwd", .{pid}) catch return null;
+        const link = std.mem.print(&link_buf, "/proc/{d}/cwd", .{pid}) catch return null;
         var path_buf: [4096]u8 = undefined;
-        const path = std.fs.readLinkAbsolute(link, &path_buf) catch return null;
-        return allocator.dupe(u8, path) catch null;
+        const len = std.Io.Dir.readLinkAbsolute(app_io.io(), link, &path_buf) catch return null;
+        return allocator.dupe(u8, path_buf[0..len]) catch null;
     }
 }
 
@@ -52,7 +53,7 @@ pub fn waitForPid(pid: u32, timeout_ms: u32, diagnostic: ?*shared.WaitForPidDiag
         }
 
         const step = @min(POLL_STEP_MS, timeout_ms - elapsed);
-        std.Thread.sleep(@as(u64, step) * std.time.ns_per_ms);
+        app_io.sleep(@as(u64, step) * std.time.ns_per_ms);
         elapsed += step;
     }
 }
@@ -72,7 +73,7 @@ pub fn childExited(id: std.process.Child.Id, timeout_ms: u32) shared.ChildExit {
 
         if (elapsed >= timeout_ms) return .running;
         const step = @min(POLL_STEP_MS, timeout_ms - elapsed);
-        std.Thread.sleep(@as(u64, step) * std.time.ns_per_ms);
+        app_io.sleep(@as(u64, step) * std.time.ns_per_ms);
         elapsed += step;
     }
 }
@@ -81,8 +82,8 @@ pub fn terminateChild(id: std.process.Child.Id) void {
     std.posix.kill(id, std.posix.SIG.TERM) catch {};
 }
 
-pub fn writeAllToPipe(file: std.fs.File, data: []const u8) shared.PipeWriteError!void {
-    return file.writeAll(data) catch |err| switch (err) {
+pub fn writeAllToPipe(file: std.Io.File, data: []const u8) shared.PipeWriteError!void {
+    return file.writeStreamingAll(app_io.io(), data) catch |err| switch (err) {
         error.BrokenPipe => error.BrokenPipe,
         else => error.WriteFailed,
     };
@@ -92,18 +93,19 @@ pub fn spawnDetachedWithOptions(allocator: std.mem.Allocator, options: shared.De
     const child = try allocator.create(std.process.Child);
     errdefer allocator.destroy(child);
 
-    child.* = std.process.Child.init(options.argv, allocator);
-    child.cwd = options.cwd;
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var spawn_options: std.process.SpawnOptions = .{ .argv = options.argv };
+    if (options.cwd) |cwd| spawn_options.cwd = .{ .path = cwd };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    child.* = try std.process.spawn(app_io.io(), spawn_options);
+    errdefer child.kill(app_io.io());
 
     const thread = try std.Thread.spawn(.{}, waitAndDestroyChild, .{ allocator, child });
     thread.detach();
 }
 
 fn waitAndDestroyChild(allocator: std.mem.Allocator, child: *std.process.Child) void {
-    _ = child.wait() catch {};
+    _ = child.wait(app_io.io()) catch {};
     allocator.destroy(child);
 }

@@ -14,6 +14,7 @@
 /// Note: the GL context is owned by the GPU backend (`renderer/gpu/`); GL
 /// operations route through the gpu primitives (gpu.state, gpu.Texture, etc.).
 /// Renderer just stores the handles.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ghostty_vt = @import("ghostty-vt");
@@ -49,7 +50,7 @@ pub const KittyTexture = struct {
     image_id: u32,
     width: u32,
     height: u32,
-    transmit_time: std.time.Instant,
+    generation: u64,
     texture: gpu.Texture,
 };
 
@@ -57,7 +58,7 @@ pub const KittyPendingUpload = struct {
     image_id: u32,
     width: u32,
     height: u32,
-    transmit_time: std.time.Instant,
+    generation: u64,
     rgba: []u8,
 };
 
@@ -143,7 +144,7 @@ last_cursor_style: CursorStyle,
 last_cols: usize,
 last_rows: usize,
 last_selection_active: bool,
-last_kitty_dirty: bool,
+last_kitty_dirty: u64,
 /// Atlas sizes the cached cell UVs were last built against. A shared font
 /// atlas can grow mid-frame (during another surface's glyph loads), resizing
 /// the GPU texture; cells built against the old size then sample the wrong
@@ -168,7 +169,7 @@ last_cursor_blink_time: i64,
 is_focused: bool,
 
 /// Mutex for protecting render state during updates
-mutex: std.Thread.Mutex,
+mutex: app_io.Mutex,
 
 /// Signal that this surface needs redraw
 needs_redraw: std.atomic.Value(bool),
@@ -241,7 +242,7 @@ pub fn init(surface: *Surface) Renderer {
         .last_cols = 0,
         .last_rows = 0,
         .last_selection_active = false,
-        .last_kitty_dirty = false,
+        .last_kitty_dirty = 0,
         .last_atlas_size = 0,
         .last_color_atlas_size = 0,
         .cached_cursor_x = 0,

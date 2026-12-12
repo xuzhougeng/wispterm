@@ -9,12 +9,12 @@ const agent_history = @import("../../agent/history.zig");
 /// Fork 会话 id：`{base_id}-fork-{ms}-{counter}`，沿袭 model-switch
 /// checkpoint 的派生 id 惯例（session.zig captureModelSwitchCheckpointLocked）。
 pub fn allocForkSessionId(allocator: std.mem.Allocator, base_id: []const u8, ms: i64, counter: u64) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}-fork-{d}-{d}", .{ base_id, ms, counter });
+    return allocator.print("{s}-fork-{d}-{d}", .{ base_id, ms, counter });
 }
 
 /// Fork 会话标题：`{title} (fork)`。
 pub fn allocForkTitle(allocator: std.mem.Allocator, title: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s} (fork)", .{title});
+    return allocator.print("{s} (fork)", .{title});
 }
 
 /// 把 record 截断到第 user_point_index 条（0-based）user 消息之前：前

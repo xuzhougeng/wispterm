@@ -6,6 +6,7 @@
 //! renderer dependency. New termio code must import `core/*` (or a narrower
 //! module), not reach up into the renderer. See docs/decoupling-guide.md.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const scan = @import("scan.zig");
 
@@ -54,12 +55,12 @@ fn termioSourceListed(name: []const u8) bool {
 }
 
 test "termio layered-dependency guard covers new Zig files" {
-    var dir = try std.fs.cwd().openDir("src/termio", .{ .iterate = true });
-    defer dir.close();
+    var dir = try std.Io.Dir.cwd().openDir(app_io.io(), "src/termio", .{ .iterate = true });
+    defer dir.close(app_io.io());
 
     var missing = false;
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".zig")) continue;
         if (!termioSourceListed(entry.name)) {
             std.debug.print(

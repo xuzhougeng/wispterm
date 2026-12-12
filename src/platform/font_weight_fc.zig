@@ -1,7 +1,7 @@
 //! Pure mapping from an OS/2 font weight (100..900, as used by the neutral
 //! FontWeight enum) to a fontconfig FC_WEIGHT_* value. No fontconfig dependency
 //! so it runs in the fast suite; font_discovery_linux.zig calls fcWeight() with
-//! @intFromEnum(weight). FC_WEIGHT_* values are fontconfig's stable scale
+//! @backingInt(weight). FC_WEIGHT_* values are fontconfig's stable scale
 //! (THIN=0, REGULAR=80, BOLD=200, BLACK=210).
 const std = @import("std");
 

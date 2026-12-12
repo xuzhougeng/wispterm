@@ -12,6 +12,7 @@
         },
 
         .freetype = .{ .path = "../freetype" },
+        .translate_c = .{ .path = "../translate-c" },
         .apple_sdk = .{ .path = "../apple-sdk" },
     },
 }

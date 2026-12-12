@@ -52,17 +52,17 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Cache Zig packages
         uses: actions/cache@v4
         with:
           path: |
-            .zig-cache/p
+            zig-pkg
             .zig-global-cache
-          key: ${{ runner.os }}-${{ matrix.arch }}-zig-0.15.2-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-zig-0.17.1-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-zig-0.15.2-
+            ${{ runner.os }}-${{ matrix.arch }}-zig-0.17.1-
 
       - name: Import macOS signing certificate
         shell: bash
@@ -138,9 +138,9 @@ jobs:
             return 1
           }
 
-          retry "zig dependency fetch" zig build -Doptimize=ReleaseFast --fetch
+          retry "zig dependency fetch" zig build -Doptimize=fast --fetch
           retry "macos packaging" zig build macos-dist \
-            -Doptimize=ReleaseFast \
+            -Doptimize=fast \
             -Dtarget=${{ matrix.target }}
 
       - name: Validate packaged outputs

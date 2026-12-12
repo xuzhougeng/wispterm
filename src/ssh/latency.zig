@@ -1,5 +1,6 @@
 //! Window-owned monitor for the active SSH host. Workers own copied targets;
 //! they never access a Surface, renderer, or AppWindow state.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const connection = @import("connection.zig");
 const ping = @import("../platform/ping.zig");
@@ -132,9 +133,9 @@ pub const Monitor = struct {
             .measuring => "RTT …",
             .no_reply, .unavailable => "RTT —",
             .value => |sample| if (sample.less_than)
-                std.fmt.bufPrint(buf, "RTT <{d:.0} ms", .{sample.milliseconds}) catch "RTT —"
+                std.mem.print(buf, "RTT <{d:.0} ms", .{sample.milliseconds}) catch "RTT —"
             else
-                std.fmt.bufPrint(buf, "RTT {d:.1} ms", .{sample.milliseconds}) catch "RTT —",
+                std.mem.print(buf, "RTT {d:.1} ms", .{sample.milliseconds}) catch "RTT —",
         };
     }
 };
@@ -216,7 +217,7 @@ test "latency monitor keeps its cadence across slow replies and recovers after n
 test "latency monitor cancels an in-flight probe on session switch and shutdown" {
     const Fake = struct {
         fn probe(_: std.mem.Allocator, _: []const u8, cancel: *const process_runner.CancelToken) ping.Result {
-            while (!cancel.isCancelled()) std.Thread.sleep(std.time.ns_per_ms);
+            while (!cancel.isCancelled()) app_io.sleep(std.time.ns_per_ms);
             // Even a late successful result must be discarded after a switch.
             return .{ .value = .{ .milliseconds = 99 } };
         }
@@ -230,10 +231,10 @@ test "latency monitor cancels an in-flight probe on session switch and shutdown"
     _ = monitor.tick(first, 0, noWake);
     try std.testing.expect(monitor.job != null);
     try std.testing.expect(monitor.tick(second, 1, noWake).needs_rebuild);
-    const deadline = std.time.milliTimestamp() + 2000;
-    while (monitor.job.?.target.session == first.session and std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + 2000;
+    while (monitor.job.?.target.session == first.session and app_io.milliTimestamp() < deadline) {
         _ = monitor.tick(second, 1, noWake);
-        std.Thread.sleep(std.time.ns_per_ms);
+        app_io.sleep(std.time.ns_per_ms);
     }
     try std.testing.expectEqual(second.session, monitor.job.?.target.session);
     try std.testing.expectEqual(Reading.measuring, monitor.reading);
@@ -241,10 +242,10 @@ test "latency monitor cancels an in-flight probe on session switch and shutdown"
 }
 
 fn finishJob(monitor: *Monitor, target: Target, now_ms: i64) !void {
-    const deadline = std.time.milliTimestamp() + 2000;
-    while (monitor.job != null and std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + 2000;
+    while (monitor.job != null and app_io.milliTimestamp() < deadline) {
         _ = monitor.tick(target, now_ms, noWake);
-        std.Thread.sleep(std.time.ns_per_ms);
+        app_io.sleep(std.time.ns_per_ms);
     }
     try std.testing.expect(monitor.job == null);
 }

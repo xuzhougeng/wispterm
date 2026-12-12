@@ -1,3 +1,4 @@
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const agent_detector = @import("terminal_agents/detector.zig");
 
@@ -57,7 +58,7 @@ pub fn makeItem(title_in: []const u8, body_in: []const u8) Item {
 /// Mutex-protected bounded FIFO. Pushed from the IO reader thread, popped from
 /// the main thread (same producer/consumer split as `Surface.bell_pending`).
 pub const Queue = struct {
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     items: [queue_cap]Item = undefined,
     head: usize = 0,
     len: usize = 0,
@@ -190,7 +191,7 @@ pub fn agentMarkerAction(prev: agent_detector.State, cur: agent_detector.State) 
 }
 
 test "makeItem copies and truncates title/body" {
-    const long_title = "T" ** 300;
+    const long_title = @import("test_data.zig").repeat("T", 300);
     const item = makeItem(long_title, "hello");
     try std.testing.expectEqual(@as(usize, max_title), item.title().len);
     try std.testing.expectEqualStrings("hello", item.body());
@@ -205,7 +206,7 @@ test "Queue is FIFO and drops oldest when full" {
     var i: usize = 0;
     while (i < queue_cap + 2) : (i += 1) {
         var buf: [8]u8 = undefined;
-        const t = std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable;
+        const t = std.mem.print(&buf, "{d}", .{i}) catch unreachable;
         ingest(&q, t, "b");
     }
     // First two ("0","1") were dropped; oldest remaining is "2".

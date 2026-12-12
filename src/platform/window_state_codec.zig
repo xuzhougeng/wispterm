@@ -133,25 +133,25 @@ pub fn parse(data: []const u8) PersistedState {
 /// written only when non-null; the flag is always written.
 pub fn format(buf: []u8, state: PersistedState) ![]const u8 {
     var len: usize = 0;
-    if (state.x) |x| len += (try std.fmt.bufPrint(buf[len..], "window-x = {d}\n", .{x})).len;
-    if (state.y) |y| len += (try std.fmt.bufPrint(buf[len..], "window-y = {d}\n", .{y})).len;
-    if (state.width) |w| len += (try std.fmt.bufPrint(buf[len..], "window-width = {d}\n", .{w})).len;
-    if (state.height) |h| len += (try std.fmt.bufPrint(buf[len..], "window-height = {d}\n", .{h})).len;
-    if (state.quake_x) |x| len += (try std.fmt.bufPrint(buf[len..], "quake-x = {d}\n", .{x})).len;
-    if (state.quake_y) |y| len += (try std.fmt.bufPrint(buf[len..], "quake-y = {d}\n", .{y})).len;
-    if (state.quake_width) |w| len += (try std.fmt.bufPrint(buf[len..], "quake-width = {d}\n", .{w})).len;
-    if (state.quake_height) |h| len += (try std.fmt.bufPrint(buf[len..], "quake-height = {d}\n", .{h})).len;
-    len += (try std.fmt.bufPrint(buf[len..], "ai-setup-prompted = {d}\n", .{@intFromBool(state.ai_setup_prompted)})).len;
-    len += (try std.fmt.bufPrint(buf[len..], "copilot-hint-shown = {d}\n", .{@intFromBool(state.copilot_hint_shown)})).len;
-    if (state.right_dock_width) |w| len += (try std.fmt.bufPrint(buf[len..], "right-dock-width = {d}\n", .{w})).len;
+    if (state.x) |x| len += (try std.mem.print(buf[len..], "window-x = {d}\n", .{x})).len;
+    if (state.y) |y| len += (try std.mem.print(buf[len..], "window-y = {d}\n", .{y})).len;
+    if (state.width) |w| len += (try std.mem.print(buf[len..], "window-width = {d}\n", .{w})).len;
+    if (state.height) |h| len += (try std.mem.print(buf[len..], "window-height = {d}\n", .{h})).len;
+    if (state.quake_x) |x| len += (try std.mem.print(buf[len..], "quake-x = {d}\n", .{x})).len;
+    if (state.quake_y) |y| len += (try std.mem.print(buf[len..], "quake-y = {d}\n", .{y})).len;
+    if (state.quake_width) |w| len += (try std.mem.print(buf[len..], "quake-width = {d}\n", .{w})).len;
+    if (state.quake_height) |h| len += (try std.mem.print(buf[len..], "quake-height = {d}\n", .{h})).len;
+    len += (try std.mem.print(buf[len..], "ai-setup-prompted = {d}\n", .{@intFromBool(state.ai_setup_prompted)})).len;
+    len += (try std.mem.print(buf[len..], "copilot-hint-shown = {d}\n", .{@intFromBool(state.copilot_hint_shown)})).len;
+    if (state.right_dock_width) |w| len += (try std.mem.print(buf[len..], "right-dock-width = {d}\n", .{w})).len;
     if (state.last_seen_version_len > 0) {
-        len += (try std.fmt.bufPrint(buf[len..], "last-seen-version = {s}\n", .{state.lastSeenVersion()})).len;
+        len += (try std.mem.print(buf[len..], "last-seen-version = {s}\n", .{state.lastSeenVersion()})).len;
     }
     if (state.d3d_bringup_len > 0) {
-        len += (try std.fmt.bufPrint(buf[len..], "d3d-bringup = {s}\n", .{state.d3dBringup()})).len;
+        len += (try std.mem.print(buf[len..], "d3d-bringup = {s}\n", .{state.d3dBringup()})).len;
     }
     if (state.d3d11_fallback_len > 0) {
-        len += (try std.fmt.bufPrint(buf[len..], "d3d11-fallback = {s}\n", .{state.d3d11Fallback()})).len;
+        len += (try std.mem.print(buf[len..], "d3d11-fallback = {s}\n", .{state.d3d11Fallback()})).len;
     }
     return buf[0..len];
 }

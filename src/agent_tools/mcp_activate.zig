@@ -7,6 +7,7 @@
 //! already configured — by the user, or by the model through `mcp_config add`,
 //! whose approval card shows the exact command line — and the real tool calls
 //! keep their own gate.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("../assistant/conversation/types.zig");
 const mcp_registry = @import("../tools/mcp_registry.zig");
@@ -37,7 +38,7 @@ pub fn activateByName(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
     }
     const server = servers[idx.?];
     if (!server.enabled) {
-        return std.fmt.allocPrint(allocator, "MCP server \"{s}\" is disabled. Enable it first with mcp_config action=enable.", .{name});
+        return allocator.print("MCP server \"{s}\" is disabled. Enable it first with mcp_config action=enable.", .{name});
     }
 
     const hash = mcp_catalog.configHash(server.command, server.args);
@@ -51,14 +52,14 @@ pub fn activateByName(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
         const snap = try mcp_registry.discover(allocator, one[0..]);
         defer mcp_registry.freeSnapshots(allocator, snap);
         if (snap.specs.len == 0) {
-            return std.fmt.allocPrint(allocator, "Could not discover tools from MCP server \"{s}\" — it failed to start, failed the handshake, or listed no tools. Check its command with mcp_config action=list.", .{name});
+            return allocator.print("Could not discover tools from MCP server \"{s}\" — it failed to start, failed the handshake, or listed no tools. Check its command with mcp_config action=list.", .{name});
         }
-        try mcp_catalog.upsertServer(allocator, name, hash, std.time.timestamp(), snap.specs);
+        try mcp_catalog.upsertServer(allocator, name, hash, std.Io.Timestamp.now(app_io.io(), .real).toSeconds(), snap.specs);
     }
 
     mcp_registry.reloadCache(allocator);
     if (!mcp_registry.activateServer(name)) {
-        return std.fmt.allocPrint(allocator, "Could not activate MCP server \"{s}\" — activation slots are full (32) or the name is too long. Its tools can still be called directly.", .{name});
+        return allocator.print("Could not activate MCP server \"{s}\" — activation slots are full (32) or the name is too long. Its tools can still be called directly.", .{name});
     }
 
     // Summarize what just became available from this thread's fresh cache.
@@ -86,7 +87,7 @@ pub fn run(ctx: *ToolContext, arguments_json: []const u8) ![]u8 {
         tool_args.string(parsed.value, "name") orelse
         return ctx.allocator.dupe(u8, "mcp_activate requires a \"server\" name (see the inactive-server list in the system prompt or mcp_config action=list).");
     return activateByName(ctx.allocator, name) catch |err|
-        std.fmt.allocPrint(ctx.allocator, "MCP activate error: {s}", .{@errorName(err)});
+        ctx.allocator.print("MCP activate error: {s}", .{@errorName(err)});
 }
 
 // --- tests -------------------------------------------------------------------
@@ -98,7 +99,7 @@ test "activateByName reports unknown and disabled servers" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     dirs.setTestConfigDirOverride(dir_path);
     defer dirs.setTestConfigDirOverride(null);
@@ -123,7 +124,7 @@ test "activateByName discovers a live server, writes the catalog, and activates"
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     dirs.setTestConfigDirOverride(dir_path);
     defer dirs.setTestConfigDirOverride(null);

@@ -1,5 +1,6 @@
 //! WispTerm Remote layout publishing and remote AI control callbacks.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ghostty_vt = @import("ghostty-vt");
 const Surface = @import("../Surface.zig");
@@ -40,7 +41,7 @@ pub const RemoteAiAgentOpenRequest = struct {
 pub fn syncLayout(host: Host, allocator: std.mem.Allocator) void {
     const hub = host.hub orelse return;
 
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (!host.state.remote.shouldSendLayout(now, 250)) return;
 
     const layout = buildLayoutJson(host, allocator) catch return;
@@ -175,13 +176,13 @@ fn appendAgentTranscriptJson(allocator: std.mem.Allocator, out: *std.ArrayListUn
 
 pub fn remoteAiSurfaceId(tab_index: usize) [16]u8 {
     var id: [16]u8 = undefined;
-    _ = std.fmt.bufPrint(&id, "aichat{d:0>10}", .{tab_index}) catch unreachable;
+    _ = std.mem.print(&id, "aichat{d:0>10}", .{tab_index}) catch unreachable;
     return id;
 }
 
 pub fn remoteAiHistorySurfaceId(tab_index: usize) [16]u8 {
     var id: [16]u8 = undefined;
-    _ = std.fmt.bufPrint(&id, "aihist{d:0>10}", .{tab_index}) catch unreachable;
+    _ = std.mem.print(&id, "aihist{d:0>10}", .{tab_index}) catch unreachable;
     return id;
 }
 
@@ -369,10 +370,10 @@ test "remote sync: build layout json includes agent metadata from terminal snaps
     var state = appwindow_state.State{};
 
     var surface: Surface = undefined;
-    surface.terminal = try ghostty_vt.Terminal.init(allocator, .{
+    surface.terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
         .cols = 12,
         .rows = 4,
-        .max_scrollback = 16,
+        .max_scrollback_bytes = 16,
         .default_modes = .{ .grapheme_cluster = true },
     });
     defer surface.terminal.deinit(allocator);

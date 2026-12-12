@@ -63,9 +63,9 @@ extern fn wispterm_macos_ws_receive(
 ) isize;
 
 pub fn connect(allocator: std.mem.Allocator, endpoint: Endpoint) !Handles {
-    const host_z = allocator.dupeZ(u8, endpoint.host) catch return error.OutOfMemory;
+    const host_z = allocator.dupeSentinel(u8, endpoint.host, 0) catch return error.OutOfMemory;
     defer allocator.free(host_z);
-    const object_z = allocator.dupeZ(u8, endpoint.object_name) catch return error.OutOfMemory;
+    const object_z = allocator.dupeSentinel(u8, endpoint.object_name, 0) catch return error.OutOfMemory;
     defer allocator.free(object_z);
 
     const websocket = wispterm_macos_ws_connect(

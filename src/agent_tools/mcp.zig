@@ -33,7 +33,7 @@ pub fn run(ctx: *ToolContext, tool: McpTool, arguments_json: []const u8) ![]u8 {
     // Approval gate — same permission model as binary tools.
     switch (ctx.settings.permission) {
         .confirm, .auto => {
-            const approval_text = try std.fmt.allocPrint(ctx.allocator, "{s} {s}", .{ tool.function_name, arguments_json });
+            const approval_text = try ctx.allocator.print("{s} {s}", .{ tool.function_name, arguments_json });
             defer ctx.allocator.free(approval_text);
             if (!ctx.requestApproval(tool.function_name, approval_text, "Call MCP tool")) {
                 return tool_output.deniedResult(ctx.allocator, approval_text, "operator denied MCP tool call");
@@ -54,18 +54,18 @@ pub fn run(ctx: *ToolContext, tool: McpTool, arguments_json: []const u8) ![]u8 {
     // server blocks the turn. Wire a deadline + child kill if that bites.
     var conn = mcp_client.Connection.spawn(ctx.allocator, argv) catch |err| {
         log.warn("call '{s}': server '{s}' failed to start: {s}", .{ tool.function_name, tool.server_command, @errorName(err) });
-        return std.fmt.allocPrint(ctx.allocator, "MCP server '{s}' failed to start: {s}", .{ tool.server_command, @errorName(err) });
+        return ctx.allocator.print("MCP server '{s}' failed to start: {s}", .{ tool.server_command, @errorName(err) });
     };
     defer conn.deinit();
 
     conn.initialize() catch |err| {
         log.warn("call '{s}': initialize failed: {s}", .{ tool.function_name, @errorName(err) });
-        return std.fmt.allocPrint(ctx.allocator, "MCP server '{s}' initialize failed: {s}", .{ tool.server_command, @errorName(err) });
+        return ctx.allocator.print("MCP server '{s}' initialize failed: {s}", .{ tool.server_command, @errorName(err) });
     };
 
     const raw = conn.callTool(tool.function_name, arguments_json) catch |err| {
         log.warn("call '{s}': tools/call failed: {s}", .{ tool.function_name, @errorName(err) });
-        return std.fmt.allocPrint(ctx.allocator, "MCP tool '{s}' failed: {s}", .{ tool.function_name, @errorName(err) });
+        return ctx.allocator.print("MCP tool '{s}' failed: {s}", .{ tool.function_name, @errorName(err) });
     };
     log.debug("call '{s}' ok ({d} bytes)", .{ tool.function_name, raw.len });
     // truncateOwned takes ownership of `raw`.

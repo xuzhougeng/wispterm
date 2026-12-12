@@ -33,8 +33,8 @@ const OPENFILENAMEW = extern struct {
     lpTemplateName: ?[*:0]const windows.WCHAR = null,
 };
 
-extern "comdlg32" fn GetOpenFileNameW(lpofn: *OPENFILENAMEW) callconv(.winapi) windows.BOOL;
-extern "comdlg32" fn GetSaveFileNameW(lpofn: *OPENFILENAMEW) callconv(.winapi) windows.BOOL;
+extern "comdlg32" fn GetOpenFileNameW(lpofn: *OPENFILENAMEW) callconv(.winapi) i32;
+extern "comdlg32" fn GetSaveFileNameW(lpofn: *OPENFILENAMEW) callconv(.winapi) i32;
 
 const BIF_RETURNONLYFSDIRS: windows.UINT = 0x00000001;
 const BIF_EDITBOX: windows.UINT = 0x00000010;
@@ -53,7 +53,7 @@ const BROWSEINFOW = extern struct {
 };
 
 extern "shell32" fn SHBrowseForFolderW(lpbi: *BROWSEINFOW) callconv(.winapi) ?*anyopaque;
-extern "shell32" fn SHGetPathFromIDListW(pidl: ?*anyopaque, pszPath: [*]windows.WCHAR) callconv(.winapi) windows.BOOL;
+extern "shell32" fn SHGetPathFromIDListW(pidl: ?*anyopaque, pszPath: [*]windows.WCHAR) callconv(.winapi) i32;
 extern "ole32" fn CoTaskMemFree(pv: ?*anyopaque) callconv(.winapi) void;
 extern "ole32" fn CoInitializeEx(pvReserved: ?*anyopaque, dwCoInit: windows.DWORD) callconv(.winapi) windows.LONG;
 extern "ole32" fn CoUninitialize() callconv(.winapi) void;
@@ -221,7 +221,7 @@ fn pickWindowsFolder(allocator: std.mem.Allocator, request: OpenRequest) ?[]u8 {
     // different mode (RPC_E_CHANGED_MODE) by only uninitializing when we
     // actually acquired a reference.
     const hr = CoInitializeEx(null, COINIT_APARTMENTTHREADED);
-    const we_initialized = (hr == windows.S_OK) or (hr == windows.S_FALSE);
+    const we_initialized = (hr == 0) or (hr == 1);
     defer if (we_initialized) CoUninitialize();
 
     var display_buf: [windows.MAX_PATH]windows.WCHAR = undefined;
@@ -267,12 +267,12 @@ test "platform file dialog exposes typed open and save APIs" {
     try std.testing.expectEqual(@as(?usize, 1234), owner.native_window);
     try std.testing.expectEqualStrings("Upload file", open_request.title);
     try std.testing.expectEqualStrings("chat.md", save_request.default_filename.?);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(openFile)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".params[1].type.? == OpenRequest);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(openFile)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".param_types[1].? == OpenRequest);
     try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".return_type.? == ?[]u8);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(saveFile)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".params[1].type.? == SaveRequest);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(saveFile)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".param_types[1].? == SaveRequest);
     try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".return_type.? == ?[]u8);
 }

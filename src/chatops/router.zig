@@ -112,7 +112,7 @@ pub fn route(
     if (eqIgnoreCase(cmd, "/model")) return switchAiModel(ctrl, parts.arg, out);
     if (isProgressCommand(cmd)) return progressReply(ctrl, out);
     if (cmd.len != 0 and !isKnownCommand(cmd)) {
-        const header = try std.fmt.allocPrint(allocator, "未知命令。\n\nWispTerm {s}直连命令：\n", .{channel_name});
+        const header = try allocator.print("未知命令。\n\nWispTerm {s}直连命令：\n", .{channel_name});
         defer allocator.free(header);
         out.text.clearRetainingCapacity();
         try out.text.appendSlice(out.allocator, header);
@@ -234,7 +234,7 @@ fn resolveProfileArg(ctrl: control.Control, arg: []const u8, buf: []u8) ?[]const
 
 fn profileDisplayLine(raw_line: []const u8) []const u8 {
     var line = std.mem.trim(u8, raw_line, " \t\r\n");
-    if (std.mem.startsWith(u8, line, "-")) line = std.mem.trimLeft(u8, line[1..], " \t");
+    if (std.mem.startsWith(u8, line, "-")) line = std.mem.trimStart(u8, line[1..], " \t");
     return line;
 }
 
@@ -242,11 +242,11 @@ fn profileNameFromDisplay(display: []const u8) []const u8 {
     var name = display;
     const default_suffix = " [default]";
     if (std.mem.endsWith(u8, name, default_suffix)) {
-        name = std.mem.trimRight(u8, name[0 .. name.len - default_suffix.len], " \t");
+        name = std.mem.trimEnd(u8, name[0 .. name.len - default_suffix.len], " \t");
     }
     if (std.mem.endsWith(u8, name, ")")) {
         if (std.mem.lastIndexOf(u8, name, " (")) |model_suffix_start| {
-            name = std.mem.trimRight(u8, name[0..model_suffix_start], " \t");
+            name = std.mem.trimEnd(u8, name[0..model_suffix_start], " \t");
         }
     }
     return name;
@@ -355,7 +355,7 @@ fn switchConversation(ctrl: control.Control, arg: []const u8, out: *Reply) !void
 
 fn statusReply(ctrl: control.Control, channel_name: []const u8, out: *Reply) !void {
     if (!ctrl.isConnected()) {
-        const s = try std.fmt.allocPrint(out.allocator, "{s}直连：离线", .{channel_name});
+        const s = try out.allocator.print("{s}直连：离线", .{channel_name});
         defer out.allocator.free(s);
         return out.set(s);
     }
@@ -364,11 +364,11 @@ fn statusReply(ctrl: control.Control, channel_name: []const u8, out: *Reply) !vo
     for (list.slice()) |c| {
         if (!c.is_current) continue;
         const tag: []const u8 = if (c.is_copilot) " · 副驾" else "";
-        const s = try std.fmt.allocPrint(out.allocator, "{s}直连：在线\n当前会话：{s}{s}  [{s}]", .{ channel_name, c.title(), tag, c.model() });
+        const s = try out.allocator.print("{s}直连：在线\n当前会话：{s}{s}  [{s}]", .{ channel_name, c.title(), tag, c.model() });
         defer out.allocator.free(s);
         return out.set(s);
     }
-    const s = try std.fmt.allocPrint(out.allocator, "{s}直连：在线\n当前会话：默认（发送消息将新建副驾会话）", .{channel_name});
+    const s = try out.allocator.print("{s}直连：在线\n当前会话：默认（发送消息将新建副驾会话）", .{channel_name});
     defer out.allocator.free(s);
     return out.set(s);
 }
@@ -399,7 +399,7 @@ const helpBodyConst =
 
 fn helpReply(allocator: std.mem.Allocator, channel_name: []const u8, out: *Reply) !void {
     // ponytail: allocPrint only for the header line; body stays comptime const
-    const header = try std.fmt.allocPrint(allocator, "WispTerm {s}直连命令：\n", .{channel_name});
+    const header = try allocator.print("WispTerm {s}直连命令：\n", .{channel_name});
     defer allocator.free(header);
     out.text.clearRetainingCapacity();
     try out.text.appendSlice(out.allocator, header);
@@ -428,7 +428,7 @@ const FakeControl = struct {
     switched_profile: []const u8 = "",
     buf: [256]u8 = undefined,
     len: usize = 0,
-    last_surface: [16]u8 = [_]u8{0} ** 16,
+    last_surface: [16]u8 = @splat(0),
     last_reply_context: ?reply_types.ReplyContext = null,
     approval_pending: bool = false,
     resolved_calls: u8 = 0,
@@ -485,8 +485,8 @@ const FakeControl = struct {
     }
     fn model_profiles(ctx: *anyopaque, buf: []u8) []const u8 {
         const self = cast(ctx);
-        var fbs = std.io.fixedBufferStream(buf);
-        const writer = fbs.writer();
+        var fbs = std.Io.Writer.fixed(buf);
+        const writer = &fbs;
         for (self.profile_names, 0..) |name, i| {
             writer.print("- {s}", .{name}) catch break;
             if (i < self.profile_models.len and self.profile_models[i].len != 0 and !std.mem.eql(u8, name, self.profile_models[i])) {
@@ -494,7 +494,7 @@ const FakeControl = struct {
             }
             writer.writeByte('\n') catch break;
         }
-        return fbs.getWritten();
+        return fbs.buffered();
     }
     fn switch_ai_profile(ctx: *anyopaque, profile_name: []const u8) control.SwitchModelResult {
         const self = cast(ctx);

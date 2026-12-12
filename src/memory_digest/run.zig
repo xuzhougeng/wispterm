@@ -4,6 +4,7 @@
 //! Task 7 adds the LLM map/reduce stage (spec §8/§9/§13) when
 //! `Options.completer` is set; with it null the M1 raw-listing path is
 //! unchanged.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ai_types = @import("../terminal_agents/sessions/types.zig");
 const backfill_mod = @import("backfill.zig");
@@ -127,7 +128,7 @@ const MapProgressBridge = struct {
     fn onProgress(ctx: *anyopaque, progress: digest.MapProgress) void {
         const self: *MapProgressBridge = @ptrCast(@alignCast(ctx));
         const stage = if (progress.rolling) "rolling" else "final";
-        const detail = std.fmt.bufPrint(&self.detail_buf, "{s} chunk {d}/{d} {d}B", .{
+        const detail = std.mem.print(&self.detail_buf, "{s} chunk {d}/{d} {d}B", .{
             self.base_detail,
             progress.chunk_index,
             progress.chunk_total,
@@ -225,7 +226,7 @@ fn recordRun(
     const usage = if (llm_usage) |u| u.* else protocol.ApiUsage{};
     const rec: store.RunRecord = .{
         .started_at = started_at,
-        .finished_at = std.time.milliTimestamp(),
+        .finished_at = app_io.milliTimestamp(),
         .status = status,
         .sources = sources,
         .sessions_summarized = @intCast(sessions_summarized),
@@ -280,7 +281,7 @@ fn collectAllSources(
         const before = out.items.len;
         if (remote.collectRemote(gpa, arena, out, rs.source_id, rs.host, cur, min_mtime_ns, .{ .claude = providers.claude, .codex = providers.codex, .kimi = providers.kimi, .grok = providers.grok })) |r| {
             const detail = if (r.oversize_skipped > 0)
-                try std.fmt.allocPrint(arena, "{s}; oversize_skipped={d}", .{ r.detail, r.oversize_skipped })
+                try arena.print("{s}; oversize_skipped={d}", .{ r.detail, r.oversize_skipped })
             else
                 r.detail;
             try sources.append(arena, .{
@@ -318,7 +319,7 @@ pub fn runOnce(gpa: std.mem.Allocator, opts: Options) !Summary {
     const started_at = opts.now_ms;
 
     const state_dir = try std.fs.path.join(arena, &.{ opts.memory_root, "state" });
-    try std.fs.cwd().makePath(state_dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), state_dir);
     const cursors_path = try std.fs.path.join(arena, &.{ state_dir, "cursors.json" });
 
     var cur = try cursors_mod.Set.loadFromPath(gpa, cursors_path);
@@ -411,14 +412,14 @@ pub fn runOnce(gpa: std.mem.Allocator, opts: Options) !Summary {
 /// (spec M3 Task 3) — the `|` separator can't appear in a source_id (source
 /// ids are "local", "wsl:<distro>" or "ssh:<profile>", never containing it).
 fn summaryKey(arena: std.mem.Allocator, source_id: []const u8, provider: types.DigestProvider, session_id: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}|{s}:{s}", .{ source_id, @tagName(provider), session_id });
+    return arena.print("{s}|{s}:{s}", .{ source_id, @tagName(provider), session_id });
 }
 
 /// Pre-M3 key shape, kept only as a one-cycle migration fallback for local
 /// sessions (see findOldSummary below). Delete once every local summary has
 /// been rewritten under the new key (one run cycle after M3 ships).
 fn legacySummaryKey(arena: std.mem.Allocator, provider: types.DigestProvider, session_id: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}:{s}", .{ @tagName(provider), session_id });
+    return arena.print("{s}:{s}", .{ @tagName(provider), session_id });
 }
 
 /// Looks up the old summary for a session under the new key, falling back to
@@ -479,7 +480,7 @@ fn runOnceWithLlm(
 
     for (collected, 0..) |s, i| {
         const progress_detail = if (opts.progress_sink != null)
-            try std.fmt.allocPrint(arena, "{d}/{d} {s}/{s}:{s}", .{
+            try arena.print("{d}/{d} {s}/{s}:{s}", .{
                 i + 1,
                 collected.len,
                 s.source_id,
@@ -779,7 +780,7 @@ fn runOnceWithLlm(
                     // remote-host path with no meaning on this machine, so it is
                     // recorded as an alias ("{source_id}:{project_path}") instead
                     // of a local `paths[]` entry.
-                    const alias = try std.fmt.allocPrint(arena, "{s}:{s}", .{ source_id, project_path });
+                    const alias = try arena.print("{s}:{s}", .{ source_id, project_path });
                     try store.upsertProjectAlias(gpa, opts.memory_root, tl.slug, alias, dr.date);
                 }
             }
@@ -825,11 +826,11 @@ fn mergeDailyWithExisting(
 
     var existing: []const ExistingShape = &.{};
     const dir_path = try std.fs.path.join(arena, &.{ memory_root, "daily" });
-    if (std.fs.cwd().openDir(dir_path, .{})) |d| {
+    if (std.Io.Dir.cwd().openDir(app_io.io(), dir_path, .{})) |d| {
         var dir = d;
-        defer dir.close();
-        const name = try std.fmt.allocPrint(arena, "{s}.json", .{date});
-        if (dir.readFileAlloc(arena, name, 16 * 1024 * 1024)) |bytes| {
+        defer dir.close(app_io.io());
+        const name = try arena.print("{s}.json", .{date});
+        if (dir.readFileAlloc(app_io.io(), name, arena, .limited(16 * 1024 * 1024))) |bytes| {
             if (std.json.parseFromSlice(DailyShape, arena, bytes, .{
                 .ignore_unknown_fields = true,
             })) |parsed| {
@@ -918,17 +919,17 @@ fn writeIndexFromDisk(gpa: std.mem.Allocator, arena: std.mem.Allocator, memory_r
     var projects: std.ArrayListUnmanaged(ProjAgg) = .empty;
 
     const daily_dir_path = try std.fs.path.join(arena, &.{ memory_root, "daily" });
-    var dir = std.fs.cwd().openDir(daily_dir_path, .{ .iterate = true }) catch {
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), daily_dir_path, .{ .iterate = true }) catch {
         try store.writeIndex(gpa, memory_root, .{ .generated_at = now_ms, .days = &.{} });
         return;
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
 
     var it = dir.iterate();
-    while (try it.next()) |ent| {
+    while (try it.next(app_io.io())) |ent| {
         if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".json")) continue;
         const date = try arena.dupe(u8, ent.name[0 .. ent.name.len - ".json".len]);
-        const bytes = dir.readFileAlloc(arena, ent.name, 16 * 1024 * 1024) catch continue;
+        const bytes = dir.readFileAlloc(app_io.io(), ent.name, arena, .limited(16 * 1024 * 1024)) catch continue;
         const parsed = std.json.parseFromSlice(DailyShape, arena, bytes, .{
             .ignore_unknown_fields = true,
         }) catch continue; // arena-owned; no deinit needed
@@ -984,20 +985,20 @@ test "memory_digest_run: end to end writes daily, index and cursors" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
-    try tmp.dir.makePath("claude/proj-a");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-a");
     {
-        var d = try tmp.dir.openDir("claude/proj-a", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-a", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
     }
-    try tmp.dir.makePath("wisp");
+    try tmp.dir.createDirPath(app_io.io(), "wisp");
     {
-        var d = try tmp.dir.openDir("wisp", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "session-1-1.json", .data = WISPTERM_JSON });
+        var d = try tmp.dir.openDir(app_io.io(), "wisp", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "session-1-1.json", .data = WISPTERM_JSON });
     }
 
     const claude_root = try std.fs.path.join(allocator, &.{ root, "claude" });
@@ -1020,16 +1021,16 @@ test "memory_digest_run: end to end writes daily, index and cursors" {
     try std.testing.expect(first.days_written >= 1);
 
     // Claude fixture messages are 2026-05-31 UTC → daily file exists.
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-abc\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"project\": \"project\"") != null);
 
-    const index = try tmp.dir.readFileAlloc(allocator, "memory/index.json", 1 << 20);
+    const index = try tmp.dir.readFileAlloc(app_io.io(), "memory/index.json", allocator, .limited(1 << 20));
     defer allocator.free(index);
     try std.testing.expect(std.mem.indexOf(u8, index, "\"2026-05-31\"") != null);
 
-    const cursors = try tmp.dir.readFileAlloc(allocator, "memory/state/cursors.json", 1 << 20);
+    const cursors = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/cursors.json", allocator, .limited(1 << 20));
     defer allocator.free(cursors);
     try std.testing.expect(std.mem.indexOf(u8, cursors, "claude-abc.jsonl") != null);
 
@@ -1043,14 +1044,14 @@ test "memory_digest_run: wispterm session lands in unassigned project" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
-    try tmp.dir.makePath("wisp");
+    try tmp.dir.createDirPath(app_io.io(), "wisp");
     {
-        var d = try tmp.dir.openDir("wisp", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "session-1-1.json", .data = WISPTERM_JSON });
+        var d = try tmp.dir.openDir(app_io.io(), "wisp", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "session-1-1.json", .data = WISPTERM_JSON });
     }
     const wisp_root = try std.fs.path.join(allocator, &.{ root, "wisp" });
     defer allocator.free(wisp_root);
@@ -1063,7 +1064,7 @@ test "memory_digest_run: wispterm session lands in unassigned project" {
         .now_ms = 1783500000000,
         .backfill_days = 0,
     });
-    const index = try tmp.dir.readFileAlloc(allocator, "memory/index.json", 1 << 20);
+    const index = try tmp.dir.readFileAlloc(app_io.io(), "memory/index.json", allocator, .limited(1 << 20));
     defer allocator.free(index);
     try std.testing.expect(std.mem.indexOf(u8, index, "\"unassigned\"") != null);
 
@@ -1071,11 +1072,11 @@ test "memory_digest_run: wispterm session lands in unassigned project" {
     // daily artifact. Locate the single daily file regardless of the date
     // bucketing (updated_at 1782311885976 lands on 2026-06-24 at both UTC
     // and UTC+8, but list the dir to stay robust to tz assumptions).
-    var daily_dir = try tmp.dir.openDir("memory/daily", .{ .iterate = true });
-    defer daily_dir.close();
+    var daily_dir = try tmp.dir.openDir(app_io.io(), "memory/daily", .{ .iterate = true });
+    defer daily_dir.close(app_io.io());
     var daily_it = daily_dir.iterate();
-    const daily_ent = (try daily_it.next()).?;
-    const daily_bytes = try daily_dir.readFileAlloc(allocator, daily_ent.name, 1 << 20);
+    const daily_ent = (try daily_it.next(app_io.io())).?;
+    const daily_bytes = try daily_dir.readFileAlloc(app_io.io(), daily_ent.name, allocator, .limited(1 << 20));
     defer allocator.free(daily_bytes);
     try std.testing.expect(std.mem.indexOf(u8, daily_bytes, "sk-SECRET") == null);
 }
@@ -1095,14 +1096,14 @@ test "memory_digest_run: same-day rerun merges daily entries instead of overwrit
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
-    try tmp.dir.makePath("claude/proj-a");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-a");
     {
-        var d = try tmp.dir.openDir("claude/proj-a", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-a", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
     }
 
     const claude_root = try std.fs.path.join(allocator, &.{ root, "claude" });
@@ -1121,7 +1122,7 @@ test "memory_digest_run: same-day rerun merges daily entries instead of overwrit
     // First run: only claude-abc, message_count_new == 2.
     _ = try runOnce(allocator, opts);
     {
-        const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+        const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
         defer allocator.free(daily);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-abc\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"message_count_new\": 2") != null);
@@ -1129,15 +1130,15 @@ test "memory_digest_run: same-day rerun merges daily entries instead of overwrit
 
     // Second run same day: a new session (claude-def) appears while
     // claude-abc is idle. The rerun must not wipe claude-abc's entry.
-    try tmp.dir.makePath("claude/proj-b");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-b");
     {
-        var d = try tmp.dir.openDir("claude/proj-b", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-def.jsonl", .data = CLAUDE_JSONL_DEF });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-b", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-def.jsonl", .data = CLAUDE_JSONL_DEF });
     }
     _ = try runOnce(allocator, opts);
     {
-        const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+        const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
         defer allocator.free(daily);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-abc\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-def\"") != null);
@@ -1149,13 +1150,13 @@ test "memory_digest_run: same-day rerun merges daily entries instead of overwrit
     {
         const appended = try std.mem.concat(allocator, u8, &.{ CLAUDE_JSONL, CLAUDE_EXTRA_LINE });
         defer allocator.free(appended);
-        var d = try tmp.dir.openDir("claude/proj-a", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-abc.jsonl", .data = appended });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-a", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-abc.jsonl", .data = appended });
     }
     _ = try runOnce(allocator, opts);
     {
-        const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+        const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
         defer allocator.free(daily);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-def\"") != null);
         // Find claude-abc's session block and check its message_count_new is 3.
@@ -1239,17 +1240,17 @@ const ProgressRecorder = struct {
 };
 
 fn writeFixtures(tmp: std.testing.TmpDir) !void {
-    try tmp.dir.makePath("claude/proj-a");
-    var d = try tmp.dir.openDir("claude/proj-a", .{});
-    defer d.close();
-    try d.writeFile(.{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-a");
+    var d = try tmp.dir.openDir(app_io.io(), "claude/proj-a", .{});
+    defer d.close(app_io.io());
+    try d.writeFile(app_io.io(), .{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
 }
 
 test "memory_digest_run: llm path writes summaries, projects, highlights and timeline" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp);
 
@@ -1273,19 +1274,19 @@ test "memory_digest_run: llm path writes summaries, projects, highlights and tim
     try std.testing.expectEqual(@as(usize, 1), first.sessions_summarized);
     try std.testing.expectEqual(@as(usize, 0), first.sessions_failed);
 
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"summary\": \"修复了失败的测试\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"完成了修复\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"修复了测试\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"model\": \"test-model\"") != null);
 
-    const timeline = try tmp.dir.readFileAlloc(allocator, "memory/projects/project/timeline.json", 1 << 20);
+    const timeline = try tmp.dir.readFileAlloc(app_io.io(), "memory/projects/project/timeline.json", allocator, .limited(1 << 20));
     defer allocator.free(timeline);
     try std.testing.expect(std.mem.indexOf(u8, timeline, "\"2026-05-31\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, timeline, "修好了失败的测试") != null);
 
-    const summaries = try tmp.dir.readFileAlloc(allocator, "memory/state/session_summaries.json", 1 << 20);
+    const summaries = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/session_summaries.json", allocator, .limited(1 << 20));
     defer allocator.free(summaries);
     try std.testing.expect(std.mem.indexOf(u8, summaries, "\"local|claude:claude-abc\"") != null);
 
@@ -1301,7 +1302,7 @@ test "memory_digest_run: llm path writes summaries, projects, highlights and tim
     // Verify runs.json was written with "ok" status and llm_calls > 0.
     // Both runOnce calls above append a record; the second legitimately has
     // llm_calls == 0, so parse and require at least one record with > 0.
-    const runs = try tmp.dir.readFileAlloc(allocator, "memory/state/runs.json", 1 << 20);
+    const runs = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(runs);
     try std.testing.expect(std.mem.indexOf(u8, runs, "\"status\": \"ok\"") != null);
     const RunsShape = struct {
@@ -1322,7 +1323,7 @@ test "memory_digest_run: llm_usage flows into runs.json, defaults to 0 when unse
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp);
 
@@ -1353,7 +1354,7 @@ test "memory_digest_run: llm_usage flows into runs.json, defaults to 0 when unse
         } = &.{},
     };
 
-    const runs = try tmp.dir.readFileAlloc(allocator, "memory/state/runs.json", 1 << 20);
+    const runs = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(runs);
     const parsed = try std.json.parseFromSlice(RunsShape, allocator, runs, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
@@ -1376,7 +1377,7 @@ test "memory_digest_run: llm_usage flows into runs.json, defaults to 0 when unse
         .completer = stub2.completer(),
         .model_label = "test-model",
     });
-    const runs2 = try tmp.dir.readFileAlloc(allocator, "memory2/state/runs.json", 1 << 20);
+    const runs2 = try tmp.dir.readFileAlloc(app_io.io(), "memory2/state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(runs2);
     const parsed2 = try std.json.parseFromSlice(RunsShape, allocator, runs2, .{ .ignore_unknown_fields = true });
     defer parsed2.deinit();
@@ -1387,7 +1388,7 @@ test "memory_digest_run: progress detail names the active session before map com
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp);
 
@@ -1417,20 +1418,20 @@ test "memory_digest_run: map failure withholds cursor and daily entry, other ses
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
-    try tmp.dir.makePath("claude/proj-a");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-a");
     {
-        var d = try tmp.dir.openDir("claude/proj-a", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-a", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
     }
-    try tmp.dir.makePath("claude/proj-b");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-b");
     {
-        var d = try tmp.dir.openDir("claude/proj-b", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-def.jsonl", .data = CLAUDE_JSONL_DEF });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-b", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-def.jsonl", .data = CLAUDE_JSONL_DEF });
     }
 
     const claude_root = try std.fs.path.join(allocator, &.{ root, "claude" });
@@ -1455,7 +1456,7 @@ test "memory_digest_run: map failure withholds cursor and daily entry, other ses
     try std.testing.expectEqual(@as(usize, 1), first.sessions_summarized);
     try std.testing.expectEqual(@as(usize, 1), first.sessions_failed);
 
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-abc\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"claude-def\"") == null);
@@ -1472,7 +1473,7 @@ test "memory_digest_run: reduce failure returns error but keeps summaries and wi
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp);
 
@@ -1494,15 +1495,15 @@ test "memory_digest_run: reduce failure returns error but keeps summaries and wi
 
     try std.testing.expectError(error.ReduceFailed, runOnce(allocator, opts));
 
-    const summaries = try tmp.dir.readFileAlloc(allocator, "memory/state/session_summaries.json", 1 << 20);
+    const summaries = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/session_summaries.json", allocator, .limited(1 << 20));
     defer allocator.free(summaries);
     try std.testing.expect(std.mem.indexOf(u8, summaries, "\"local|claude:claude-abc\"") != null);
 
-    const cursors_result = tmp.dir.readFileAlloc(allocator, "memory/state/cursors.json", 1 << 20);
+    const cursors_result = tmp.dir.readFileAlloc(app_io.io(), "memory/state/cursors.json", allocator, .limited(1 << 20));
     try std.testing.expectError(error.FileNotFound, cursors_result);
 
     // Verify runs.json was written with failure status
-    const runs = try tmp.dir.readFileAlloc(allocator, "memory/state/runs.json", 1 << 20);
+    const runs = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(runs);
     try std.testing.expect(std.mem.indexOf(u8, runs, "\"failed\"") != null);
 }
@@ -1523,7 +1524,7 @@ test "memory_digest_run: unknown/path-traversal timeline slug is dropped, valid 
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp);
 
@@ -1546,16 +1547,16 @@ test "memory_digest_run: unknown/path-traversal timeline slug is dropped, valid 
     _ = try runOnce(allocator, opts);
 
     // The valid slug's timeline is written as usual.
-    const timeline = try tmp.dir.readFileAlloc(allocator, "memory/projects/project/timeline.json", 1 << 20);
+    const timeline = try tmp.dir.readFileAlloc(app_io.io(), "memory/projects/project/timeline.json", allocator, .limited(1 << 20));
     defer allocator.free(timeline);
     try std.testing.expect(std.mem.indexOf(u8, timeline, "合法时间线") != null);
 
     // No directory or file named "evil" exists anywhere under the memory
     // root — neither as memory/evil, memory/projects/evil, nor resolved via
     // ".." out of memory/projects/<something>/../evil.
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("memory/projects/evil", .{}));
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("memory/evil", .{}));
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("evil", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "memory/projects/evil", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "memory/evil", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "evil", .{}));
 }
 
 // Same project cwd as CLAUDE_JSONL ("/home/me/project" → slug "project") so
@@ -1599,17 +1600,17 @@ const DateRoutingStub = struct {
 };
 
 fn writeTwoDayFixtures(tmp: std.testing.TmpDir) !void {
-    try tmp.dir.makePath("claude/proj-a");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-a");
     {
-        var d = try tmp.dir.openDir("claude/proj-a", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-a", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-abc.jsonl", .data = CLAUDE_JSONL });
     }
-    try tmp.dir.makePath("claude/proj-b");
+    try tmp.dir.createDirPath(app_io.io(), "claude/proj-b");
     {
-        var d = try tmp.dir.openDir("claude/proj-b", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "claude-day2.jsonl", .data = CLAUDE_JSONL_DAY2 });
+        var d = try tmp.dir.openDir(app_io.io(), "claude/proj-b", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "claude-day2.jsonl", .data = CLAUDE_JSONL_DAY2 });
     }
 }
 
@@ -1617,7 +1618,7 @@ test "memory_digest_run: one day's reduce failure blocks writes for every day in
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeTwoDayFixtures(tmp);
 
@@ -1646,18 +1647,18 @@ test "memory_digest_run: one day's reduce failure blocks writes for every day in
     // before ANY write phase started (day order in day_keys is insertion
     // order from summarized_dates, so whichever day is processed first is
     // irrelevant: no partial write is acceptable either way).
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("memory/daily/2026-05-31.json", .{}));
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("memory/daily/2026-06-01.json", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "memory/daily/2026-05-31.json", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "memory/daily/2026-06-01.json", .{}));
 
     // Map results are still persisted (both sessions summarized successfully
     // at the map stage before reduce ran).
-    const summaries = try tmp.dir.readFileAlloc(allocator, "memory/state/session_summaries.json", 1 << 20);
+    const summaries = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/session_summaries.json", allocator, .limited(1 << 20));
     defer allocator.free(summaries);
     try std.testing.expect(std.mem.indexOf(u8, summaries, "\"local|claude:claude-abc\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, summaries, "\"local|claude:claude-day2\"") != null);
 
     // Cursors were not saved.
-    const cursors_result = tmp.dir.readFileAlloc(allocator, "memory/state/cursors.json", 1 << 20);
+    const cursors_result = tmp.dir.readFileAlloc(app_io.io(), "memory/state/cursors.json", allocator, .limited(1 << 20));
     try std.testing.expectError(error.FileNotFound, cursors_result);
 
     // Rerun with a stub where every reduce call succeeds: both dailies are
@@ -1676,11 +1677,11 @@ test "memory_digest_run: one day's reduce failure blocks writes for every day in
     };
     _ = try runOnce(allocator, opts2);
 
-    const daily1 = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+    const daily1 = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
     defer allocator.free(daily1);
     try std.testing.expect(std.mem.indexOf(u8, daily1, "\"message_count_new\": 2") != null);
 
-    const daily2 = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-06-01.json", 1 << 20);
+    const daily2 = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-06-01.json", allocator, .limited(1 << 20));
     defer allocator.free(daily2);
     try std.testing.expect(std.mem.indexOf(u8, daily2, "\"message_count_new\": 2") != null);
 }
@@ -1724,7 +1725,7 @@ test "memory_digest_run: multi-source orchestration records ok/failed per source
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp); // local: claude-abc
 
@@ -1758,7 +1759,7 @@ test "memory_digest_run: multi-source orchestration records ok/failed per source
     const summary = try runOnce(allocator, opts);
     try std.testing.expectEqual(@as(usize, 2), summary.sessions_summarized); // local + ssh:good
 
-    const runs = try tmp.dir.readFileAlloc(allocator, "memory/state/runs.json", 1 << 20);
+    const runs = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(runs);
     const RunsShape = struct {
         runs: []const struct {
@@ -1789,7 +1790,7 @@ test "memory_digest_run: multi-source orchestration records ok/failed per source
     try std.testing.expect(saw_bad_failed);
 
     // The successful remote source's session made it into the daily file.
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-05-31.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-31.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"remote-abc\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"source_id\": \"ssh:good\"") != null);
@@ -1799,7 +1800,7 @@ test "memory_digest_run: summaryKey migration - local falls back to legacy key, 
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp); // local: claude-abc
 
@@ -1814,10 +1815,10 @@ test "memory_digest_run: summaryKey migration - local falls back to legacy key, 
     {
         const state_dir = try std.fs.path.join(allocator, &.{ memory_root, "state" });
         defer allocator.free(state_dir);
-        try std.fs.cwd().makePath(state_dir);
+        try std.Io.Dir.cwd().createDirPath(app_io.io(), state_dir);
         const path = try std.fs.path.join(allocator, &.{ state_dir, "session_summaries.json" });
         defer allocator.free(path);
-        try std.fs.cwd().writeFile(.{ .sub_path = path, .data = 
+        try std.Io.Dir.cwd().writeFile(app_io.io(), .{ .sub_path = path, .data =
             \\{"schema_version":1,"records":[{"key":"claude:claude-abc","date":"2026-05-30","summary":"legacy summary","topics":[],"outcome":"completed","artifacts":[]}]}
         });
     }
@@ -1839,7 +1840,7 @@ test "memory_digest_run: summaryKey migration - local falls back to legacy key, 
     };
     _ = try runOnce(allocator, opts);
 
-    const summaries = try tmp.dir.readFileAlloc(allocator, "memory/state/session_summaries.json", 1 << 20);
+    const summaries = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/session_summaries.json", allocator, .limited(1 << 20));
     defer allocator.free(summaries);
     // New key present after this run.
     try std.testing.expect(std.mem.indexOf(u8, summaries, "\"local|claude:claude-abc\"") != null);
@@ -1872,7 +1873,7 @@ test "memory_digest_run: remote session produces a project alias, not a path" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     const memory_root = try std.fs.path.join(allocator, &.{ root, "memory" });
@@ -1902,7 +1903,7 @@ test "memory_digest_run: remote session produces a project alias, not a path" {
     };
     _ = try runOnce(allocator, opts);
 
-    const project = try tmp.dir.readFileAlloc(allocator, "memory/projects/project/project.json", 1 << 20);
+    const project = try tmp.dir.readFileAlloc(app_io.io(), "memory/projects/project/project.json", allocator, .limited(1 << 20));
     defer allocator.free(project);
     const parsed = try std.json.parseFromSlice(store.Project, allocator, project, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
@@ -1915,7 +1916,7 @@ test "memory_digest_run: mixed local+remote sessions under the same slug accumul
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeFixtures(tmp); // local: claude-abc under /home/me/project → slug "project"
 
@@ -1947,7 +1948,7 @@ test "memory_digest_run: mixed local+remote sessions under the same slug accumul
     const summary = try runOnce(allocator, opts);
     try std.testing.expectEqual(@as(usize, 2), summary.sessions_summarized); // local + ssh:box
 
-    const project = try tmp.dir.readFileAlloc(allocator, "memory/projects/project/project.json", 1 << 20);
+    const project = try tmp.dir.readFileAlloc(app_io.io(), "memory/projects/project/project.json", allocator, .limited(1 << 20));
     defer allocator.free(project);
     const parsed = try std.json.parseFromSlice(store.Project, allocator, project, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
@@ -1980,14 +1981,14 @@ const BACKFILL_CODEX_FILE = "codex/2026/06/30/rollout-2026-06-30T10-00-00-codex-
 /// codex root with one fixture whose basename contains the gap's session_id
 /// (so collector.locateSessionFile can find it) + the pre-seeded gap daily.
 fn writeBackfillFixtures(tmp: std.testing.TmpDir) !void {
-    try tmp.dir.makePath("codex/2026/06/30");
+    try tmp.dir.createDirPath(app_io.io(), "codex/2026/06/30");
     {
-        var d = try tmp.dir.openDir("codex/2026/06/30", .{});
-        defer d.close();
-        try d.writeFile(.{ .sub_path = "rollout-2026-06-30T10-00-00-codex-gap-1.jsonl", .data = CODEX_JSONL_BACKFILL });
+        var d = try tmp.dir.openDir(app_io.io(), "codex/2026/06/30", .{});
+        defer d.close(app_io.io());
+        try d.writeFile(app_io.io(), .{ .sub_path = "rollout-2026-06-30T10-00-00-codex-gap-1.jsonl", .data = CODEX_JSONL_BACKFILL });
     }
-    try tmp.dir.makePath("memory/daily");
-    try tmp.dir.writeFile(.{ .sub_path = "memory/daily/2026-06-30.json", .data = BACKFILL_DAILY_JSON });
+    try tmp.dir.createDirPath(app_io.io(), "memory/daily");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "memory/daily/2026-06-30.json", .data = BACKFILL_DAILY_JSON });
 }
 
 /// Stamp the codex fixture's cursor as already fully processed, so the
@@ -1995,15 +1996,15 @@ fn writeBackfillFixtures(tmp: std.testing.TmpDir) !void {
 /// collector.locateSessionFile to find it during backfill) does not also
 /// re-collect it as a brand-new session.
 fn stampBackfillCursor(allocator: std.mem.Allocator, tmp: std.testing.TmpDir, memory_root: []const u8) !void {
-    const codex_abs_path = try tmp.dir.realpathAlloc(allocator, BACKFILL_CODEX_FILE);
+    const codex_abs_path = try tmp.dir.realPathFileAlloc(app_io.io(), BACKFILL_CODEX_FILE, allocator);
     defer allocator.free(codex_abs_path);
-    const stat = try std.fs.cwd().statFile(codex_abs_path);
+    const stat = try std.Io.Dir.cwd().statFile(app_io.io(), codex_abs_path, .{});
     var cur = cursors_mod.Set.init(allocator);
     defer cur.deinit();
-    try cur.update("local", .codex, codex_abs_path, stat.size, stat.mtime, 1);
+    try cur.update("local", .codex, codex_abs_path, stat.size, stat.mtime.toNanoseconds(), 1);
     const state_dir = try std.fs.path.join(allocator, &.{ memory_root, "state" });
     defer allocator.free(state_dir);
-    try std.fs.cwd().makePath(state_dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), state_dir);
     const cursors_path = try std.fs.path.join(allocator, &.{ state_dir, "cursors.json" });
     defer allocator.free(cursors_path);
     try cur.saveToPath(allocator, cursors_path);
@@ -2013,7 +2014,7 @@ test "run: backfill summarizes local empty-summary daily entries without touchin
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeBackfillFixtures(tmp);
 
@@ -2045,7 +2046,7 @@ test "run: backfill summarizes local empty-summary daily entries without touchin
     try std.testing.expect(map_calls_after_first >= 1);
 
     {
-        const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-06-30.json", 1 << 20);
+        const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-06-30.json", allocator, .limited(1 << 20));
         defer allocator.free(daily);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"summary\": \"修复了失败的测试\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"source_file\": \"\"") == null);
@@ -2053,7 +2054,7 @@ test "run: backfill summarizes local empty-summary daily entries without touchin
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"message_count_new\": 5") != null);
     }
 
-    const summaries_after_first = try tmp.dir.readFileAlloc(allocator, "memory/state/session_summaries.json", 1 << 20);
+    const summaries_after_first = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/session_summaries.json", allocator, .limited(1 << 20));
     defer allocator.free(summaries_after_first);
     try std.testing.expect(std.mem.indexOf(u8, summaries_after_first, "\"local|codex:codex-gap-1\"") != null);
 
@@ -2070,12 +2071,12 @@ test "run: backfill summarizes local empty-summary daily entries without touchin
     // load. The reused branch has no session to pull title/project from, so
     // mergeDailyWithExisting must keep the ON-DISK title/project rather than
     // blanking them with the reused entry's empty new values.
-    try tmp.dir.writeFile(.{ .sub_path = "memory/daily/2026-06-30.json", .data = BACKFILL_DAILY_JSON });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "memory/daily/2026-06-30.json", .data = BACKFILL_DAILY_JSON });
     _ = try runOnce(allocator, opts);
     // Reused branch never calls the LLM.
     try std.testing.expectEqual(map_calls_after_first, stub.map_calls);
     {
-        const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-06-30.json", 1 << 20);
+        const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-06-30.json", allocator, .limited(1 << 20));
         defer allocator.free(daily);
         try std.testing.expect(std.mem.indexOf(u8, daily, "\"summary\": \"修复了失败的测试\"") != null);
         // The reused-path merge must not blank the pre-existing title/project
@@ -2100,7 +2101,7 @@ test "run: backfill skips a session the map loop already summarized for the same
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeBackfillFixtures(tmp);
     // NO cursor stamp: the codex fixture has new messages this run, so the
@@ -2126,7 +2127,7 @@ test "run: backfill skips a session the map loop already summarized for the same
         .model_label = "test-model",
     });
 
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-06-30.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-06-30.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     // Exactly one row: the map loop's entry merged into the on-disk row
     // (5 old + 1 new message), no duplicate backfill copy appended after it.
@@ -2139,7 +2140,7 @@ test "run: backfill retries a gap whose stored summary is empty instead of reusi
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeBackfillFixtures(tmp);
 
@@ -2154,7 +2155,7 @@ test "run: backfill retries a gap whose stored summary is empty instead of reusi
     // Reusing that empty record would pin the gap empty forever while still
     // consuming a BACKFILL_LIMIT slot every run — it must be treated as a
     // miss so the session is re-summarized through the LLM.
-    try tmp.dir.writeFile(.{ .sub_path = "memory/state/session_summaries.json", .data = 
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "memory/state/session_summaries.json", .data =
         \\{"schema_version":1,"records":[{"key":"local|codex:codex-gap-1","date":"2026-06-30","summary":"","topics":[],"outcome":"unknown","artifacts":[]}]}
     });
 
@@ -2172,7 +2173,7 @@ test "run: backfill retries a gap whose stored summary is empty instead of reusi
     // The empty store record was NOT reused: the LLM ran and the daily row
     // got a real summary.
     try std.testing.expect(stub.map_calls >= 1);
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-06-30.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-06-30.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"summary\": \"修复了失败的测试\"") != null);
 }
@@ -2198,13 +2199,13 @@ test "run: backfill dead gaps (source file gone) don't consume the LLM quota" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeBackfillFixtures(tmp);
     // 9 dead gaps (> BACKFILL_LIMIT=8) on an EARLIER date than the real gap:
     // if the quota were consumed at findGaps time, they alone would fill it
     // and starve codex-gap-1 forever.
-    try tmp.dir.writeFile(.{ .sub_path = "memory/daily/2026-06-29.json", .data = DEAD_GAPS_DAILY_JSON });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "memory/daily/2026-06-29.json", .data = DEAD_GAPS_DAILY_JSON });
 
     const codex_root = try std.fs.path.join(allocator, &.{ root, "codex" });
     defer allocator.free(codex_root);
@@ -2225,7 +2226,7 @@ test "run: backfill dead gaps (source file gone) don't consume the LLM quota" {
 
     // The real gap behind the 9 dead ones still got its LLM slot.
     try std.testing.expect(stub.map_calls >= 1);
-    const daily = try tmp.dir.readFileAlloc(allocator, "memory/daily/2026-06-30.json", 1 << 20);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-06-30.json", allocator, .limited(1 << 20));
     defer allocator.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "\"summary\": \"修复了失败的测试\"") != null);
 }
@@ -2238,7 +2239,7 @@ test "run: backfill tombstones a gap after two consecutive empty summaries" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeBackfillFixtures(tmp);
 
@@ -2269,7 +2270,7 @@ test "run: backfill tombstones a gap after two consecutive empty summaries" {
     // empty again → the record is tombstoned.
     _ = try runOnce(allocator, opts);
     try std.testing.expectEqual(@as(usize, 2), stub.map_calls);
-    const summaries = try tmp.dir.readFileAlloc(allocator, "memory/state/session_summaries.json", 1 << 20);
+    const summaries = try tmp.dir.readFileAlloc(app_io.io(), "memory/state/session_summaries.json", allocator, .limited(1 << 20));
     defer allocator.free(summaries);
     try std.testing.expect(std.mem.indexOf(u8, summaries, "\"no_retry\": true") != null);
 
@@ -2283,21 +2284,21 @@ test "memory source selection gates Kimi collection and historical backfill" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("kimi/wd_demo/session_demo/agents/main");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "kimi/wd_demo/session_demo/agents/main");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "kimi/wd_demo/session_demo/agents/main/wire.jsonl",
         .data =
         \\{"type":"context.append_message","message":{"role":"user","content":[{"type":"text","text":"hello"}]},"time":1779803614400}
         \\{"type":"context.append_loop_event","event":{"type":"content.part","part":{"type":"text","text":"Hi"}},"time":1779803699393}
         ,
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "kimi/wd_demo/session_demo/state.json",
         .data =
         \\{"title":"Kimi summary","workDir":"/tmp/kimi-project"}
         ,
     });
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const kimi_root = try std.fs.path.join(a, &.{ root, "kimi" });
     defer a.free(kimi_root);
@@ -2311,7 +2312,7 @@ test "memory source selection gates Kimi collection and historical backfill" {
     try std.testing.expectEqual(@as(usize, 0), (try runOnce(a, opts)).sessions_collected);
     opts.local_enabled = true;
     try std.testing.expectEqual(@as(usize, 1), (try runOnce(a, opts)).sessions_collected);
-    const daily = try tmp.dir.readFileAlloc(a, "memory/daily/2026-05-26.json", 1024 * 1024);
+    const daily = try tmp.dir.readFileAlloc(app_io.io(), "memory/daily/2026-05-26.json", a, .limited(1024 * 1024));
     defer a.free(daily);
     try std.testing.expect(std.mem.indexOf(u8, daily, "Kimi summary") != null);
     try std.testing.expect(std.mem.indexOf(u8, daily, "kimi-project") != null);
@@ -2330,7 +2331,7 @@ test "Grok selection and appended streaming chunks preserve incremental collecti
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("grok/project/g1");
+    try tmp.dir.createDirPath(app_io.io(), "grok/project/g1");
     const first =
         \\{"timestamp":1788449851,"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}}}
         \\
@@ -2339,9 +2340,9 @@ test "Grok selection and appended streaming chunks preserve incremental collecti
         \\{"timestamp":1788449852,"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"}}}}
         \\
     ;
-    try tmp.dir.writeFile(.{ .sub_path = "grok/project/g1/updates.jsonl", .data = first });
-    try tmp.dir.writeFile(.{ .sub_path = "grok/project/g1/summary.json", .data = "{\"info\":{\"id\":\"g1\",\"cwd\":\"/project\"},\"generated_title\":\"Grok test\"}" });
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "grok/project/g1/updates.jsonl", .data = first });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "grok/project/g1/summary.json", .data = "{\"info\":{\"id\":\"g1\",\"cwd\":\"/project\"},\"generated_title\":\"Grok test\"}" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const input_root = try std.fs.path.join(a, &.{ root, "grok" });
     defer a.free(input_root);
@@ -2352,7 +2353,7 @@ test "Grok selection and appended streaming chunks preserve incremental collecti
     opts.providers.grok = true;
     try std.testing.expectEqual(@as(usize, 1), (try runOnce(a, opts)).sessions_collected);
     try std.testing.expectEqual(@as(usize, 0), (try runOnce(a, opts)).sessions_collected);
-    try tmp.dir.writeFile(.{ .sub_path = "grok/project/g1/updates.jsonl", .data = first ++ next });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "grok/project/g1/updates.jsonl", .data = first ++ next });
     try std.testing.expectEqual(@as(usize, 1), (try runOnce(a, opts)).sessions_collected);
     try std.testing.expectEqual(@as(usize, 0), (try runOnce(a, opts)).sessions_collected);
     var stub = RoutingStub{ .map_response = "{}", .reduce_response = "{}" };

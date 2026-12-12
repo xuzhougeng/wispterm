@@ -17,6 +17,7 @@
 //! Accesses inside the guarded section must be short (snapshot serialization,
 //! queueing PTY input); the lock is global, not per-surface.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 
 /// Upper bound on simultaneously live surfaces (tabs × splits). Registration
@@ -49,7 +50,7 @@ const Entry = struct {
     }
 };
 
-var g_mutex: std.Thread.Mutex = .{};
+var g_mutex: app_io.Mutex = .{};
 var g_entries: [MAX_SURFACES]?Entry = @splat(null);
 
 /// Record a live surface pointer (UI thread, surface creation).
@@ -179,7 +180,7 @@ test "unregister blocks until an in-flight guarded access releases" {
     const thread = try std.Thread.spawn(.{}, Closure.run, .{&unregistered});
 
     // While we hold the guard the unregistering thread must stay blocked.
-    std.Thread.sleep(50 * std.time.ns_per_ms);
+    app_io.sleep(50 * std.time.ns_per_ms);
     try std.testing.expect(!unregistered.load(.acquire));
 
     release();
@@ -219,7 +220,7 @@ test "acquireById holds the lock so unregister blocks until release" {
         }
     };
     const th = try std.Thread.spawn(.{}, Closure.run, .{&done});
-    std.Thread.sleep(50 * std.time.ns_per_ms);
+    app_io.sleep(50 * std.time.ns_per_ms);
     try std.testing.expect(!done.load(.acquire));
     release();
     th.join();

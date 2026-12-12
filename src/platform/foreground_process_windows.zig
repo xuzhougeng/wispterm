@@ -18,7 +18,7 @@ const facade = @import("foreground_process.zig");
 
 const DWORD = windows.DWORD;
 const HANDLE = windows.HANDLE;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 
 const TH32CS_SNAPPROCESS: DWORD = 0x00000002;
 

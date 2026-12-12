@@ -68,8 +68,7 @@ pub fn isUnspecifiedHost(host: []const u8) bool {
 }
 
 pub fn buildLocalTunnelUrl(allocator: std.mem.Allocator, parsed: HttpUrl, local_port: u16) ?[]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "{s}://{s}:{d}{s}",
         .{ parsed.scheme, localTunnelHost(parsed.host), local_port, parsed.suffix },
     ) catch null;

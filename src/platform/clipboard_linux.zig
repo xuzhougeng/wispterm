@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const c = @import("../apprt/sdl.zig").c;
 const platform_dirs = @import("dirs.zig");
@@ -13,7 +14,7 @@ pub fn windowOwner(native_window: usize) Owner {
 pub fn writeText(allocator: std.mem.Allocator, owner: Owner, text: []const u8) bool {
     _ = owner;
     // NUL-terminate and hand off to SDL.
-    const text_z = allocator.dupeZ(u8, text) catch return false;
+    const text_z = allocator.dupeSentinel(u8, text, 0) catch return false;
     defer allocator.free(text_z);
     return c.SDL_SetClipboardText(text_z.ptr);
 }
@@ -46,14 +47,14 @@ fn writeClipboardPngTemp(allocator: std.mem.Allocator, bytes: []const u8) ?[]u8 
     const dir = platform_dirs.tempDir(allocator) catch return null;
     defer allocator.free(dir);
 
-    const ts = std.time.milliTimestamp();
-    const path = std.fmt.allocPrint(allocator, "{s}/wispterm-clipboard-{d}.png", .{ dir, ts }) catch return null;
+    const ts = app_io.milliTimestamp();
+    const path = allocator.print("{s}/wispterm-clipboard-{d}.png", .{ dir, ts }) catch return null;
     var keep_path = false;
     defer if (!keep_path) allocator.free(path);
 
-    const file = std.fs.createFileAbsolute(path, .{ .truncate = true }) catch return null;
-    defer file.close();
-    file.writeAll(bytes) catch return null;
+    const file = std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true }) catch return null;
+    defer file.close(app_io.io());
+    file.writeStreamingAll(app_io.io(), bytes) catch return null;
 
     keep_path = true;
     return path;

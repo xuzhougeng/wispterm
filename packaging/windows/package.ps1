@@ -7,7 +7,7 @@ param(
     [switch]$SkipCompatBundle,
     [switch]$SkipOpenGLBundle,
     [switch]$DebugConsole,
-    [string]$Optimize = 'ReleaseFast'
+    [string]$Optimize = 'fast'
 )
 
 Set-StrictMode -Version Latest
@@ -204,15 +204,15 @@ $openGLInstallDir = Join-Path $repoRoot 'zig-out-opengl'
 if (-not $SkipBuild) {
     Push-Location $repoRoot
     try {
-        & zig build -Doptimize=ReleaseFast
+        & zig build -Doptimize=fast
         if ($LASTEXITCODE -ne 0) {
-            throw 'zig build -Doptimize=ReleaseFast failed.'
+            throw 'zig build -Doptimize=fast failed.'
         }
         if (-not $SkipOpenGLBundle) {
             Remove-Item -Path $openGLInstallDir -Recurse -Force -ErrorAction SilentlyContinue
-            & zig build -Doptimize=ReleaseFast -Dgpu-backend=opengl -p $openGLInstallDir
+            & zig build -Doptimize=fast -Dgpu-backend=opengl -p $openGLInstallDir
             if ($LASTEXITCODE -ne 0) {
-                throw 'zig build -Doptimize=ReleaseFast -Dgpu-backend=opengl failed.'
+                throw 'zig build -Doptimize=fast -Dgpu-backend=opengl failed.'
             }
         }
     } finally {

@@ -3,6 +3,7 @@
 //! The registry is intentionally small and fixed-size: desktop tabs and
 //! splits are bounded, and a linear scan keeps this cross-thread boundary
 //! allocation-free.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 pub const AgentId = u64;
@@ -44,8 +45,8 @@ const Record = struct {
 pub const Registry = struct {
     // A complete UI snapshot must use one epoch. Keep concurrent agent
     // requests from interleaving begin/observe/finish cycles.
-    sync_mutex: std.Thread.Mutex = .{},
-    mutex: std.Thread.Mutex = .{},
+    sync_mutex: app_io.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     records: [MAX_SURFACES]Record = undefined,
     count: usize = 0,
     epoch: u64 = 0,

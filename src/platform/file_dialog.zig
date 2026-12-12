@@ -54,20 +54,20 @@ test "platform file dialog exposes typed open and save APIs" {
     try std.testing.expectEqual(@as(?usize, 1234), owner.native_window);
     try std.testing.expectEqualStrings("Upload file", open_request.title);
     try std.testing.expectEqualStrings("chat.md", save_request.default_filename.?);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(openFile)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".params[1].type.? == OpenRequest);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(openFile)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".param_types[1].? == OpenRequest);
     try std.testing.expect(@typeInfo(@TypeOf(openFile)).@"fn".return_type.? == ?[]u8);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(saveFile)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".params[1].type.? == SaveRequest);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(saveFile)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".param_types[1].? == SaveRequest);
     try std.testing.expect(@typeInfo(@TypeOf(saveFile)).@"fn".return_type.? == ?[]u8);
 }
 
 test "platform file dialog exposes a folder picker" {
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(pickFolder)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(pickFolder)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(pickFolder)).@"fn".params[1].type.? == OpenRequest);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(pickFolder)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(pickFolder)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(pickFolder)).@"fn".param_types[1].? == OpenRequest);
     try std.testing.expect(@typeInfo(@TypeOf(pickFolder)).@"fn".return_type.? == ?[]u8);
 }
 

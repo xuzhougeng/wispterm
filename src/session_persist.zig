@@ -1,4 +1,5 @@
 // src/session_persist.zig
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_atomic_file = @import("platform/atomic_file.zig");
@@ -21,7 +22,7 @@ pub const PiLaunchKind = enum { local, wsl, ssh };
 /// session paths; interpolation/quote characters are rejected conservatively.
 pub fn formatPiSessionResumeCommand(buf: []u8, path: []const u8) ?[]const u8 {
     if (path.len == 0 or std.mem.indexOfAny(u8, path, "\"`$\r\n") != null) return null;
-    return std.fmt.bufPrint(buf, "pi --session \"{s}\"\r", .{path}) catch null;
+    return std.mem.print(buf, "pi --session \"{s}\"\r", .{path}) catch null;
 }
 
 pub fn shouldRestorePiSession(path: []const u8, launch_kind: PiLaunchKind) bool {
@@ -35,7 +36,7 @@ pub fn shouldRestorePiSession(path: []const u8, launch_kind: PiLaunchKind) bool 
     // starts with '/', so the existence check below is the only stale test.
     if (builtin.os.tag == .windows and path[0] == '/') return false;
     if (!std.fs.path.isAbsolute(path)) return false;
-    std.fs.accessAbsolute(path, .{}) catch return false;
+    std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
     return true;
 }
 
@@ -43,9 +44,9 @@ test "shouldRestorePiSession restores an existing local POSIX session file" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "session.jsonl", .data = "{}\n" });
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = try tmp.dir.realpath("session.jsonl", &buf);
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "session.jsonl", .data = "{}\n" });
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = buf[0..try tmp.dir.realPathFile(app_io.io(), "session.jsonl", &buf)];
     try std.testing.expect(shouldRestorePiSession(path, .local));
     try std.testing.expect(!shouldRestorePiSession("relative/session.jsonl", .local));
 }
@@ -668,9 +669,9 @@ pub fn formatPiRemoteSessionCommand(
     if (cwd) |cwd_value| {
         const escaped_cwd = try shellSingleQuoteEscape(allocator, cwd_value);
         defer allocator.free(escaped_cwd);
-        return std.fmt.bufPrint(buf, " \\\"cd '{s}' 2>/dev/null && exec pi --session '{s}'\\\"", .{ escaped_cwd, escaped_path });
+        return std.mem.print(buf, " \\\"cd '{s}' 2>/dev/null && exec pi --session '{s}'\\\"", .{ escaped_cwd, escaped_path });
     }
-    return std.fmt.bufPrint(buf, " \\\"exec pi --session '{s}'\\\"", .{escaped_path});
+    return std.mem.print(buf, " \\\"exec pi --session '{s}'\\\"", .{escaped_path});
 }
 
 test "formatPiRemoteSessionCommand preserves remote cwd and session path" {
@@ -686,7 +687,7 @@ test "formatPiRemoteSessionCommand preserves remote cwd and session path" {
 /// special handling: `'` becomes `'\''` (close, escape, reopen).
 /// The caller is responsible for adding the surrounding single quotes.
 pub fn shellSingleQuoteEscape(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-    var out = std.ArrayList(u8){};
+    var out = std.ArrayList(u8).empty;
     defer out.deinit(allocator);
     for (input) |c| {
         if (c == '\'') {
@@ -722,7 +723,7 @@ pub fn dumpSession(allocator: std.mem.Allocator, path: []const u8, session: Sess
     defer allocator.free(json);
 
     if (std.fs.path.dirname(path)) |dir| {
-        std.fs.cwd().makePath(dir) catch |err| {
+        std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch |err| {
             log.warn("failed to create session dir {s}: {}", .{ dir, err });
             return err;
         };
@@ -739,7 +740,7 @@ pub fn loadSession(
     allocator: std.mem.Allocator,
     path: []const u8,
 ) !?std.json.Parsed(Session) {
-    const bytes = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch |err| switch (err) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => {
             log.warn("failed to read {s}: {}", .{ path, err });
@@ -752,7 +753,7 @@ pub fn loadSession(
         log.warn("session.json corrupt ({}); renaming to .bak", .{err});
         const bak = std.mem.concat(allocator, u8, &.{ path, ".bak" }) catch return null;
         defer allocator.free(bak);
-        std.fs.cwd().rename(path, bak) catch |rerr| {
+        std.Io.Dir.cwd().rename(path, .cwd(), bak, app_io.io()) catch |rerr| {
             log.warn("failed to rename {s} to .bak: {}", .{ path, rerr });
         };
         return null;
@@ -771,7 +772,7 @@ test "session_persist: dumpSession writes atomically and loadSession reads back"
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
 
-    const realpath = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const realpath = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(realpath);
     const path = try std.fs.path.join(allocator, &.{ realpath, "sess.json" });
     defer allocator.free(path);
@@ -796,7 +797,7 @@ test "session_persist: dumpSession writes atomically and loadSession reads back"
     const tmp_path = try std.mem.concat(allocator, u8, &.{ path, ".tmp" });
     defer allocator.free(tmp_path);
     const tmp_exists = blk: {
-        std.fs.cwd().access(tmp_path, .{}) catch break :blk false;
+        std.Io.Dir.cwd().access(app_io.io(), tmp_path, .{}) catch break :blk false;
         break :blk true;
     };
     try std.testing.expect(!tmp_exists);
@@ -807,15 +808,15 @@ test "session_persist: corrupt file is renamed to .bak and loadSession returns n
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
 
-    const realpath = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const realpath = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(realpath);
     const path = try std.fs.path.join(allocator, &.{ realpath, "sess.json" });
     defer allocator.free(path);
 
     {
-        const f = try std.fs.cwd().createFile(path, .{ .truncate = true });
-        defer f.close();
-        try f.writeAll("{ totally broken");
+        const f = try std.Io.Dir.cwd().createFile(app_io.io(), path, .{ .truncate = true });
+        defer f.close(app_io.io());
+        try f.writeStreamingAll(app_io.io(), "{ totally broken");
     }
 
     const result = try loadSession(allocator, path);
@@ -823,10 +824,10 @@ test "session_persist: corrupt file is renamed to .bak and loadSession returns n
 
     const bak = try std.mem.concat(allocator, u8, &.{ path, ".bak" });
     defer allocator.free(bak);
-    try std.fs.cwd().access(bak, .{}); // should exist; throws if missing
+    try std.Io.Dir.cwd().access(app_io.io(), bak, .{}); // should exist; throws if missing
 
     const orig_exists = blk: {
-        std.fs.cwd().access(path, .{}) catch break :blk false;
+        std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch break :blk false;
         break :blk true;
     };
     try std.testing.expect(!orig_exists);

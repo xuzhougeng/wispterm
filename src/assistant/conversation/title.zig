@@ -336,7 +336,7 @@ test "cleanTitle: rejects nonstandard API error bodies" {
 
 test "cleanTitle: clamps to max_title_bytes on UTF-8 boundary" {
     var buf: [max_title_bytes]u8 = undefined;
-    const long = "一" ** 50; // 150 bytes of U+4E00 (3 bytes each)
+    const long = @import("../../test_data.zig").repeat("一", 50); // 150 bytes of U+4E00 (3 bytes each)
     const t = cleanTitle(long, &buf).?;
     try std.testing.expect(t.len <= max_title_bytes);
     try std.testing.expect(t.len % 3 == 0); // never split a codepoint
@@ -351,7 +351,7 @@ fn truncateSection(s: []const u8) []const u8 {
 /// Build the user-content message ("User: ...\n\nAssistant: ...") for the title
 /// request. Each section is truncated to `max_section_bytes` on a UTF-8 boundary.
 pub fn buildUserContent(allocator: std.mem.Allocator, turn: FirstTurn) ![]u8 {
-    return std.fmt.allocPrint(allocator, "User: {s}\n\nAssistant: {s}", .{
+    return allocator.print("User: {s}\n\nAssistant: {s}", .{
         truncateSection(turn.user),
         truncateSection(turn.assistant),
     });
@@ -365,7 +365,7 @@ test "buildUserContent: formats user + assistant sections" {
 }
 
 test "buildUserContent: truncates each section on UTF-8 boundary" {
-    const big = "一" ** 1000; // 3000 bytes, exceeds max_section_bytes (1500)
+    const big = @import("../../test_data.zig").repeat("一", 1000); // 3000 bytes, exceeds max_section_bytes (1500)
     const turn = FirstTurn{ .user = big, .assistant = "ok" };
     const c = try buildUserContent(std.testing.allocator, turn);
     defer std.testing.allocator.free(c);
@@ -380,7 +380,7 @@ test "buildUserContent: truncates each section on UTF-8 boundary" {
 }
 
 test "buildUserContent: truncates assistant section on UTF-8 boundary" {
-    const big = "一" ** 1000; // 3000 bytes > max_section_bytes
+    const big = @import("../../test_data.zig").repeat("一", 1000); // 3000 bytes > max_section_bytes
     const turn = FirstTurn{ .user = "ok", .assistant = big };
     const c = try buildUserContent(std.testing.allocator, turn);
     defer std.testing.allocator.free(c);

@@ -1,6 +1,7 @@
 //! Backfill gap scan (spec 2026-07-09 §3): find daily sessions that were
 //! collected before LLM summarization existed (or whose map failed) and
 //! still have an empty summary, so the digest run can summarize them late.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 const store = @import("store.zig");
@@ -37,10 +38,10 @@ pub fn findSelectedGaps(
 
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     {
-        var dir = std.fs.cwd().openDir(daily_dir, .{ .iterate = true }) catch return &.{};
-        defer dir.close();
+        var dir = std.Io.Dir.cwd().openDir(app_io.io(), daily_dir, .{ .iterate = true }) catch return &.{};
+        defer dir.close(app_io.io());
         var it = dir.iterate();
-        while (try it.next()) |ent| {
+        while (try it.next(app_io.io())) |ent| {
             if (ent.kind != .file or ent.name.len != 15 or !std.mem.endsWith(u8, ent.name, ".json")) continue;
             try names.append(arena, try arena.dupe(u8, ent.name));
         }
@@ -54,7 +55,7 @@ pub fn findSelectedGaps(
     outer: for (names.items) |name| {
         const path = try std.fs.path.join(gpa, &.{ daily_dir, name });
         defer gpa.free(path);
-        const bytes = std.fs.cwd().readFileAlloc(arena, path, MAX_DAILY_BYTES) catch continue;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(MAX_DAILY_BYTES)) catch continue;
         const daily = std.json.parseFromSliceLeaky(store.Daily, arena, bytes, .{
             .ignore_unknown_fields = true,
         }) catch continue;
@@ -82,17 +83,17 @@ test "backfill: findGaps returns local empty-summary sessions oldest-first with 
     const arena = arena_state.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("daily");
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    try tmp.dir.createDirPath(app_io.io(), "daily");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
 
-    try tmp.dir.writeFile(.{ .sub_path = "daily/2026-06-30.json", .data = 
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "daily/2026-06-30.json", .data =
         \\{"schema_version":1,"date":"2026-06-30","generated_at":1,"sessions":[
         \\{"provider":"codex","source_id":"local","session_id":"gap-1","project":"p","title":"t","message_count_new":5},
         \\{"provider":"claude","source_id":"ssh:CPU","session_id":"remote-1","project":"p","title":"t","message_count_new":2},
         \\{"provider":"claude","source_id":"local","session_id":"done-1","project":"p","title":"t","message_count_new":2,"summary":"已归纳"}]}
     });
-    try tmp.dir.writeFile(.{ .sub_path = "daily/2026-07-06.json", .data = 
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "daily/2026-07-06.json", .data =
         \\{"schema_version":1,"date":"2026-07-06","generated_at":1,"sessions":[
         \\{"provider":"codex","source_id":"local","session_id":"gap-2","project":"p","title":"t","message_count_new":9,"source_file":"/tmp/x.jsonl"},
         \\{"provider":"wispterm","source_id":"local","session_id":"gap-3","project":"p","title":"t","message_count_new":1}]}

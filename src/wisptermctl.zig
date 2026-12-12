@@ -16,6 +16,7 @@
 //! Lean by design: imports only ctl/* (+ the pure terminal_agents detector and
 //! screen regex) and platform/dirs.zig, so it links without any GUI/SDL
 //! dependencies.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const protocol = @import("ctl/protocol.zig");
 const discovery = @import("ctl/discovery.zig");
@@ -43,13 +44,13 @@ const EXIT_AGENT_BLOCKED: u8 = 3;
 const EXIT_PROMPT_STALLED: u8 = 4;
 const EXIT_AGENT_NOT_READY: u8 = 5;
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(context: std.process.Init) !void {
+    app_io.init(context);
+    const allocator = context.gpa;
 
-    const raw_args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, raw_args);
+    var args_arena = std.heap.ArenaAllocator.init(allocator);
+    defer args_arena.deinit();
+    const raw_args = try app_io.args().toSlice(args_arena.allocator());
 
     const action = client.parseArgs(raw_args[1..]) catch |err| {
         // Unknown command / bad flags: the reason, then usage, to stderr.
@@ -149,17 +150,17 @@ fn waitAgentState(
     timeout_ms: u32,
     want_app: ?client.AgentApp,
 ) !AgentSnapshot {
-    const start = std.time.milliTimestamp();
+    const start = app_io.milliTimestamp();
     while (true) {
         const snap = try fetchAgentState(allocator, info, id);
         const app_ok = if (want_app) |app| snap.app == app else true;
         if (app_ok and until.contains(snap.state)) return snap;
         snap.deinit(allocator);
-        if (std.time.milliTimestamp() - start >= @as(i64, @intCast(timeout_ms))) {
+        if (app_io.milliTimestamp() - start >= @as(i64, @intCast(timeout_ms))) {
             try stderrPrint(allocator, "wisptermctl: timed out after {d}ms waiting for agent state\n", .{timeout_ms});
             std.process.exit(EXIT_TIMEOUT);
         }
-        std.Thread.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+        app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
     }
 }
 
@@ -224,7 +225,7 @@ fn ticketFromResult(allocator: std.mem.Allocator, raw: []const u8) !u32 {
 
 /// Poll `spawn-result` until the UI thread has created the terminal. Owned id.
 fn resolveSpawnTicket(allocator: std.mem.Allocator, info: discovery.Info, ticket: u32) ![]u8 {
-    const start = std.time.milliTimestamp();
+    const start = app_io.milliTimestamp();
     while (true) {
         var resp = try requestChecked(allocator, info, .{ .token = info.token, .cmd = .spawn_result, .ticket = ticket });
         defer resp.deinit();
@@ -238,11 +239,11 @@ fn resolveSpawnTicket(allocator: std.mem.Allocator, info: discovery.Info, ticket
                 std.process.exit(1);
             }
         }
-        if (std.time.milliTimestamp() - start >= SPAWN_RESOLVE_MS) {
+        if (app_io.milliTimestamp() - start >= SPAWN_RESOLVE_MS) {
             try stderrAll("wisptermctl: spawn accepted but no terminal appeared in time\n");
             std.process.exit(EXIT_TIMEOUT);
         }
-        std.Thread.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+        app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
     }
 }
 
@@ -259,31 +260,31 @@ fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !vo
     const text = try client.decodeEscapes(allocator, p.text);
     defer allocator.free(text);
     try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_text, .id = p.id, .data = text }, .ok_only);
-    std.Thread.sleep(PROMPT_ENTER_DELAY_MS * std.time.ns_per_ms);
+    app_io.sleep(PROMPT_ENTER_DELAY_MS * std.time.ns_per_ms);
     try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_text, .id = p.id, .data = "\r" }, .ok_only);
     if (!p.wait) return;
 
     // Unless the agent was already working, it must visibly react within a
     // short window; otherwise the prompt may not have been taken (a quiet
     // idle→idle would otherwise satisfy the wait immediately).
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     if (before.state != .running) {
         var reacted = false;
-        while (std.time.milliTimestamp() - started < PROMPT_ACTIVITY_WINDOW_MS) {
+        while (app_io.milliTimestamp() - started < PROMPT_ACTIVITY_WINDOW_MS) {
             const snap = try fetchAgentState(allocator, info, p.id);
             defer snap.deinit(allocator);
             if (snap.state == .running or client.UntilSet.blocked.contains(snap.state)) {
                 reacted = true;
                 break;
             }
-            std.Thread.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+            app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
         }
         if (!reacted) {
             try stderrAll("wisptermctl: prompt_stalled (no working or blocked state was observed after submitting; read the agent before retrying)\n");
             std.process.exit(EXIT_PROMPT_STALLED);
         }
     }
-    const elapsed: u32 = @intCast(@min(std.time.milliTimestamp() - started, p.timeout_ms));
+    const elapsed: u32 = @intCast(@min(app_io.milliTimestamp() - started, p.timeout_ms));
     const final = try waitAgentState(allocator, info, p.id, p.until, p.timeout_ms - elapsed, null);
     try printAgentState(allocator, final);
 }
@@ -311,22 +312,22 @@ fn requestChecked(allocator: std.mem.Allocator, info: discovery.Info, req: proto
 /// Open a fresh loopback connection, send one request, return the owned reply
 /// line (read until newline or EOF — the server replies then closes).
 fn requestOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Request) ![]u8 {
-    const addr = try std.net.Address.parseIp4("127.0.0.1", info.port);
-    var stream = try std.net.tcpConnectToAddress(addr);
-    defer stream.close();
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", info.port);
+    var stream = try addr.connect(app_io.io(), .{ .mode = .stream });
+    defer stream.close(app_io.io());
 
     const line = try protocol.encodeRequest(allocator, req);
     defer allocator.free(line);
     // posix.send/recv, not the deprecated Stream.write/read: the read path is
     // broken on Windows overlapped sockets and returned 0 bytes for every reply
     // ("malformed response from WispTerm"). See ctl/transport.zig.
-    try transport.sendAll(stream.handle, line);
+    try transport.sendAll(stream.socket.handle, line);
 
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     errdefer buf.deinit(allocator);
     var chunk: [4096]u8 = undefined;
     while (buf.items.len < 16 * 1024 * 1024) {
-        const n = transport.recv(stream.handle, &chunk) catch break;
+        const n = transport.recv(stream.socket.handle, &chunk) catch break;
         if (n == 0) break;
         try buf.appendSlice(allocator, chunk[0..n]);
         if (std.mem.indexOfScalar(u8, buf.items, '\n') != null) break;
@@ -365,7 +366,7 @@ fn runOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Req
 }
 
 fn runWaitFor(allocator: std.mem.Allocator, info: discovery.Info, w: anytype) !void {
-    const start = std.time.milliTimestamp();
+    const start = app_io.milliTimestamp();
     while (true) {
         const reply = requestOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = w.id }) catch |err| {
             try stderrPrint(allocator, "wisptermctl: cannot reach WispTerm on 127.0.0.1:{d} ({s})\n", .{ info.port, @errorName(err) });
@@ -390,30 +391,30 @@ fn runWaitFor(allocator: std.mem.Allocator, info: discovery.Info, w: anytype) !v
             };
             if (matched) return; // matched → exit 0
         }
-        if (std.time.milliTimestamp() - start >= @as(i64, @intCast(w.timeout_ms))) {
+        if (app_io.milliTimestamp() - start >= @as(i64, @intCast(w.timeout_ms))) {
             try stderrPrint(allocator, "wisptermctl: wait-for timed out after {d}ms\n", .{w.timeout_ms});
             std.process.exit(EXIT_TIMEOUT);
         }
-        std.Thread.sleep(WAIT_POLL_MS * std.time.ns_per_ms);
+        app_io.sleep(WAIT_POLL_MS * std.time.ns_per_ms);
     }
 }
 
 fn stdoutAll(s: []const u8) !void {
-    try std.fs.File.stdout().deprecatedWriter().writeAll(s);
+    try std.Io.File.stdout().writeStreamingAll(app_io.io(), s);
 }
 
 fn stdoutPrint(allocator: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
-    const msg = try std.fmt.allocPrint(allocator, fmt, args);
+    const msg = try allocator.print(fmt, args);
     defer allocator.free(msg);
     try stdoutAll(msg);
 }
 
 fn stderrAll(s: []const u8) !void {
-    try std.fs.File.stderr().deprecatedWriter().writeAll(s);
+    try std.Io.File.stderr().writeStreamingAll(app_io.io(), s);
 }
 
 fn stderrPrint(allocator: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
-    const msg = try std.fmt.allocPrint(allocator, fmt, args);
+    const msg = try allocator.print(fmt, args);
     defer allocator.free(msg);
     try stderrAll(msg);
 }

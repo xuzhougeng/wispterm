@@ -50,7 +50,7 @@ pub const ScanOutcome = struct {
 /// skill_md target block, so a library skill and a target skill with identical
 /// content hash equal. Missing root prints nothing.
 pub fn buildLocationScanCommand(allocator: std.mem.Allocator, root_expr: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator,
+    return allocator.print(
         \\HASHCMD="";
         \\if command -v sha256sum >/dev/null 2>&1; then HASHCMD="sha256sum";
         \\elif command -v shasum >/dev/null 2>&1; then HASHCMD="shasum -a 256"; fi;

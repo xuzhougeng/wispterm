@@ -42,7 +42,7 @@ pub const CategoryCounts = struct {
 };
 
 pub fn isSubagentSession(meta: SessionMeta) bool {
-    const title = std.mem.trimLeft(u8, meta.title, " \t\r\n");
+    const title = std.mem.trimStart(u8, meta.title, " \t\r\n");
     const prefix = "you are";
     return title.len >= prefix.len and std.ascii.eqlIgnoreCase(title[0..prefix.len], prefix);
 }
@@ -120,7 +120,7 @@ pub fn dateMatches(filter: ?DateKey, key: DateKey) bool {
 
 /// Render `key` as an 8-digit `YYYYMMDD` string into `buf` (needs >= 8 bytes).
 pub fn formatDateKey(key: DateKey, buf: []u8) []const u8 {
-    return std.fmt.bufPrint(buf, "{d:0>8}", .{key}) catch buf[0..0];
+    return std.mem.print(buf, "{d:0>8}", .{key}) catch buf[0..0];
 }
 
 pub const MessageRole = enum { user, assistant, system, tool };

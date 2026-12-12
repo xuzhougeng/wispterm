@@ -47,6 +47,7 @@
 //! fuse (state-file marker, see dxgi_core + main.zig): the next launch skips
 //! the D3D path for this app version.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const windows = std.os.windows;
 const core = @import("../platform/dxgi_core.zig");
@@ -55,7 +56,7 @@ const render_diagnostics = @import("../render_diagnostics.zig");
 const HWND = windows.HWND;
 const HANDLE = windows.HANDLE;
 const HMODULE = windows.HMODULE;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 const HRESULT = core.HRESULT;
 const comCall = core.comCall;
 const comRelease = core.comRelease;
@@ -480,13 +481,13 @@ pub const Presenter = struct {
             },
             .present => {},
         }
-        const start_ms = std.time.milliTimestamp();
+        const start_ms = app_io.milliTimestamp();
         self.blitAndPresent(width, height, interval) catch |err| {
             self.policy.fail();
             render_diagnostics.log("dx-present present failed: {s}", .{@errorName(err)});
             return false;
         };
-        const elapsed_ms: u64 = @intCast(@max(std.time.milliTimestamp() - start_ms, 0));
+        const elapsed_ms: u64 = @intCast(@max(app_io.milliTimestamp() - start_ms, 0));
 
         // The dangerous failure modes here never return an error: a broken
         // interop path happily "presents" frames GL never wrote (hybrid-GPU

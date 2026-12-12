@@ -2,6 +2,7 @@
 //! Pure helpers (slug, project key, frontmatter parse/serialize, index block)
 //! plus thin filesystem I/O and orchestration. Leaf module: depends only on
 //! std + platform/dirs + platform/atomic_file. No Session/ai_chat deps.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const dirs = @import("../platform/dirs.zig");
 const atomic_file = @import("../platform/atomic_file.zig");
@@ -57,11 +58,11 @@ pub const IndexLine = struct {
 
 /// UTC `YYYY-MM-DD` into `buf`; returns the written slice.
 pub fn todayDate(buf: *[10]u8) []const u8 {
-    const secs: u64 = @intCast(@max(@as(i64, 0), std.time.timestamp()));
+    const secs: u64 = @intCast(@max(@as(i64, 0), std.Io.Timestamp.now(app_io.io(), .real).toSeconds()));
     const epoch_secs = std.time.epoch.EpochSeconds{ .secs = secs };
     const year_day = epoch_secs.getEpochDay().calculateYearDay();
     const month_day = year_day.calculateMonthDay();
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+    return std.mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
         year_day.year,
         month_day.month.numeric(),
         @as(u32, month_day.day_index) + 1,
@@ -118,7 +119,7 @@ pub fn slugify(allocator: std.mem.Allocator, text: []const u8, date: []const u8)
         std.crypto.hash.sha2.Sha256.hash(text, &h, .{});
         var hex_buf: [6]u8 = undefined;
         hexEncode(h[0..3], &hex_buf);
-        return std.fmt.allocPrint(allocator, "mem-{s}-{s}", .{ date, hex_buf[0..6] });
+        return allocator.print("mem-{s}-{s}", .{ date, hex_buf[0..6] });
     }
     return allocator.dupe(u8, list.items);
 }
@@ -182,7 +183,7 @@ pub fn projectKey(allocator: std.mem.Allocator, working_dir: []const u8) ![]u8 {
     const head = list.items[0 .. MAX_PROJECT_KEY_LEN - 9];
     var hex_buf: [8]u8 = undefined;
     hexEncode(h[0..4], &hex_buf);
-    return std.fmt.allocPrint(allocator, "{s}-{s}", .{ head, hex_buf[0..8] });
+    return allocator.print("{s}-{s}", .{ head, hex_buf[0..8] });
 }
 
 test "projectKey sanitizes path separators to dashes" {
@@ -194,7 +195,7 @@ test "projectKey sanitizes path separators to dashes" {
 
 test "projectKey hashes overly long paths" {
     const a = std.testing.allocator;
-    const long = "/" ++ ("segment/" ** 60);
+    const long = "/" ++ (@import("../test_data.zig").repeat("segment/", 60));
     const k = try projectKey(a, long);
     defer a.free(k);
     try std.testing.expect(k.len <= MAX_PROJECT_KEY_LEN);
@@ -205,8 +206,7 @@ test "projectKey hashes overly long paths" {
 pub const ParseError = error{InvalidMemory};
 
 pub fn serializeEntry(allocator: std.mem.Allocator, e: Entry) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "---\nname: {s}\ndescription: {s}\ntype: {s}\ncreated: {s}\nupdated: {s}\n---\n{s}\n",
         .{ e.name, e.description, e.type_.toString(), e.created, e.updated, e.body },
     );
@@ -354,7 +354,7 @@ pub fn buildIndexBlock(
         try appendLines(allocator, &out, project_lines, &budget_left, &dropped);
     }
     if (dropped > 0) {
-        const note = try std.fmt.allocPrint(allocator, "(... {d} more; use memory_recall <name> to fetch)\n", .{dropped});
+        const note = try allocator.print("(... {d} more; use memory_recall <name> to fetch)\n", .{dropped});
         defer allocator.free(note);
         try out.appendSlice(allocator, note);
     }
@@ -441,7 +441,7 @@ pub fn projectDir(allocator: std.mem.Allocator, working_dir: []const u8) ![]u8 {
 }
 
 fn entryFileName(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}.md", .{name});
+    return allocator.print("{s}.md", .{name});
 }
 
 /// List every `*.md` entry (except MEMORY.md) in `dir_path`, parsed in
@@ -453,17 +453,17 @@ pub fn loadDirEntries(allocator: std.mem.Allocator, dir_path: []const u8) ![]Ent
         for (list.items) |*e| e.deinit(allocator);
         list.deinit(allocator);
     }
-    var dir = std.fs.openDirAbsolute(dir_path, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), dir_path, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return list.toOwnedSlice(allocator),
         else => return err,
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
     var it = dir.iterate();
-    while (try it.next()) |ent| {
+    while (try it.next(app_io.io())) |ent| {
         if (ent.kind != .file) continue;
         if (std.mem.eql(u8, ent.name, "MEMORY.md")) continue;
         if (!std.mem.endsWith(u8, ent.name, ".md")) continue;
-        const bytes = dir.readFileAlloc(allocator, ent.name, MAX_MEMORY_MD_BYTES) catch continue;
+        const bytes = dir.readFileAlloc(app_io.io(), ent.name, allocator, .limited(MAX_MEMORY_MD_BYTES)) catch continue;
         defer allocator.free(bytes);
         var parsed = parseEntry(allocator, bytes) catch continue;
         list.append(allocator, parsed) catch |e| {
@@ -481,7 +481,7 @@ fn entryUpdatedDesc(_: void, a: Entry, b: Entry) bool {
 
 /// Write `entry` as `<dir_path>/<name>.md` (atomic) and refresh MEMORY.md.
 pub fn saveEntryToDir(allocator: std.mem.Allocator, dir_path: []const u8, entry: Entry) !void {
-    try std.fs.cwd().makePath(dir_path);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir_path);
     const file_name = try entryFileName(allocator, entry.name);
     defer allocator.free(file_name);
     const path = try std.fs.path.join(allocator, &.{ dir_path, file_name });
@@ -506,11 +506,11 @@ pub fn uniqueSlugInDir(allocator: std.mem.Allocator, dir_path: []const u8, base:
         const path = try std.fs.path.join(allocator, &.{ dir_path, file_name });
         defer allocator.free(path);
         const exists = blk: {
-            std.fs.cwd().access(path, .{}) catch break :blk false;
+            std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch break :blk false;
             break :blk true;
         };
         if (!exists) return candidate;
-        const next = try std.fmt.allocPrint(allocator, "{s}-{d}", .{ base, n });
+        const next = try allocator.print("{s}-{d}", .{ base, n });
         allocator.free(candidate);
         candidate = next;
         n += 1;
@@ -523,7 +523,7 @@ pub fn deleteEntryFromDir(allocator: std.mem.Allocator, dir_path: []const u8, na
     defer allocator.free(file_name);
     const path = try std.fs.path.join(allocator, &.{ dir_path, file_name });
     defer allocator.free(path);
-    std.fs.cwd().deleteFile(path) catch |err| switch (err) {
+    std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => return err,
     };
@@ -545,7 +545,7 @@ pub fn rewriteIndex(allocator: std.mem.Allocator, dir_path: []const u8) !void {
         try out.appendSlice(allocator, e.description);
         try out.append(allocator, '\n');
     }
-    try std.fs.cwd().makePath(dir_path);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir_path);
     const idx_path = try std.fs.path.join(allocator, &.{ dir_path, "MEMORY.md" });
     defer allocator.free(idx_path);
     try atomic_file.writeFileReplaceSafe(idx_path, out.items);
@@ -555,7 +555,7 @@ test "saveEntryToDir + loadDirEntries + deleteEntryFromDir round-trip on disk" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
 
     var e = Entry{
@@ -571,7 +571,7 @@ test "saveEntryToDir + loadDirEntries + deleteEntryFromDir round-trip on disk" {
     try saveEntryToDir(a, root, e);
 
     // MEMORY.md index written alongside the entry file.
-    const idx = try tmp.dir.readFileAlloc(a, "MEMORY.md", MAX_MEMORY_MD_BYTES);
+    const idx = try tmp.dir.readFileAlloc(app_io.io(), "MEMORY.md", a, .limited(MAX_MEMORY_MD_BYTES));
     defer a.free(idx);
     try std.testing.expect(std.mem.indexOf(u8, idx, "uses-uv: 用 uv 管理 Python") != null);
 
@@ -590,10 +590,10 @@ test "loadDirEntries skips malformed files and the index file" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
-    try tmp.dir.writeFile(.{ .sub_path = "broken.md", .data = "not a memory" });
-    try tmp.dir.writeFile(.{ .sub_path = "MEMORY.md", .data = "# Memory index\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "broken.md", .data = "not a memory" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "MEMORY.md", .data = "# Memory index\n" });
     const loaded = try loadDirEntries(a, root);
     defer freeEntries(a, loaded);
     try std.testing.expectEqual(@as(usize, 0), loaded.len);
@@ -603,7 +603,7 @@ test "uniqueSlugInDir avoids overwriting an existing entry" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
 
     const s1 = try uniqueSlugInDir(a, root, "note");
@@ -654,7 +654,7 @@ test "isValidMemoryName rejects the index file name in any case" {
 }
 
 fn invalidNameMessage(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "Invalid memory name '{s}'. Use a short slug of letters, digits, and dashes.", .{name});
+    return allocator.print("Invalid memory name '{s}'. Use a short slug of letters, digits, and dashes.", .{name});
 }
 
 fn dirForTier(allocator: std.mem.Allocator, tier: Tier, working_dir: ?[]const u8) !?[]u8 {
@@ -724,7 +724,7 @@ pub fn saveMemory(
     var entry = Entry{ .name = name_d, .description = description_d, .type_ = type_, .created = created_d, .updated = updated_d, .body = body_d };
 
     try saveEntryToDir(allocator, dir.?, entry);
-    const msg = try std.fmt.allocPrint(allocator, "Saved memory '{s}' to {s} tier.", .{ name, @tagName(effective) });
+    const msg = try allocator.print("Saved memory '{s}' to {s} tier.", .{ name, @tagName(effective) });
     entry.deinit(allocator);
     return msg;
 }
@@ -748,7 +748,7 @@ pub fn recallMemory(allocator: std.mem.Allocator, working_dir: []const u8, name:
         const entries = loaded[i] orelse continue;
         for (entries) |e| {
             if (std.mem.eql(u8, e.name, name)) {
-                return std.fmt.allocPrint(allocator, "[{s}] {s}\n\n{s}", .{ @tagName(tier), e.description, e.body });
+                return allocator.print("[{s}] {s}\n\n{s}", .{ @tagName(tier), e.description, e.body });
             }
         }
     }
@@ -760,8 +760,8 @@ pub fn recallMemory(allocator: std.mem.Allocator, working_dir: []const u8, name:
         for (tiers, 0..) |tier, i| {
             const entries = loaded[i] orelse continue;
             for (entries) |*e| {
-                if (std.ascii.indexOfIgnoreCase(e.name, name) != null or
-                    std.ascii.indexOfIgnoreCase(e.description, name) != null)
+                if (std.ascii.findIgnoreCase(e.name, name) != null or
+                    std.ascii.findIgnoreCase(e.description, name) != null)
                 {
                     try matches.append(allocator, .{ .tier = tier, .entry = e });
                 }
@@ -770,12 +770,12 @@ pub fn recallMemory(allocator: std.mem.Allocator, working_dir: []const u8, name:
     }
     if (matches.items.len == 1) {
         const m = matches.items[0];
-        return std.fmt.allocPrint(allocator, "[{s}] {s}\n\n{s}", .{ @tagName(m.tier), m.entry.description, m.entry.body });
+        return allocator.print("[{s}] {s}\n\n{s}", .{ @tagName(m.tier), m.entry.description, m.entry.body });
     }
     if (matches.items.len > 1) {
         var out: std.ArrayListUnmanaged(u8) = .empty;
         defer out.deinit(allocator);
-        const head = try std.fmt.allocPrint(allocator, "Multiple memories match '{s}':\n", .{name});
+        const head = try allocator.print("Multiple memories match '{s}':\n", .{name});
         defer allocator.free(head);
         try out.appendSlice(allocator, head);
         for (matches.items) |m| {
@@ -788,7 +788,7 @@ pub fn recallMemory(allocator: std.mem.Allocator, working_dir: []const u8, name:
         try out.appendSlice(allocator, "Recall one by its exact name.");
         return out.toOwnedSlice(allocator);
     }
-    return std.fmt.allocPrint(allocator, "No memory named '{s}'. Use /memory to list current memories.", .{name});
+    return allocator.print("No memory named '{s}'. Use /memory to list current memories.", .{name});
 }
 
 /// Delete by name. `tier` null searches project then global. Caller frees msg.
@@ -799,10 +799,10 @@ pub fn deleteMemory(allocator: std.mem.Allocator, working_dir: []const u8, name:
         const dir = (try dirForTier(allocator, cand, if (working_dir.len > 0) working_dir else null)) orelse continue;
         defer allocator.free(dir);
         if (try deleteEntryFromDir(allocator, dir, name)) {
-            return std.fmt.allocPrint(allocator, "Deleted memory '{s}' from {s} tier.", .{ name, @tagName(cand) });
+            return allocator.print("Deleted memory '{s}' from {s} tier.", .{ name, @tagName(cand) });
         }
     }
-    return std.fmt.allocPrint(allocator, "No memory named '{s}' to delete.", .{name});
+    return allocator.print("No memory named '{s}' to delete.", .{name});
 }
 
 fn indexLinesFromEntries(allocator: std.mem.Allocator, entries: []const Entry) ![]IndexLine {
@@ -875,7 +875,7 @@ test "orchestration: saveMemory then buildInjectionBlock and recallMemory" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     dirs.setTestConfigDirForCurrentThread(root);
     defer dirs.clearTestConfigDirForCurrentThread();
@@ -901,7 +901,7 @@ test "orchestration: saveMemory tier=project without working dir falls back to g
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     dirs.setTestConfigDirForCurrentThread(root);
     defer dirs.clearTestConfigDirForCurrentThread();
@@ -919,7 +919,7 @@ test "orchestration: saveMemory and deleteMemory reject path-traversal names" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     dirs.setTestConfigDirForCurrentThread(root);
     defer dirs.clearTestConfigDirForCurrentThread();
@@ -927,23 +927,23 @@ test "orchestration: saveMemory and deleteMemory reject path-traversal names" {
     const saved = try saveMemory(a, .global, null, "../evil", "d", .user, "b");
     defer a.free(saved);
     try std.testing.expect(std.mem.indexOf(u8, saved, "Invalid memory name") != null);
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("memory/evil.md", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "memory/evil.md", .{}));
 
     // A file sitting outside the memory tiers must not be deletable by name.
     const ok = try saveMemory(a, .global, null, "legit", "d", .user, "b");
     a.free(ok);
-    try tmp.dir.writeFile(.{ .sub_path = "memory/outside.md", .data = "keep me" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "memory/outside.md", .data = "keep me" });
     const deleted = try deleteMemory(a, "", "../outside", .global);
     defer a.free(deleted);
     try std.testing.expect(std.mem.indexOf(u8, deleted, "Invalid memory name") != null);
-    try tmp.dir.access("memory/outside.md", .{});
+    try tmp.dir.access(app_io.io(), "memory/outside.md", .{});
 }
 
 test "orchestration: recallMemory falls back to case-insensitive substring match" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     dirs.setTestConfigDirForCurrentThread(root);
     defer dirs.clearTestConfigDirForCurrentThread();
@@ -965,7 +965,7 @@ test "orchestration: recallMemory lists candidates on multiple fuzzy matches" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     dirs.setTestConfigDirForCurrentThread(root);
     defer dirs.clearTestConfigDirForCurrentThread();
@@ -992,7 +992,7 @@ test "orchestration: deleteMemory and disabled-safe empty injection" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     dirs.setTestConfigDirForCurrentThread(root);
     defer dirs.clearTestConfigDirForCurrentThread();

@@ -1,4 +1,5 @@
 //! Wire protocol and local implementation for the standalone wispterm-filetool.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const file_edit = @import("file_edit.zig");
 
@@ -36,8 +37,7 @@ pub fn encodeEditRequestAlloc(
     defer allocator.free(new_b64);
     _ = encoder.encode(new_b64, new_string);
 
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "replace_all={d}\nold_b64={s}\nnew_b64={s}\n",
         .{ @intFromBool(replace_all), old_b64, new_b64 },
     );
@@ -67,7 +67,7 @@ pub fn handleEditCheckAlloc(
     };
     defer allocator.free(diff);
 
-    return std.fmt.allocPrint(allocator, "ok occurrences={d}\n{s}", .{ outcome.occurrences, diff });
+    return allocator.print("ok occurrences={d}\n{s}", .{ outcome.occurrences, diff });
 }
 
 pub fn handleEditApplyAlloc(
@@ -134,48 +134,48 @@ fn decodeBase64Alloc(allocator: std.mem.Allocator, encoded: []const u8) ![]u8 {
 
 fn readWholeFileAlloc(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     var file = if (std.fs.path.isAbsolute(path))
-        try std.fs.openFileAbsolute(path, .{})
+        try std.Io.Dir.openFileAbsolute(app_io.io(), path, .{})
     else
-        try std.fs.cwd().openFile(path, .{});
-    defer file.close();
-    return file.readToEndAlloc(allocator, file_edit.MAX_FILE_BYTES);
+        try std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
+    defer file.close(app_io.io());
+    return app_io.readToEndAlloc(file, allocator, file_edit.MAX_FILE_BYTES);
 }
 
-fn createWriteFile(path: []const u8) !std.fs.File {
-    if (std.fs.path.isAbsolute(path)) return std.fs.createFileAbsolute(path, .{ .truncate = true });
-    return std.fs.cwd().createFile(path, .{ .truncate = true });
+fn createWriteFile(path: []const u8) !std.Io.File {
+    if (std.fs.path.isAbsolute(path)) return std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true });
+    return std.Io.Dir.cwd().createFile(app_io.io(), path, .{ .truncate = true });
 }
 
 fn renameFile(old_path: []const u8, new_path: []const u8) !void {
     if (std.fs.path.isAbsolute(old_path) and std.fs.path.isAbsolute(new_path)) {
-        return std.fs.renameAbsolute(old_path, new_path);
+        return std.Io.Dir.renameAbsolute(old_path, new_path, app_io.io());
     }
-    return std.fs.cwd().rename(old_path, new_path);
+    return std.Io.Dir.cwd().rename(old_path, .cwd(), new_path, app_io.io());
 }
 
 fn deleteFileBestEffort(path: []const u8) void {
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.deleteFileAbsolute(path) catch {};
+        std.Io.Dir.deleteFileAbsolute(app_io.io(), path) catch {};
     } else {
-        std.fs.cwd().deleteFile(path) catch {};
+        std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
     }
 }
 
 fn writeFileAtomic(allocator: std.mem.Allocator, path: []const u8, content: []const u8) !void {
-    const tmp = try std.fmt.allocPrint(allocator, "{s}.wispterm.tmp", .{path});
+    const tmp = try allocator.print("{s}.wispterm.tmp", .{path});
     defer allocator.free(tmp);
     errdefer deleteFileBestEffort(tmp);
 
     var file = try createWriteFile(tmp);
-    errdefer file.close();
-    try file.writeAll(content);
-    file.close();
+    errdefer file.close(app_io.io());
+    try file.writeStreamingAll(app_io.io(), content);
+    file.close(app_io.io());
 
     try renameFile(tmp, path);
 }
 
 fn okHeaderAlloc(allocator: std.mem.Allocator, occurrences: usize) ![]u8 {
-    return std.fmt.allocPrint(allocator, "ok occurrences={d}\n", .{occurrences});
+    return allocator.print("ok occurrences={d}\n", .{occurrences});
 }
 
 fn editErrorResponseAlloc(allocator: std.mem.Allocator, err: anyerror) ![]u8 {
@@ -197,7 +197,7 @@ fn fileIoErrorAlloc(allocator: std.mem.Allocator, err: anyerror, fallback_code: 
 }
 
 fn errorResponseAlloc(allocator: std.mem.Allocator, code: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "error {s}\n", .{code});
+    return allocator.print("error {s}\n", .{code});
 }
 
 test "remote filetool encodes edit requests without putting content in argv" {
@@ -214,8 +214,8 @@ test "remote filetool check returns a diff and apply edits the file" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "demo.txt", .data = "alpha\nbeta\ngamma\n" });
-    const path = try tmp.dir.realpathAlloc(a, "demo.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "demo.txt", .data = "alpha\nbeta\ngamma\n" });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "demo.txt", a);
     defer a.free(path);
     const request = try encodeEditRequestAlloc(a, "beta", "BETA", false);
     defer a.free(request);
@@ -229,7 +229,7 @@ test "remote filetool check returns a diff and apply edits the file" {
     defer a.free(apply);
     try std.testing.expectEqualStrings("ok occurrences=1\n", apply);
 
-    const after = try tmp.dir.readFileAlloc(a, "demo.txt", 1024);
+    const after = try tmp.dir.readFileAlloc(app_io.io(), "demo.txt", a, .limited(1024));
     defer a.free(after);
     try std.testing.expectEqualStrings("alpha\nBETA\ngamma\n", after);
 }
@@ -238,8 +238,8 @@ test "remote filetool redacted check returns only the count" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "secret.txt", .data = "alpha\nbeta\n" });
-    const path = try tmp.dir.realpathAlloc(a, "secret.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "secret.txt", .data = "alpha\nbeta\n" });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "secret.txt", a);
     defer a.free(path);
     const request = try encodeEditRequestAlloc(a, "beta", "BETA", false);
     defer a.free(request);

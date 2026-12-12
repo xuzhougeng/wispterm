@@ -1,4 +1,5 @@
 //! Persisted digest input selection, shared by the workbench and scheduler.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const dirs = @import("../platform/dirs.zig");
 const atomic_file = @import("../platform/atomic_file.zig");
@@ -59,7 +60,7 @@ pub fn path(allocator: std.mem.Allocator) ![]const u8 {
 
 pub fn load(arena: std.mem.Allocator) !Selection {
     const filename = try path(arena);
-    const bytes = std.fs.cwd().readFileAlloc(arena, filename, 1024 * 1024) catch |err| switch (err) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), filename, arena, .limited(1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => return .{},
         else => return err,
     };

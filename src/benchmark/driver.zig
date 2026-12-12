@@ -12,6 +12,7 @@
 //! lands outside the measured window and the two renderer backends are
 //! compared on pure rebuild+draw+present work.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Surface = @import("../Surface.zig");
 const Pty = @import("../platform/pty.zig").Pty;
@@ -99,7 +100,7 @@ pub fn start(
 /// Capture the render-gate entry timestamp for the current frame.
 pub fn frameBegin() void {
     if (g_state) |*s| {
-        s.frame_start_ns = @as(i64, @intCast(std.time.nanoTimestamp()));
+        s.frame_start_ns = @as(i64, @intCast(std.Io.Timestamp.now(app_io.io(), .real).toNanoseconds()));
     }
 }
 
@@ -109,7 +110,7 @@ pub fn frameBegin() void {
 /// sample); the caller should abort the run on error.
 pub fn frameEnd() !void {
     const s = &(g_state orelse return);
-    const now_ns: i64 = @as(i64, @intCast(std.time.nanoTimestamp()));
+    const now_ns: i64 = @as(i64, @intCast(std.Io.Timestamp.now(app_io.io(), .real).toNanoseconds()));
     const frame_ns = now_ns - s.frame_start_ns;
     const now_ms: i64 = @divTrunc(now_ns, std.time.ns_per_ms);
 
@@ -153,7 +154,7 @@ pub fn finishAndWriteReport(
         .gpu = gpu,
         .window = window,
         .scenarios = s.results.items,
-        .timestamp_ms = std.time.milliTimestamp(),
+        .timestamp_ms = app_io.milliTimestamp(),
     };
 
     const json = try report.formatJson(s.allocator, rep);

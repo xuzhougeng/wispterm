@@ -68,7 +68,7 @@ pub fn collectRemote(
     var result: CollectResult = .{};
     var detail_parts: std.ArrayListUnmanaged(u8) = .empty;
     if (roots.claude) {
-        const root = try std.fmt.allocPrint(gpa, "{s}/.claude/projects", .{home});
+        const root = try gpa.print("{s}/.claude/projects", .{home});
         defer gpa.free(root);
         const r = try collectProvider(gpa, arena, out, source_id, host, cur, min_mtime_ns, .claude, root);
         result.count += r.count;
@@ -76,7 +76,7 @@ pub fn collectRemote(
         try appendProviderDetail(arena, &detail_parts, "claude", r);
     }
     if (roots.codex) {
-        const root = try std.fmt.allocPrint(gpa, "{s}/.codex/sessions", .{home});
+        const root = try gpa.print("{s}/.codex/sessions", .{home});
         defer gpa.free(root);
         const r = try collectProvider(gpa, arena, out, source_id, host, cur, min_mtime_ns, .codex, root);
         result.count += r.count;
@@ -84,7 +84,7 @@ pub fn collectRemote(
         try appendProviderDetail(arena, &detail_parts, "codex", r);
     }
     if (roots.kimi) {
-        const root = try std.fmt.allocPrint(gpa, "{s}/.kimi-code/sessions", .{home});
+        const root = try gpa.print("{s}/.kimi-code/sessions", .{home});
         defer gpa.free(root);
         const r = try collectProvider(gpa, arena, out, source_id, host, cur, min_mtime_ns, .kimi, root);
         result.count += r.count;
@@ -92,7 +92,7 @@ pub fn collectRemote(
         try appendProviderDetail(arena, &detail_parts, "kimi", r);
     }
     if (roots.grok) {
-        const root = try std.fmt.allocPrint(gpa, "{s}/.grok/sessions", .{home});
+        const root = try gpa.print("{s}/.grok/sessions", .{home});
         defer gpa.free(root);
         const r = try collectProvider(gpa, arena, out, source_id, host, cur, min_mtime_ns, .grok, root);
         result.count += r.count;
@@ -106,11 +106,11 @@ pub fn collectRemote(
 fn appendProviderDetail(arena: std.mem.Allocator, parts: *std.ArrayListUnmanaged(u8), provider_name: []const u8, r: ProviderResult) !void {
     if (parts.items.len > 0) try parts.appendSlice(arena, "; ");
     if (r.find_failed and r.files_seen == 0) {
-        try parts.writer(arena).print("{s}: find failed (BSD?)", .{provider_name});
+        try parts.print(arena, "{s}: find failed (BSD?)", .{provider_name});
     } else if (r.no_stamps) {
-        try parts.writer(arena).print("{s}: no-stamps(BSD?)", .{provider_name});
+        try parts.print(arena, "{s}: no-stamps(BSD?)", .{provider_name});
     } else {
-        try parts.writer(arena).print("{s}: {d} files", .{ provider_name, r.files_seen });
+        try parts.print(arena, "{s}: {d} files", .{ provider_name, r.files_seen });
     }
 }
 
@@ -200,7 +200,7 @@ fn collectProvider(
         const before = out.items.len;
         if (provider == .grok) {
             const slash = std.mem.lastIndexOfScalar(u8, cand.path, '/') orelse continue;
-            const summary_path = try std.fmt.allocPrint(arena, "{s}/summary.json", .{cand.path[0..slash]});
+            const summary_path = try arena.print("{s}/summary.json", .{cand.path[0..slash]});
             var summary_cmd: [4096]u8 = undefined;
             const command = try ai_session.remoteCatCommand(summary_path, &summary_cmd);
             const summary = host.exec(host.ctx, gpa, command) catch continue;
@@ -236,7 +236,7 @@ fn findCommandNoSizeFilter(root: []const u8, out: []u8) ![]const u8 {
 fn findCommandForProvider(root: []const u8, provider: types.DigestProvider, out: []u8) ![]const u8 {
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, root) orelse return error.CommandTooLong;
-    return std.fmt.bufPrint(out, "[ ! -d {s} ] || (find {s} -type f -name '{s}' -printf '%T@\\t%s\\t%p\\n' 2>/dev/null || echo FINDFAIL:$?) | sort -rn | head -500", .{ quoted, quoted, if (provider == .grok) "updates.jsonl" else "*.jsonl" }) catch error.CommandTooLong;
+    return std.mem.print(out, "[ ! -d {s} ] || (find {s} -type f -name '{s}' -printf '%T@\\t%s\\t%p\\n' 2>/dev/null || echo FINDFAIL:$?) | sort -rn | head -500", .{ quoted, quoted, if (provider == .grok) "updates.jsonl" else "*.jsonl" }) catch error.CommandTooLong;
 }
 
 const FindCandidate = struct {
@@ -530,7 +530,7 @@ test "memory_digest_remote: oversize file (>REMOTE_CAT_LIMIT) is skipped, not ca
     const allocator = std.testing.allocator;
     const oversize: u64 = 3 * 1024 * 1024; // 3MB > REMOTE_CAT_LIMIT (~2MB - 4KB)
     var buf: [256]u8 = undefined;
-    const find_line = std.fmt.bufPrint(&buf, "1780300860.0\t{d}\t/home/me/.claude/projects/proj-a/claude-abc.jsonl\n", .{oversize}) catch unreachable;
+    const find_line = std.mem.print(&buf, "1780300860.0\t{d}\t/home/me/.claude/projects/proj-a/claude-abc.jsonl\n", .{oversize}) catch unreachable;
     var host: FakeHost = .{ .find_output = find_line };
     defer host.cat_files.deinit(allocator);
     // Deliberately no cat_files entry: if collectProvider ever cats this path,

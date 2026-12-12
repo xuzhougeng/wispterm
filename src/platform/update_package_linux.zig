@@ -42,7 +42,7 @@ fn assetNameForArch(
 ) ![]const u8 {
     if (package.platform != .linux) return error.UnsupportedReleasePackage;
     const arch_label = architectureLabel(arch) orelse return error.UnsupportedLinuxArchitecture;
-    return std.fmt.bufPrint(buf, "WispTerm-{s}-{s}.AppImage", .{ versionFromTag(tag_name), arch_label });
+    return std.mem.print(buf, "WispTerm-{s}-{s}.AppImage", .{ versionFromTag(tag_name), arch_label });
 }
 
 fn matchesAssetNameForArch(

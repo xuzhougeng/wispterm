@@ -1,14 +1,15 @@
 //! Pure map from an SDL windowID (u32) to an opaque window pointer, so the
 //! main-thread pump can route each event to the owning window's queues. Stored
 //! as *anyopaque to avoid an import cycle with apprt/sdl.zig.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const MAX_WINDOWS = 64;
 
 pub const Registry = struct {
     const Entry = struct { id: u32, ptr: *anyopaque };
-    entries: [MAX_WINDOWS]?Entry = [_]?Entry{null} ** MAX_WINDOWS,
-    mutex: std.Thread.Mutex = .{},
+    entries: [MAX_WINDOWS]?Entry = @splat(null),
+    mutex: app_io.Mutex = .{},
 
     pub fn set(self: *Registry, id: u32, ptr: *anyopaque) void {
         self.mutex.lock();

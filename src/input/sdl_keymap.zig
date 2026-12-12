@@ -1,7 +1,7 @@
 //! Pure SDL3 scancode/modifier → neutral input mapping. Operates on SDL3's
 //! stable ABI integer values (see SDL_scancode.h / SDL_keycode.h KMOD_*), so it
 //! has no SDL dependency and runs in the fast suite. The SDL shell
-//! (`apprt/sdl.zig`) passes `@intFromEnum(event.key.scancode)` and the keymod
+//! (`apprt/sdl.zig`) passes `@backingInt(event.key.scancode)` and the keymod
 //! bitmask here.
 const std = @import("std");
 const ev = @import("../platform/input_events.zig");

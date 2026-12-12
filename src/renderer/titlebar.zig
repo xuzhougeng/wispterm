@@ -4,6 +4,7 @@
 //! + button, caption buttons). Uses shared renderer pipelines owned by the active
 //! GPU backend. Depends on font module for glyph loading and tab module for state.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const text_hint = @import("text_hint.zig");
 const builtin = @import("builtin");
@@ -91,7 +92,7 @@ pub fn tickToolbarReveal(now_ms: i64) bool {
 }
 
 fn toolbarOpacity() f32 {
-    return g_toolbar_reveal.opacityAt(std.time.milliTimestamp());
+    return g_toolbar_reveal.opacityAt(app_io.milliTimestamp());
 }
 
 pub fn sidebarWidth() f32 {
@@ -239,7 +240,7 @@ fn titlebarTextWidth(text: []const u8) f32 {
 
 fn sidebarTabNumberWidth() f32 {
     var max_prefix_buf: [8]u8 = undefined;
-    const max_prefix = std.fmt.bufPrint(&max_prefix_buf, "{d}", .{tab.MAX_TABS}) catch "99";
+    const max_prefix = std.mem.print(&max_prefix_buf, "{d}", .{tab.MAX_TABS}) catch "99";
     return @max(@as(f32, 24), @ceil(titlebarTextWidth(max_prefix)) + 4);
 }
 
@@ -721,7 +722,7 @@ pub fn renderSidebar(window_width: f32, window_height: f32, titlebar_h: f32) voi
     }
     ui_pipeline.fillQuad(0, header.rule_y, sidebar_w, 1, border_color);
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     const dt: f32 = if (tab.g_last_frame_time_ms > 0)
         @as(f32, @floatFromInt(now_ms - tab.g_last_frame_time_ms)) / 1000.0
     else
@@ -840,7 +841,7 @@ pub fn renderSidebar(window_width: f32, window_height: f32, titlebar_h: f32) voi
         }
 
         var prefix_buf: [8]u8 = undefined;
-        const prefix = std.fmt.bufPrint(&prefix_buf, "{d}", .{tab_idx + 1}) catch "";
+        const prefix = std.mem.print(&prefix_buf, "{d}", .{tab_idx + 1}) catch "";
         const number_color = switch (visual.number_tone) {
             .active => text_active,
             .inactive => text_inactive,

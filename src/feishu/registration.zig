@@ -7,6 +7,7 @@
 //! 安全不变量(沿用 rest.zig):app_secret / device_code / 完整 url 查询
 //! 绝不打印、记日志或落盘。verification_uri 因渲染成二维码而对用户可见,亦不写日志。
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const ENDPOINT_PATH = "/oauth/v1/app/registration";
@@ -61,8 +62,8 @@ pub fn decide(resp: PollResp, already_switched: bool) Decision {
 /// 关键:不检查 HTTP status —— 设备流用 4xx + body 传 pending/slow_down,
 /// 必须照常读 body(与 rest.zig 的 httpsPost 行为相反)。
 fn postForm(client_alloc: std.mem.Allocator, resp_arena: std.mem.Allocator, base: []const u8, form_body: []const u8) ![]u8 {
-    const url = try std.fmt.allocPrint(resp_arena, "{s}{s}", .{ base, ENDPOINT_PATH });
-    var client: std.http.Client = .{ .allocator = client_alloc };
+    const url = try resp_arena.print("{s}{s}", .{ base, ENDPOINT_PATH });
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = client_alloc };
     defer client.deinit();
     var out: std.Io.Writer.Allocating = .init(resp_arena);
     _ = try client.fetch(.{
@@ -85,7 +86,7 @@ fn appendFormValue(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, value: []c
         if (unreserved) {
             try buf.append(alloc, ch);
         } else {
-            try buf.writer(alloc).print("%{X:0>2}", .{ch});
+            try buf.print(alloc, "%{X:0>2}", .{ch});
         }
     }
 }
@@ -129,7 +130,7 @@ fn parsePoll(arena: std.mem.Allocator, body: []const u8) !PollResp {
 // 共享状态(worker 写 / UI 读,mutex 守护)
 // ---------------------------------------------------------------------------
 
-var g_mutex: std.Thread.Mutex = .{};
+var g_mutex: app_io.Mutex = .{};
 var g_active = std.atomic.Value(bool).init(false);
 var g_thread: ?std.Thread = null;
 var g_gpa: ?std.mem.Allocator = null;
@@ -210,7 +211,7 @@ fn sleepInterruptible(total_s: u64) void {
     var remaining: u64 = total_s * std.time.ns_per_s;
     while (remaining > 0 and g_active.load(.acquire)) {
         const step = @min(remaining, chunk_ns);
-        std.Thread.sleep(step);
+        app_io.sleep(step);
         remaining -= step;
     }
 }
@@ -279,7 +280,7 @@ fn threadMain(international: bool) void {
 
     var interval_s: u64 = if (begin.interval > 0) @intCast(begin.interval) else 5;
     const expire_s: i64 = if (begin.expire_in > 0) begin.expire_in else 600;
-    const deadline = std.time.timestamp() + expire_s;
+    const deadline = std.Io.Timestamp.now(app_io.io(), .real).toSeconds() + expire_s;
 
     var base = accountsBase(international);
     var switched = false;
@@ -289,7 +290,7 @@ fn threadMain(international: bool) void {
     while (g_active.load(.acquire)) {
         if (!first) sleepInterruptible(interval_s);
         first = false;
-        if (std.time.timestamp() >= deadline) {
+        if (std.Io.Timestamp.now(app_io.io(), .real).toSeconds() >= deadline) {
             setStatus(.expired);
             break;
         }

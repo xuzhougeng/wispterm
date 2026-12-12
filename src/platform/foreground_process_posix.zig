@@ -2,6 +2,7 @@
 //! foreground process group; its leader is the program the user is talking
 //! to. Linux reads `/proc/<pid>/comm`; macOS asks libproc (`proc_name`).
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const Pty = @import("pty.zig").Pty;
@@ -28,9 +29,9 @@ fn processName(pid: i32, buf: []u8) ?[]const u8 {
         return std.mem.trim(u8, buf[0..@intCast(n)], " \r\n\t\x00");
     }
     var path_buf: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/comm", .{pid}) catch return null;
-    const file = std.fs.openFileAbsolute(path, .{}) catch return null;
-    defer file.close();
-    const n = file.readAll(buf) catch return null;
+    const path = std.mem.print(&path_buf, "/proc/{d}/comm", .{pid}) catch return null;
+    const file = std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch return null;
+    defer file.close(app_io.io());
+    const n = file.readPositionalAll(app_io.io(), buf, 0) catch return null;
     return std.mem.trim(u8, buf[0..n], " \r\n\t\x00");
 }

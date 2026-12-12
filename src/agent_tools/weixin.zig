@@ -36,10 +36,10 @@ pub fn sendAttachment(
         }
     }
     wx_ctx.sender.sendAttachment(kind, path, display_name, wx_ctx.to_user_id, wx_ctx.context_token) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to send {s} to chat: {}", .{ kind.name(), err });
+        return ctx.allocator.print("Failed to send {s} to chat: {}", .{ kind.name(), err });
     };
     const shown = if (display_name.len != 0) display_name else std.fs.path.basename(path);
-    return std.fmt.allocPrint(ctx.allocator, "Sent {s} to chat: {s}", .{ kind.name(), shown });
+    return ctx.allocator.print("Sent {s} to chat: {s}", .{ kind.name(), shown });
 }
 
 fn fakeApprove(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) bool {

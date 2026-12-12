@@ -6,14 +6,7 @@
 //! (protocol.buildRequestJson/apiEndpoint/parseApiResponse) are tested in
 //! place; real-network verification happens in Task 7.
 //!
-//! M5 Task 1: `complete()` uses the request-level `std.http.Client` API
-//! (not `fetch()`) so a per-request read/write timeout can be applied to the
-//! underlying socket via SO_RCVTIMEO/SO_SNDTIMEO before the body is sent.
-//! `fetch()` has no timeout knob in 0.15.2 — a hung server would block the
-//! digest scheduler thread forever otherwise (spec A.4 fallback: if this
-//! field chain had not compiled, we'd revert to fetch() + document the
-//! scheduler-thread detach as the only starvation guard; it did compile, see
-//! below).
+//! Apply per-request socket timeouts before sending the body.
 //!
 //! Timeout coverage: SO_RCVTIMEO/SNDTIMEO (set in `setRequestTimeout`) only
 //! bound the send/receive-head/body-read phases below, i.e. everything after
@@ -23,6 +16,7 @@
 //! stalled connect/handshake is unprotected here. The only backstop for that
 //! window is the scheduler detaching/killing the whole worker thread on
 //! shutdown (see the scheduler); it is not a per-call timeout.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const protocol = @import("../assistant/conversation/protocol.zig");
@@ -85,10 +79,11 @@ pub const Client = struct {
         const endpoint = try protocol.apiEndpointForModel(gpa, config.base_url, config.protocol, config.model);
         defer gpa.free(endpoint);
 
-        const bearer = try std.fmt.allocPrint(gpa, "Bearer {s}", .{config.api_key});
+        const bearer = try gpa.print("Bearer {s}", .{config.api_key});
         defer gpa.free(bearer);
 
         var client: std.http.Client = .{
+            .io = app_io.io(),
             .allocator = gpa,
             .write_buffer_size = 16384,
         };
@@ -112,7 +107,7 @@ pub const Client = struct {
         }
 
         const uri = try std.Uri.parse(endpoint);
-        var timer = try std.time.Timer.start();
+        const timer = app_io.Timer.start();
         std.log.warn("memory_digest: llm request start model={s} protocol={s} endpoint={s} prompt_bytes={d} body_bytes={d} timeout={d}s", .{
             config.model,
             @tagName(config.protocol),
@@ -165,7 +160,7 @@ pub const Client = struct {
             }
             return err;
         };
-        std.log.warn("memory_digest: llm response head model={s} status={d} elapsed_ms={d}", .{ config.model, @intFromEnum(response.head.status), timer.read() / std.time.ns_per_ms });
+        std.log.warn("memory_digest: llm response head model={s} status={d} elapsed_ms={d}", .{ config.model, @backingInt(response.head.status), timer.read() / std.time.ns_per_ms });
 
         var resp_buf: std.Io.Writer.Allocating = .init(gpa);
         defer resp_buf.deinit();
@@ -209,7 +204,7 @@ pub const Client = struct {
         std.log.warn("memory_digest: llm response body model={s} bytes={d} elapsed_ms={d}", .{ config.model, resp_list.items.len, timer.read() / std.time.ns_per_ms });
 
         if (response.head.status != .ok) {
-            std.log.warn("memory_digest: llm request failed status={d} body_bytes={d}", .{ @intFromEnum(response.head.status), resp_list.items.len });
+            std.log.warn("memory_digest: llm request failed status={d} body_bytes={d}", .{ @backingInt(response.head.status), resp_list.items.len });
             return error.LlmHttpError;
         }
 
@@ -242,10 +237,6 @@ pub const Client = struct {
 /// fetch it from there, and this function only classifies whatever they
 /// return.
 fn isTimeoutError(err: ?anyerror) bool {
-    // ponytail: `err == error.WouldBlock` directly on an `?anyerror` trips a
-    // Zig 0.15.2 peer-type-resolution quirk (the comparison's inferred type
-    // becomes an error union, not bool — reproduced standalone outside this
-    // file). Unwrapping first avoids it.
     const e = err orelse return false;
     return e == error.WouldBlock;
 }
@@ -260,14 +251,7 @@ fn connectionReadError(connection: ?*std.http.Client.Connection) ?anyerror {
     return c.getReadError();
 }
 
-/// Fetches the specific error stashed on the connection after a write-side
-/// `error.WriteFailed`. Unlike the read side, `Connection` has no
-/// `getWriteError` accessor — every write path (`sendHead`, `sendBodyComplete`,
-/// TLS or plain) funnels through `Connection.flush`, which always ends by
-/// flushing `stream_writer.interface` (std/http/Client.zig:442-449), so the
-/// raw-socket `net.Stream.Writer.err` field (std/net.zig, public on every
-/// platform) is where the real error — including a SO_SNDTIMEO `WouldBlock`
-/// — actually lands.
+/// Inspect the underlying stream writer for the cause of WriteFailed.
 fn connectionWriteError(connection: ?*std.http.Client.Connection) ?anyerror {
     const c = connection orelse return null;
     return c.stream_writer.err;
@@ -276,13 +260,6 @@ fn connectionWriteError(connection: ?*std.http.Client.Connection) ?anyerror {
 /// Applies `timeout_seconds` as a receive+send timeout on the request's
 /// underlying socket (macOS/Linux/BSD via SO_RCVTIMEO/SO_SNDTIMEO — both
 /// take a `timeval` on every posix target Zig supports desktop-side).
-///
-/// `std.http.Client` has no built-in request timeout in 0.15.2 (`fetch()`
-/// can block forever on a stalled server), so this reaches through
-/// `Request.connection.?.stream_reader.getStream().handle` to the raw fd and
-/// sets the option directly. Every field on this chain is public in 0.15.2
-/// (only some *functions* on Connection are file-private), so this compiles
-/// without touching anything std marks private.
 ///
 /// Windows has no SO_RCVTIMEO/SNDTIMEO with a `timeval` layout (it wants a
 /// DWORD milliseconds) and this module only ships on desktop hosts running
@@ -295,13 +272,13 @@ fn setRequestTimeout(req: *std.http.Client.Request, timeout_seconds: u32) void {
     if (timeout_seconds == 0) return;
 
     const connection = req.connection orelse return;
-    const stream = connection.stream_reader.getStream();
+    const stream = connection.stream_reader.stream;
     const tv: std.posix.timeval = .{ .sec = @intCast(timeout_seconds), .usec = 0 };
     const tv_bytes = std.mem.asBytes(&tv);
-    std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, tv_bytes) catch |err| {
+    std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, tv_bytes) catch |err| {
         std.log.warn("memory_digest: failed to set RCVTIMEO: {s}", .{@errorName(err)});
     };
-    std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, tv_bytes) catch |err| {
+    std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, tv_bytes) catch |err| {
         std.log.warn("memory_digest: failed to set SNDTIMEO: {s}", .{@errorName(err)});
     };
 }
@@ -347,7 +324,7 @@ fn testProfile(name: []const u8, model: []const u8, proto: []const u8, max_token
 }
 
 fn setField(p: *profile_codec.AiProfile, field: profile_codec.AiField, value: []const u8) void {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     @memcpy(p.fields[idx][0..value.len], value);
     p.lens[idx] = value.len;
 }

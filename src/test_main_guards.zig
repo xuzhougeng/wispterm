@@ -1,12 +1,13 @@
 //! Runtime source-guard test entry point.
 //! Keeps the app test guard coverage out of Zig comptime evaluation.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 
 fn readSource(allocator: std.mem.Allocator, rel_path: []const u8) ![]u8 {
-    const path = try std.fmt.allocPrint(allocator, "src/{s}", .{rel_path});
+    const path = try allocator.print("src/{s}", .{rel_path});
     defer allocator.free(path);
-    return try std.fs.cwd().readFileAlloc(allocator, path, 8 * 1024 * 1024);
+    return try std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(8 * 1024 * 1024));
 }
 
 fn guardFailed(message: []const u8) error{SourceGuardFailed} {
@@ -180,7 +181,7 @@ test "app source guards" {
     if (std.mem.indexOf(u8, termio_thread_source, "self.loop.run(.until_done) catch {};") != null or
         std.mem.indexOf(u8, termio_thread_source, "surface.pty.writeInput(data) catch {};") != null or
         std.mem.indexOf(u8, termio_thread_source, "surface.pty.setSize(.{ .ws_col = grid.cols, .ws_row = grid.rows }) catch {};") != null or
-        std.mem.indexOf(u8, termio_thread_source, "surface.terminal.resize(surface.allocator, grid.cols, grid.rows) catch {};") != null)
+        std.mem.indexOf(u8, termio_thread_source, "surface.terminal.resize(surface.allocator, .{ .cols = grid.cols, .rows = grid.rows }) catch {};") != null)
     {
         return guardFailed("termio Thread IO errors must route through Surface.failIo instead of catch {}");
     }
@@ -277,7 +278,7 @@ test "app source guards" {
     if (std.mem.indexOf(u8, pty_command_source, "if (std.ascii.eqlIgnoreCase(kind, \"powershell\")) return") != null or
         std.mem.indexOf(u8, pty_command_source, "if (!appendAscii(buf, &pos, \"wsl.exe\"))") != null or
         std.mem.indexOf(u8, pty_command_source, "return .{ \"wsl.exe\"") != null or
-        std.mem.indexOf(u8, pty_command_source, "std.fmt.bufPrint(buf, \"cmd.exe /c ssh.exe") != null)
+        std.mem.indexOf(u8, pty_command_source, "std.mem.print(buf, \"cmd.exe /c ssh.exe") != null)
     {
         return guardFailed("platform/pty_command.zig must delegate concrete tab, WSL, and SSH command construction to backend implementations");
     }
@@ -491,7 +492,7 @@ test "app source guards" {
     defer allocator.free(session_persist_source);
     if (std.mem.indexOf(u8, session_persist_source, "NTFS") != null or
         std.mem.indexOf(u8, session_persist_source, "replace_if_exists") != null or
-        std.mem.indexOf(u8, session_persist_source, "std.fs.cwd().atomicFile") != null or
+        std.mem.indexOf(u8, session_persist_source, "std.Io.Dir.cwd().atomicFile") != null or
         std.mem.indexOf(u8, session_persist_source, "AtomicFileOptions") != null)
     {
         return guardFailed("session_persist.zig must write replace-safe files through platform/atomic_file.zig");

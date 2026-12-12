@@ -49,13 +49,13 @@ chmod +x WispTerm-*-x86_64.AppImage
 
 ## 从源码构建
 
-需要 **Zig 0.15.2**。
+需要 **Zig 0.17.1**。
 
 Windows（PowerShell）：
 
 ```powershell
 zig build                         # 开发用 Debug 构建
-zig build -Doptimize=ReleaseFast  # 发布用 ReleaseFast 构建
+zig build -Doptimize=fast  # 发布用优化构建
 ```
 
 macOS：

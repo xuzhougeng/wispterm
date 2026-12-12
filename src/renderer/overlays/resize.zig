@@ -1,5 +1,6 @@
 //! Resize overlay state and rendering.
 
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../../AppWindow.zig");
 const Surface = @import("../../Surface.zig");
@@ -40,7 +41,7 @@ pub threadlocal var g_split_resize_overlay_until: i64 = 0; // Timestamp when ove
 /// Trigger the resize overlay to show with the given dimensions.
 /// Called whenever the terminal size changes.
 pub fn resizeOverlayShow(cols: u16, rows: u16) void {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
 
     // Check if overlay is suppressed (e.g., after tab switch)
     if (now < g_resize_overlay_suppress_until) {
@@ -82,7 +83,7 @@ pub fn resizeOverlayShow(cols: u16, rows: u16) void {
 /// Update resize overlay state. Call once per frame.
 /// Handles the timeout logic and fade animation.
 fn resizeOverlayUpdate() void {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const elapsed = now - g_resize_overlay_last_change;
 
     // Update resize active state (short timeout for cursor to reappear)
@@ -133,7 +134,7 @@ pub fn renderResizeOverlayWithOffset(window_width: f32, window_height: f32, top_
 /// Only shows if this surface's size actually changed during the drag/equalize.
 pub fn renderResizeOverlayForSurface(surface: *Surface, window_width: f32, window_height: f32) void {
     // Show during divider dragging OR during timed split resize overlay (equalize, keyboard resize)
-    const show_timed = std.time.milliTimestamp() < g_split_resize_overlay_until;
+    const show_timed = app_io.milliTimestamp() < g_split_resize_overlay_until;
     if (!AppWindow.input.g_divider_dragging and !show_timed) return;
     if (!surface.resize_overlay_active) return;
 
@@ -149,7 +150,7 @@ fn renderResizeOverlayText(cols: u16, rows: u16, window_width: f32, window_heigh
 
     // Format the size string: "cols x rows"
     var buf: [32]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, "{d} x {d}", .{ cols, rows }) catch return;
+    const text = std.mem.print(&buf, "{d} x {d}", .{ cols, rows }) catch return;
 
     // Measure text width using titlebar glyph system
     var text_width: f32 = 0;

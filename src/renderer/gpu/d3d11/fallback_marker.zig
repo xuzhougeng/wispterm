@@ -23,8 +23,8 @@ pub const Kind = enum {
     }
 
     pub fn parse(value: []const u8) ?Kind {
-        inline for (@typeInfo(Kind).@"enum".fields) |field| {
-            if (std.mem.eql(u8, value, field.name)) return @enumFromInt(field.value);
+        inline for (@typeInfo(Kind).@"enum".field_names) |field_name| {
+            if (std.mem.eql(u8, value, field_name)) return @field(Kind, field_name);
         }
         return null;
     }
@@ -56,8 +56,8 @@ pub const Reason = enum {
     }
 
     pub fn parse(value: []const u8) ?Reason {
-        inline for (@typeInfo(Reason).@"enum".fields) |field| {
-            if (std.mem.eql(u8, value, field.name)) return @enumFromInt(field.value);
+        inline for (@typeInfo(Reason).@"enum".field_names) |field_name| {
+            if (std.mem.eql(u8, value, field_name)) return @field(Reason, field_name);
         }
         return null;
     }
@@ -105,7 +105,7 @@ pub fn adapterIdentity(
     luid_high: i32,
 ) ![]const u8 {
     const luid_high_bits: u32 = @bitCast(luid_high);
-    return std.fmt.bufPrint(
+    return std.mem.print(
         buf,
         "v{x:0>4}d{x:0>4}l{x:0>8}{x:0>8}",
         .{ vendor_id, device_id, luid_low, luid_high_bits },
@@ -120,7 +120,7 @@ pub fn format(
     reason: Reason,
 ) ![]const u8 {
     if (!fieldSafe(version) or !fieldSafe(adapter_id)) return error.InvalidMarkerField;
-    return std.fmt.bufPrint(
+    return std.mem.print(
         buf,
         schema ++ ";kind={s};version={s};adapter={s};reason={s}",
         .{ kind.name(), version, adapter_id, reason.name() },

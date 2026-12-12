@@ -398,15 +398,15 @@ pub fn renderProgress(alloc: std.mem.Allocator, baseline: []const u8, current: [
         if (!active) return alloc.dupe(u8, content);
         // Active: append tool status line
         if (last_tool_name) |tool| {
-            return std.fmt.allocPrint(alloc, "{s}\n\n🔧 正在执行 {s}…", .{ content, tool });
+            return alloc.print("{s}\n\n🔧 正在执行 {s}…", .{ content, tool });
         }
-        return std.fmt.allocPrint(alloc, "{s}\n\n🔧 正在执行…", .{content});
+        return alloc.print("{s}\n\n🔧 正在执行…", .{content});
     }
 
     // No assistant content yet
     if (active) {
         if (last_tool_name) |tool| {
-            return std.fmt.allocPrint(alloc, "🔧 正在执行 {s}…", .{tool});
+            return alloc.print("🔧 正在执行 {s}…", .{tool});
         }
         return alloc.dupe(u8, "🔧 正在执行…");
     }

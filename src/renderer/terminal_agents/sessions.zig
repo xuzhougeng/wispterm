@@ -334,7 +334,7 @@ fn drawDateRow(
     const text_top = row_top + (row_h - draw.cell_h) / 2;
     const label_color = if (highlight) fg else muted;
     var num_buf: [16]u8 = undefined;
-    const num_text = std.fmt.bufPrint(&num_buf, "{d}", .{count}) catch "";
+    const num_text = std.mem.print(&num_buf, "{d}", .{count}) catch "";
     const count_w = countColumnWidth(num_text, draw.glyphAdvance);
     const count_x = layout.left_x + layout.left_w - PAD_X - count_w;
     const label_x = layout.left_x + PAD_X + 6;
@@ -397,7 +397,7 @@ fn renderLeftColumn(
         const label_color = if (highlight) fg else muted;
         const count = types.categoryCount(counts, cat);
         var num_buf: [16]u8 = undefined;
-        const num_text = std.fmt.bufPrint(&num_buf, "{d}", .{count}) catch "";
+        const num_text = std.mem.print(&num_buf, "{d}", .{count}) catch "";
         const count_w = countColumnWidth(num_text, draw.glyphAdvance);
         const count_x = layout.left_x + layout.left_w - PAD_X - count_w;
         const label_x = layout.left_x + PAD_X + 6;
@@ -761,7 +761,7 @@ fn sourceDisplayText(source: anytype, buf: []u8) []const u8 {
     const tlabel = targetLabel(source.target);
     if (name.len == 0) return tlabel;
     if (std.ascii.eqlIgnoreCase(name, tlabel)) return name;
-    return std.fmt.bufPrint(buf, "{s} · {s}", .{ name, tlabel }) catch name;
+    return std.mem.print(buf, "{s} · {s}", .{ name, tlabel }) catch name;
 }
 
 fn targetLabel(target: anytype) []const u8 {

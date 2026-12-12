@@ -1,6 +1,7 @@
 //! Pure scan/parse of the user `commands/` directory into slash commands.
 //! Peer to skill_registry.zig: text + dir -> command data; no Session state,
 //! no networking. Each *.md file is one command.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 pub const MAX_COMMAND_MD_BYTES: usize = 256 * 1024;
@@ -27,7 +28,7 @@ pub fn parseCommandFile(allocator: std.mem.Allocator, bytes: []const u8) !?Custo
     var action: ?[]const u8 = null;
     var body_start: usize = 0;
 
-    const trimmed_bytes = std.mem.trimLeft(u8, bytes, " \t\r\n");
+    const trimmed_bytes = std.mem.trimStart(u8, bytes, " \t\r\n");
     if (std.mem.startsWith(u8, trimmed_bytes, "---")) {
         // find frontmatter block between the first and second '---' lines
         const after_open = std.mem.indexOfScalar(u8, bytes, '\n') orelse return null;
@@ -76,24 +77,25 @@ pub fn freeCommandList(allocator: std.mem.Allocator, commands: []CustomCommand) 
 }
 
 /// Scan `commands_rel` under `root_dir` for `*.md` files. Missing dir -> empty.
-pub fn listCommands(allocator: std.mem.Allocator, root_dir: std.fs.Dir, commands_rel: []const u8) ![]CustomCommand {
+pub fn listCommands(allocator: std.mem.Allocator, root_dir: std.Io.Dir, commands_rel: []const u8) ![]CustomCommand {
     var list: std.ArrayListUnmanaged(CustomCommand) = .empty;
     errdefer freeCommandListBuilder(allocator, &list);
 
     var dir = root_dir.openDir(
+        app_io.io(),
         if (commands_rel.len == 0) "." else commands_rel,
         .{ .iterate = true },
     ) catch |err| switch (err) {
         error.FileNotFound => return allocator.alloc(CustomCommand, 0),
         else => return err,
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
 
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.name, ".md")) continue;
-        const bytes = dir.readFileAlloc(allocator, entry.name, MAX_COMMAND_MD_BYTES) catch continue;
+        const bytes = dir.readFileAlloc(app_io.io(), entry.name, allocator, .limited(MAX_COMMAND_MD_BYTES)) catch continue;
         defer allocator.free(bytes);
         if (try parseCommandFile(allocator, bytes)) |cmd| {
             list.append(allocator, cmd) catch |err| {

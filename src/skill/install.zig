@@ -104,12 +104,12 @@ pub fn parseGithubUrl(a: std.mem.Allocator, url_in: []const u8) !RepoRef {
 
 /// `https://api.github.com/repos/<owner>/<repo>/git/trees/<ref>?recursive=1`
 pub fn treeApiUrl(a: std.mem.Allocator, owner: []const u8, repo: []const u8, ref: []const u8) ![]u8 {
-    return std.fmt.allocPrint(a, "https://api.github.com/repos/{s}/{s}/git/trees/{s}?recursive=1", .{ owner, repo, ref });
+    return a.print("https://api.github.com/repos/{s}/{s}/git/trees/{s}?recursive=1", .{ owner, repo, ref });
 }
 
 /// `https://api.github.com/repos/<owner>/<repo>` (for default_branch).
 pub fn repoApiUrl(a: std.mem.Allocator, owner: []const u8, repo: []const u8) ![]u8 {
-    return std.fmt.allocPrint(a, "https://api.github.com/repos/{s}/{s}", .{ owner, repo });
+    return a.print("https://api.github.com/repos/{s}/{s}", .{ owner, repo });
 }
 
 /// `https://api.github.com/repos/<owner>/<repo>/contents/<path>?ref=<ref>` — the
@@ -120,7 +120,7 @@ pub fn repoApiUrl(a: std.mem.Allocator, owner: []const u8, repo: []const u8) ![]
 /// the same host that enumeration already proved reachable. (Raw responses are
 /// served for files up to 1 MiB; larger files would need the blobs API.)
 pub fn contentsApiUrl(a: std.mem.Allocator, owner: []const u8, repo: []const u8, path: []const u8, ref: []const u8) ![]u8 {
-    return std.fmt.allocPrint(a, "https://api.github.com/repos/{s}/{s}/contents/{s}?ref={s}", .{ owner, repo, path, ref });
+    return a.print("https://api.github.com/repos/{s}/{s}/contents/{s}?ref={s}", .{ owner, repo, path, ref });
 }
 
 /// Pull `default_branch` from a `/repos/<owner>/<repo>` response. Caller owns.

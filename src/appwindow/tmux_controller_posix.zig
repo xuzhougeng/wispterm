@@ -12,6 +12,7 @@
 //! and routes %output to each pane's virtual PTY) → drain pane keystrokes →
 //! write queued tmux commands back to the transport.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Config = @import("../config.zig");
@@ -167,7 +168,7 @@ pub const TmuxController = struct {
             self.bridge.session.clearCommands();
         }
 
-        const now = std.time.milliTimestamp();
+        const now = app_io.milliTimestamp();
         if (now - self.last_pane_meta_ms >= 2000) {
             self.last_pane_meta_ms = now;
             self.bridge.session.refreshPaneMeta() catch {};
@@ -202,7 +203,7 @@ pub const TmuxController = struct {
         self.last_rows = 0;
         self.bridge.session.resetForReconnect();
         self.reconnecting = true;
-        self.next_retry_ms = std.time.milliTimestamp() + self.backoff_ms;
+        self.next_retry_ms = app_io.milliTimestamp() + self.backoff_ms;
     }
 
     /// Re-spawn the transport when the backoff elapses. After a prior handshake
@@ -210,7 +211,7 @@ pub const TmuxController = struct {
     /// before one it retries the original `new -A` connect. On success the read
     /// loop resumes and the list-windows reply reconciles onto existing surfaces.
     fn tryReconnect(self: *TmuxController) void {
-        if (std.time.milliTimestamp() < self.next_retry_ms) return;
+        if (app_io.milliTimestamp() < self.next_retry_ms) return;
 
         var attach_cmd: ?[]u8 = null;
         const reconnect_cmd: []const u8 = if (self.had_handshake) blk: {
@@ -249,7 +250,7 @@ pub const TmuxController = struct {
 
     fn scheduleRetry(self: *TmuxController) void {
         self.backoff_ms = @min(self.backoff_ms * 2, MAX_BACKOFF_MS);
-        self.next_retry_ms = std.time.milliTimestamp() + self.backoff_ms;
+        self.next_retry_ms = app_io.milliTimestamp() + self.backoff_ms;
     }
 
     fn maybeInjectPassword(self: *TmuxController, chunk: []const u8) void {

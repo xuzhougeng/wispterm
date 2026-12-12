@@ -295,7 +295,7 @@ pub const State = struct {
     }
 
     fn moveRow(self: *State, delta: isize) void {
-        self.row = ROWS[moveClamped(@intFromEnum(self.row), delta, ROWS.len)];
+        self.row = ROWS[moveClamped(@backingInt(self.row), delta, ROWS.len)];
     }
 
     fn createEntry(self: *State) void {
@@ -304,7 +304,7 @@ pub const State = struct {
         var name_buf: [32]u8 = undefined;
         var n: usize = 1;
         const name = while (true) : (n += 1) {
-            const candidate = (if (n == 1) std.fmt.bufPrint(&name_buf, "new-entry", .{}) else std.fmt.bufPrint(&name_buf, "new-entry-{d}", .{n})) catch return;
+            const candidate = (if (n == 1) std.mem.print(&name_buf, "new-entry", .{}) else std.mem.print(&name_buf, "new-entry-{d}", .{n})) catch return;
             if (vault.find(candidate, null) == null) break candidate;
         };
         const owned = vault.dupe(name) catch return;

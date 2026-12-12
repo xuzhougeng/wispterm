@@ -91,7 +91,7 @@ test "State: append, name, backspace" {
 
 test "State: append truncates at NAME_MAX without overflow" {
     var s = State{};
-    const big = "x" ** (NAME_MAX + 40);
+    const big = @import("../test_data.zig").repeat("x", NAME_MAX + 40);
     s.append(big);
     try std.testing.expectEqual(NAME_MAX, s.name().len);
 }
@@ -115,7 +115,7 @@ test "State: focus navigation clamps within rows" {
 
 test "State: append never splits a multi-byte codepoint at NAME_MAX" {
     var s = State{};
-    s.append("x" ** (NAME_MAX - 2));
+    s.append(@import("../test_data.zig").repeat("x", NAME_MAX - 2));
     s.append("\u{4f60}"); // 3 bytes, only 2 left: dropped whole
     try std.testing.expectEqual(NAME_MAX - 2, s.name().len);
     try std.testing.expect(std.unicode.utf8ValidateSlice(s.name()));

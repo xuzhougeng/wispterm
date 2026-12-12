@@ -7,6 +7,7 @@
 //! the dock owns its visibility (see `setDockVisibilityQuery`); with `left` it
 //! is the original panel beside the tab sidebar, owned by one tab at a time.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const ssh_connection = @import("ssh/connection.zig");
 const agent_history = @import("agent/history.zig");
@@ -112,7 +113,7 @@ pub threadlocal var g_history_visible_height: f32 = 400;
 // Selection state (index into flattened visible entries)
 pub threadlocal var g_selected: ?usize = null;
 pub threadlocal var g_history_rows: [MAX_HISTORY_ROWS]HistoryRow = undefined;
-pub threadlocal var g_history_session_ids: [MAX_HISTORY_ROWS]?[]u8 = [_]?[]u8{null} ** MAX_HISTORY_ROWS;
+pub threadlocal var g_history_session_ids: [MAX_HISTORY_ROWS]?[]u8 = @as([MAX_HISTORY_ROWS]?[]u8, @splat(null));
 pub threadlocal var g_history_row_count: usize = 0;
 pub threadlocal var g_history_selected: ?usize = null;
 
@@ -1182,7 +1183,7 @@ fn startTransferRequestNow(request: TransferRequest) bool {
     };
     job.thread = thread;
     g_transfer_job = job;
-    initializeTransferProgress(job, std.time.milliTimestamp());
+    initializeTransferProgress(job, app_io.milliTimestamp());
     publishTransferInProgress(job, null);
     return true;
 }
@@ -1217,7 +1218,7 @@ fn tickTransferJob() void {
             setTransferStatusForKind(job.request.kind, .cancelled, display);
             return;
         }
-        updateTransferProgress(job, std.time.milliTimestamp());
+        updateTransferProgress(job, app_io.milliTimestamp());
         return;
     }
 
@@ -1290,11 +1291,11 @@ fn observedTransferBytes(job: *const TransferJob) ?u64 {
 
 fn localFileSize(path: []const u8) ?u64 {
     var file = if (std.fs.path.isAbsolute(path))
-        std.fs.openFileAbsolute(path, .{}) catch return null
+        std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch return null
     else
-        std.fs.cwd().openFile(path, .{}) catch return null;
-    defer file.close();
-    const info = file.stat() catch return null;
+        std.Io.Dir.cwd().openFile(app_io.io(), path, .{}) catch return null;
+    defer file.close(app_io.io());
+    const info = file.stat(app_io.io()) catch return null;
     // A directory destination (folder download) has no meaningful byte count;
     // returning null lets the progress toast show "calculating…".
     if (info.kind == .directory) return null;
@@ -1305,9 +1306,9 @@ fn formatTransferProgressMessage(buf: []u8, display: []const u8, bytes_per_sec: 
     if (bytes_per_sec) |speed| {
         var speed_buf: [32]u8 = undefined;
         const speed_text = try formatTransferRate(&speed_buf, speed);
-        return std.fmt.bufPrint(buf, "{s} - {s}", .{ display, speed_text });
+        return std.mem.print(buf, "{s} - {s}", .{ display, speed_text });
     }
-    return std.fmt.bufPrint(buf, "{s} - calculating...", .{display});
+    return std.mem.print(buf, "{s} - calculating...", .{display});
 }
 
 fn formatTransferRate(buf: []u8, bytes_per_sec: u64) ![]u8 {
@@ -1315,18 +1316,18 @@ fn formatTransferRate(buf: []u8, bytes_per_sec: u64) ![]u8 {
     const mb = 1024.0 * 1024.0;
     const gb = 1024.0 * 1024.0 * 1024.0;
     const speed: f64 = @floatFromInt(bytes_per_sec);
-    if (bytes_per_sec < 1024) return std.fmt.bufPrint(buf, "{d} B/s", .{bytes_per_sec});
-    if (speed < mb) return std.fmt.bufPrint(buf, "{d:.1} KB/s", .{speed / kb});
-    if (speed < gb) return std.fmt.bufPrint(buf, "{d:.1} MB/s", .{speed / mb});
-    return std.fmt.bufPrint(buf, "{d:.1} GB/s", .{speed / gb});
+    if (bytes_per_sec < 1024) return std.mem.print(buf, "{d} B/s", .{bytes_per_sec});
+    if (speed < mb) return std.mem.print(buf, "{d:.1} KB/s", .{speed / kb});
+    if (speed < gb) return std.mem.print(buf, "{d:.1} MB/s", .{speed / mb});
+    return std.mem.print(buf, "{d:.1} GB/s", .{speed / gb});
 }
 
 fn localPathExists(path: []const u8) bool {
     if (path.len == 0) return false;
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
     } else {
-        std.fs.cwd().access(path, .{}) catch return false;
+        std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch return false;
     }
     return true;
 }
@@ -1334,10 +1335,10 @@ fn localPathExists(path: []const u8) bool {
 fn localPathIsDirectory(path: []const u8) bool {
     if (path.len == 0) return false;
     var dir = if (std.fs.path.isAbsolute(path))
-        std.fs.openDirAbsolute(path, .{}) catch return false
+        std.Io.Dir.openDirAbsolute(app_io.io(), path, .{}) catch return false
     else
-        std.fs.cwd().openDir(path, .{}) catch return false;
-    dir.close();
+        std.Io.Dir.cwd().openDir(app_io.io(), path, .{}) catch return false;
+    dir.close(app_io.io());
     return true;
 }
 
@@ -1347,9 +1348,9 @@ fn localPathIsDirectory(path: []const u8) bool {
 fn removePartialDownload(path: []const u8) void {
     if (path.len == 0) return;
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.deleteTreeAbsolute(path) catch {};
+        std.Io.Dir.cwd().deleteTree(app_io.io(), path) catch {};
     } else {
-        std.fs.cwd().deleteTree(path) catch {};
+        std.Io.Dir.cwd().deleteTree(app_io.io(), path) catch {};
     }
 }
 
@@ -1598,8 +1599,8 @@ fn commitRename() void {
     const new_path = new_path_buf[0 .. parent_end + new_name.len];
 
     // Perform rename via std.fs
-    const cwd = std.fs.cwd();
-    cwd.rename(old_path, new_path) catch return;
+    const cwd = std.Io.Dir.cwd();
+    cwd.rename(old_path, cwd, new_path, app_io.io()) catch return;
 
     rescan();
 }
@@ -1613,9 +1614,9 @@ fn commitNewFile() void {
     var path_buf: [512]u8 = undefined;
     const path = buildChildPath(&path_buf, parent, new_name) orelse return;
 
-    const cwd = std.fs.cwd();
-    const file = cwd.createFile(path, .{}) catch return;
-    file.close();
+    const cwd = std.Io.Dir.cwd();
+    const file = cwd.createFile(app_io.io(), path, .{}) catch return;
+    file.close(app_io.io());
 
     rescan();
 }
@@ -1629,8 +1630,8 @@ fn commitNewDir() void {
     var path_buf: [512]u8 = undefined;
     const path = buildChildPath(&path_buf, parent, new_name) orelse return;
 
-    const cwd = std.fs.cwd();
-    cwd.makeDir(path) catch return;
+    const cwd = std.Io.Dir.cwd();
+    cwd.createDir(app_io.io(), path, .default_dir) catch return;
 
     rescan();
 }
@@ -1643,11 +1644,11 @@ fn commitDelete() void {
     const entry = &entries()[sel];
     const path = entry.path_buf[0..entry.path_len];
 
-    const cwd = std.fs.cwd();
+    const cwd = std.Io.Dir.cwd();
     if (entry.is_dir) {
-        cwd.deleteTree(path) catch return;
+        cwd.deleteTree(app_io.io(), path) catch return;
     } else {
-        cwd.deleteFile(path) catch return;
+        cwd.deleteFile(app_io.io(), path) catch return;
     }
 
     rescan();
@@ -1749,7 +1750,7 @@ pub fn setTransferStatus(status: TransferStatus, msg: []const u8) void {
     g_transfer_status = status;
     g_transfer_msg_len = @intCast(@min(msg.len, g_transfer_msg.len));
     @memcpy(g_transfer_msg[0..g_transfer_msg_len], msg[0..g_transfer_msg_len]);
-    g_transfer_time = std.time.milliTimestamp();
+    g_transfer_time = app_io.milliTimestamp();
 }
 
 pub fn setTransferStatusForKind(kind: TransferKind, status: TransferStatus, msg: []const u8) void {
@@ -1990,23 +1991,23 @@ fn transferOkForTest(_: std.mem.Allocator, _: *const ssh_connection.SshConnectio
 
 const TransferProbeKind = enum(u8) { none = 0, file = 1, directory = 2 };
 
-var g_transfer_probe_kind_for_test = std.atomic.Value(u8).init(@intFromEnum(TransferProbeKind.none));
+var g_transfer_probe_kind_for_test = std.atomic.Value(u8).init(@backingInt(TransferProbeKind.none));
 
 fn resetTransferProbeForTest() void {
-    g_transfer_probe_kind_for_test.store(@intFromEnum(TransferProbeKind.none), .release);
+    g_transfer_probe_kind_for_test.store(@backingInt(TransferProbeKind.none), .release);
 }
 
 fn transferProbeKindForTest() TransferProbeKind {
-    return @enumFromInt(g_transfer_probe_kind_for_test.load(.acquire));
+    return @fromBackingInt(g_transfer_probe_kind_for_test.load(.acquire));
 }
 
 fn transferFileProbeForTest(_: std.mem.Allocator, _: *const ssh_connection.SshConnection, _: []const u8, _: []const u8, _: *scp.TransferControl) scp.TransferResult {
-    g_transfer_probe_kind_for_test.store(@intFromEnum(TransferProbeKind.file), .release);
+    g_transfer_probe_kind_for_test.store(@backingInt(TransferProbeKind.file), .release);
     return .ok;
 }
 
 fn transferDirectoryProbeForTest(_: std.mem.Allocator, _: *const ssh_connection.SshConnection, _: []const u8, _: []const u8, _: *scp.TransferControl) scp.TransferResult {
-    g_transfer_probe_kind_for_test.store(@intFromEnum(TransferProbeKind.directory), .release);
+    g_transfer_probe_kind_for_test.store(@backingInt(TransferProbeKind.directory), .release);
     return .ok;
 }
 
@@ -2020,7 +2021,7 @@ fn tickTransfersUntilIdleForTest() void {
     var attempts: usize = 0;
     while ((g_transfer_job != null or transferQueueLenForTest() > 0) and attempts < 200) : (attempts += 1) {
         tickTransferJobForTest();
-        if (g_transfer_job != null) std.Thread.sleep(std.time.ns_per_ms);
+        if (g_transfer_job != null) app_io.sleep(std.time.ns_per_ms);
     }
 }
 
@@ -2045,7 +2046,7 @@ test "file_explorer: completed transfer job updates status on tick" {
     var attempts: usize = 0;
     while (g_transfer_job != null and attempts < 100) : (attempts += 1) {
         tickTransferJobForTest();
-        if (g_transfer_job != null) std.Thread.sleep(std.time.ns_per_ms);
+        if (g_transfer_job != null) app_io.sleep(std.time.ns_per_ms);
     }
 
     try std.testing.expectEqual(@as(?*TransferJob, null), g_transfer_job);
@@ -2110,7 +2111,7 @@ test "file_explorer: upload helper picks recursive transfer for local directorie
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
 
     var conn: ssh_connection.SshConnection = .{};
@@ -2260,7 +2261,7 @@ test "file_explorer: download progress message includes transfer speed" {
 fn transferWaitForCancelForTest(_: std.mem.Allocator, _: *const ssh_connection.SshConnection, _: []const u8, _: []const u8, control: *scp.TransferControl) scp.TransferResult {
     var attempts: usize = 0;
     while (!control.cancelRequested() and attempts < 200) : (attempts += 1) {
-        std.Thread.sleep(std.time.ns_per_ms);
+        app_io.sleep(std.time.ns_per_ms);
     }
     return if (control.cancelRequested()) .cancelled else .failed;
 }
@@ -2273,7 +2274,7 @@ test "file_explorer: active download transfer can be cancelled" {
     // and a cwd-relative name could collide with a real directory.
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
     const dst = try std.fs.path.join(std.testing.allocator, &.{ dir_path, "file.txt" });
     defer std.testing.allocator.free(dst);
@@ -2290,8 +2291,8 @@ test "file_explorer: active download transfer can be cancelled" {
 }
 
 fn transferCreateDstThenWaitForCancelForTest(allocator: std.mem.Allocator, conn: *const ssh_connection.SshConnection, src: []const u8, dst: []const u8, control: *scp.TransferControl) scp.TransferResult {
-    if (std.fs.createFileAbsolute(dst, .{})) |file| {
-        file.close();
+    if (std.Io.Dir.createFileAbsolute(app_io.io(), dst, .{})) |file| {
+        file.close(app_io.io());
     } else |_| {}
     return transferWaitForCancelForTest(allocator, conn, src, dst, control);
 }
@@ -2303,7 +2304,7 @@ test "file_explorer: cancelling a download deletes the partial destination it cr
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
     const dst = try std.fs.path.join(std.testing.allocator, &.{ dir_path, "partial.bin" });
     defer std.testing.allocator.free(dst);
@@ -2315,7 +2316,7 @@ test "file_explorer: cancelling a download deletes the partial destination it cr
     tickTransfersUntilIdleForTest();
 
     try std.testing.expectEqual(TransferStatus.cancelled, g_transfer_status);
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("partial.bin", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(app_io.io(), "partial.bin", .{}));
 }
 
 test "file_explorer: cancelling a download preserves a pre-existing destination" {
@@ -2325,8 +2326,8 @@ test "file_explorer: cancelling a download preserves a pre-existing destination"
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{ .sub_path = "existing.bin", .data = "precious" });
-    const dst = try tmp.dir.realpathAlloc(std.testing.allocator, "existing.bin");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "existing.bin", .data = "precious" });
+    const dst = try tmp.dir.realPathFileAlloc(app_io.io(), "existing.bin", std.testing.allocator);
     defer std.testing.allocator.free(dst);
 
     var conn: ssh_connection.SshConnection = .{};
@@ -2336,7 +2337,7 @@ test "file_explorer: cancelling a download preserves a pre-existing destination"
     tickTransfersUntilIdleForTest();
 
     try std.testing.expectEqual(TransferStatus.cancelled, g_transfer_status);
-    const contents = try tmp.dir.readFileAlloc(std.testing.allocator, "existing.bin", 64);
+    const contents = try tmp.dir.readFileAlloc(app_io.io(), "existing.bin", std.testing.allocator, .limited(64));
     defer std.testing.allocator.free(contents);
     try std.testing.expectEqualStrings("precious", contents);
 }
@@ -2771,25 +2772,25 @@ test "file_explorer: refresh restore clears selection when path is gone" {
 
 test "file_explorer: terminal target equality checks ssh identity and cwd" {
     const conn_a: ssh_connection.SshConnection = .{
-        .user_buf = [_]u8{ 'r', 'o', 'o', 't' } ++ [_]u8{0} ** 124,
+        .user_buf = [_]u8{ 'r', 'o', 'o', 't' } ++ @as([124]u8, @splat(0)),
         .user_len = 4,
-        .host_buf = [_]u8{ 'h', 'o', 's', 't' } ++ [_]u8{0} ** 124,
+        .host_buf = [_]u8{ 'h', 'o', 's', 't' } ++ @as([124]u8, @splat(0)),
         .host_len = 4,
-        .port_buf = [_]u8{ '2', '2' } ++ [_]u8{0} ** 14,
+        .port_buf = [_]u8{ '2', '2' } ++ @as([14]u8, @splat(0)),
         .port_len = 2,
-        .password_buf = [_]u8{ 'p', 'w' } ++ [_]u8{0} ** 126,
+        .password_buf = [_]u8{ 'p', 'w' } ++ @as([126]u8, @splat(0)),
         .password_len = 2,
         .password_auth = true,
         .legacy_algorithms = false,
     };
     const conn_b: ssh_connection.SshConnection = .{
-        .user_buf = [_]u8{ 'r', 'o', 'o', 't' } ++ [_]u8{0} ** 124,
+        .user_buf = [_]u8{ 'r', 'o', 'o', 't' } ++ @as([124]u8, @splat(0)),
         .user_len = 4,
-        .host_buf = [_]u8{ 'h', 'o', 's', 't' } ++ [_]u8{0} ** 124,
+        .host_buf = [_]u8{ 'h', 'o', 's', 't' } ++ @as([124]u8, @splat(0)),
         .host_len = 4,
-        .port_buf = [_]u8{ '2', '2' } ++ [_]u8{0} ** 14,
+        .port_buf = [_]u8{ '2', '2' } ++ @as([14]u8, @splat(0)),
         .port_len = 2,
-        .password_buf = [_]u8{ 'p', 'x' } ++ [_]u8{0} ** 126,
+        .password_buf = [_]u8{ 'p', 'x' } ++ @as([126]u8, @splat(0)),
         .password_len = 2,
         .password_auth = true,
         .legacy_algorithms = false,
@@ -2927,12 +2928,12 @@ test "file_explorer: localFileSize returns null for a directory but size for a f
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
     try std.testing.expectEqual(@as(?u64, null), localFileSize(dir_path));
 
-    try tmp.dir.writeFile(.{ .sub_path = "f.txt", .data = "hello" });
-    const file_path = try tmp.dir.realpathAlloc(std.testing.allocator, "f.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "f.txt", .data = "hello" });
+    const file_path = try tmp.dir.realPathFileAlloc(app_io.io(), "f.txt", std.testing.allocator);
     defer std.testing.allocator.free(file_path);
     try std.testing.expectEqual(@as(?u64, 5), localFileSize(file_path));
 }

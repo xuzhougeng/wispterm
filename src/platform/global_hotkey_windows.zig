@@ -13,9 +13,9 @@ extern "user32" fn RegisterHotKey(
     id: i32,
     fsModifiers: u32,
     vk: u32,
-) callconv(.winapi) @import("std").os.windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "user32" fn UnregisterHotKey(
     hWnd: ?@import("std").os.windows.HWND,
     id: i32,
-) callconv(.winapi) @import("std").os.windows.BOOL;
+) callconv(.winapi) i32;

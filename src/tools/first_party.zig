@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
 const platform_dirs = @import("../platform/dirs.zig");
@@ -228,8 +229,9 @@ fn parseDisabledToolsJsonWithLookup(allocator: std.mem.Allocator, bytes: []const
 }
 
 pub fn loadDisabledToolsFromPath(allocator: std.mem.Allocator, path: []const u8) !DisabledTools {
-    const bytes = std.fs.cwd().readFileAlloc(allocator, path, MAX_STATE_BYTES) catch |err| switch (err) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_STATE_BYTES)) catch |err| switch (err) {
         error.FileNotFound => return DisabledTools.empty(),
+        error.StreamTooLong => return error.FileTooBig,
         else => return err,
     };
     defer allocator.free(bytes);
@@ -261,7 +263,7 @@ pub fn writeDisabledToolsToPath(allocator: std.mem.Allocator, path: []const u8, 
 pub fn writeDisabledTools(allocator: std.mem.Allocator, disabled: DisabledTools) !void {
     const config_dir = try platform_dirs.configDir(allocator);
     defer allocator.free(config_dir);
-    try std.fs.cwd().makePath(config_dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), config_dir);
     const path = try std.fs.path.join(allocator, &.{ config_dir, STATE_BASENAME });
     defer allocator.free(path);
     try writeDisabledToolsToPath(allocator, path, disabled);
@@ -364,8 +366,8 @@ test "first_party_tools: malformed state falls back to empty when loaded from pa
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{ .sub_path = "agent_tools.json", .data = "not json" });
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "agent_tools.json", .data = "not json" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const path = try std.fs.path.join(a, &.{ root, "agent_tools.json" });
     defer a.free(path);
@@ -383,9 +385,9 @@ test "first_party_tools: oversized state file propagates an error" {
     const bytes = try a.alloc(u8, MAX_STATE_BYTES + 1);
     defer a.free(bytes);
     @memset(bytes, ' ');
-    try tmp.dir.writeFile(.{ .sub_path = "agent_tools.json", .data = bytes });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "agent_tools.json", .data = bytes });
 
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const path = try std.fs.path.join(a, &.{ root, "agent_tools.json" });
     defer a.free(path);
@@ -398,8 +400,8 @@ test "first_party_tools: load from path propagates parse allocation failure" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{ .sub_path = "agent_tools.json", .data = "{\"disabled\":[\"webread\"]}" });
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "agent_tools.json", .data = "{\"disabled\":[\"webread\"]}" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const path = try std.fs.path.join(a, &.{ root, "agent_tools.json" });
     defer a.free(path);
@@ -461,7 +463,7 @@ test "first_party_tools: toggled state writes and reads atomically" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const path = try std.fs.path.join(a, &.{ root, "agent_tools.json" });
     defer a.free(path);

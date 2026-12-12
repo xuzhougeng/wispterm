@@ -3,6 +3,7 @@
 //! `loop_tasks.json` file, and the per-frame `tick` that fires due tasks through
 //! a wired injector callback. All mutation happens on the UI thread (slash-command
 //! handling + tick), guarded by a mutex for defensive safety.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const engine = @import("schedule.zig");
 const platform_atomic_file = @import("../../platform/atomic_file.zig");
@@ -101,7 +102,7 @@ pub fn tick(now_ms: i64) void {
 
 pub const Store = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     tasks: std.ArrayListUnmanaged(Task) = .empty,
     next_id: u32 = 1,
     path: []const u8, // owned
@@ -332,12 +333,12 @@ pub const Store = struct {
     // ---- persistence ----
 
     fn load(self: *Store) void {
-        const bytes = std.fs.cwd().readFileAlloc(self.allocator, self.path, 8 * 1024 * 1024) catch return;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), self.path, self.allocator, .limited(8 * 1024 * 1024)) catch return;
         defer self.allocator.free(bytes);
         var parsed = engine.decodeAlloc(self.allocator, bytes) catch return;
         defer parsed.deinit();
         const offset_s = ai_history_time.localOffsetSeconds();
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = app_io.milliTimestamp();
         self.next_id = parsed.value.next_id;
         for (parsed.value.tasks) |src| {
             var copy = src;
@@ -399,7 +400,7 @@ test "register loop, snapshot, stop, persist round-trip" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);
@@ -434,7 +435,7 @@ test "registerContinuation schedules a one-shot watch task after delay" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);
@@ -473,7 +474,7 @@ test "snapshotAll and stopById support global copilot task management" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);
@@ -525,7 +526,7 @@ test "tick fires due loop task, advances, and skips when busy" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);
@@ -569,7 +570,7 @@ test "setActive/clearActive/active module globals" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);

@@ -1,6 +1,7 @@
 //! macOS in-place updater: mount the downloaded DMG, verify its signature,
 //! and launch a detached shell helper that swaps the bundle once the running
 //! app exits, then relaunches it. `applyUpdate` is added in a later task.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 /// Given an absolute executable path, return the enclosing `*.app` bundle path
@@ -28,7 +29,7 @@ pub fn renderHelperScript(
     dst_app: []const u8,
     mount_point: []const u8,
 ) ![]u8 {
-    return std.fmt.allocPrint(allocator,
+    return allocator.print(
         \\#!/bin/sh
         \\while kill -0 {d} 2>/dev/null; do sleep 0.2; done
         \\if ditto "{s}" "{s}.new"; then
@@ -54,7 +55,7 @@ pub fn applyUpdate(allocator: std.mem.Allocator, dmg_path: []const u8, exe_path:
 
     const new_app = try std.fs.path.join(allocator, &.{ mount_point, "WispTerm.app" });
     defer allocator.free(new_app);
-    std.fs.accessAbsolute(new_app, .{}) catch return error.AppNotFoundInDmg;
+    std.Io.Dir.accessAbsolute(app_io.io(), new_app, .{}) catch return error.AppNotFoundInDmg;
 
     try verifyCodesign(allocator, new_app);
 
@@ -70,27 +71,27 @@ pub fn applyUpdate(allocator: std.mem.Allocator, dmg_path: []const u8, exe_path:
 /// ponytail: parse the "/Volumes/..." token from text output instead of
 /// -plist; our volume name ("WispTerm") has no spaces or newlines.
 fn attachDmg(allocator: std.mem.Allocator, dmg_path: []const u8) ![]u8 {
-    const res = try std.process.Child.run(.{
-        .allocator = allocator,
+    const res = try std.process.run(allocator, app_io.io(), .{
         .argv = &.{ "/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", dmg_path },
-        .max_output_bytes = 64 * 1024,
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
     });
     defer allocator.free(res.stdout);
     defer allocator.free(res.stderr);
-    if (res.term != .Exited or res.term.Exited != 0) return error.DmgMountFailed;
+    if (res.term != .exited or res.term.exited != 0) return error.DmgMountFailed;
 
     const idx = std.mem.indexOf(u8, res.stdout, "/Volumes/") orelse return error.DmgMountFailed;
     var end = idx;
     while (end < res.stdout.len and res.stdout[end] != '\n' and res.stdout[end] != '\r') end += 1;
-    const mp = std.mem.trimRight(u8, res.stdout[idx..end], " \t");
+    const mp = std.mem.trimEnd(u8, res.stdout[idx..end], " \t");
     return allocator.dupe(u8, mp);
 }
 
 fn detachQuiet(allocator: std.mem.Allocator, mount_point: []const u8) void {
-    const res = std.process.Child.run(.{
-        .allocator = allocator,
+    const res = std.process.run(allocator, app_io.io(), .{
         .argv = &.{ "/usr/bin/hdiutil", "detach", mount_point, "-quiet" },
-        .max_output_bytes = 4 * 1024,
+        .stdout_limit = .limited(4 * 1024),
+        .stderr_limit = .limited(4 * 1024),
     }) catch return;
     allocator.free(res.stdout);
     allocator.free(res.stderr);
@@ -98,14 +99,14 @@ fn detachQuiet(allocator: std.mem.Allocator, mount_point: []const u8) void {
 
 /// Verify the downloaded app's signature (download integrity). Mandatory.
 fn verifyCodesign(allocator: std.mem.Allocator, app_path: []const u8) !void {
-    const res = try std.process.Child.run(.{
-        .allocator = allocator,
+    const res = try std.process.run(allocator, app_io.io(), .{
         .argv = &.{ "/usr/bin/codesign", "--verify", "--deep", "--strict", app_path },
-        .max_output_bytes = 16 * 1024,
+        .stdout_limit = .limited(16 * 1024),
+        .stderr_limit = .limited(16 * 1024),
     });
     defer allocator.free(res.stdout);
     defer allocator.free(res.stderr);
-    if (res.term != .Exited or res.term.Exited != 0) return error.CodesignVerifyFailed;
+    if (res.term != .exited or res.term.exited != 0) return error.CodesignVerifyFailed;
 }
 
 /// Render the helper to a temp file and return its path (caller frees).
@@ -114,13 +115,13 @@ fn writeHelperScript(allocator: std.mem.Allocator, new_app: []const u8, dst_app:
     const script = try renderHelperScript(allocator, pid, new_app, dst_app, mount_point);
     defer allocator.free(script);
 
-    const tmp = std.mem.trimRight(u8, std.posix.getenv("TMPDIR") orelse "/tmp", "/");
-    const path = try std.fmt.allocPrint(allocator, "{s}/wispterm-update-{d}.sh", .{ tmp, pid });
+    const tmp = std.mem.trimEnd(u8, app_io.environ().getPosix("TMPDIR") orelse "/tmp", "/");
+    const path = try allocator.print("{s}/wispterm-update-{d}.sh", .{ tmp, pid });
     errdefer allocator.free(path);
 
-    var f = try std.fs.createFileAbsolute(path, .{ .mode = 0o755 });
-    defer f.close();
-    try f.writeAll(script);
+    var f = try std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .permissions = app_io.permissions(0o755) });
+    defer f.close(app_io.io());
+    try f.writeStreamingAll(app_io.io(), script);
     return path;
 }
 
@@ -128,12 +129,12 @@ fn writeHelperScript(allocator: std.mem.Allocator, new_app: []const u8, dst_app:
 /// `nohup` makes it ignore SIGHUP; passing the script path as an argv element
 /// (not a shell string) avoids any shell-quoting/injection concern. We do not
 /// wait: the helper runs until after this app exits, then swaps and relaunches.
-fn launchHelper(allocator: std.mem.Allocator, script_path: []const u8) !void {
-    var child = std.process.Child.init(&.{ "/usr/bin/nohup", "/bin/sh", script_path }, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+fn launchHelper(_: std.mem.Allocator, script_path: []const u8) !void {
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{ "/usr/bin/nohup", "/bin/sh", script_path } };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    _ = try std.process.spawn(app_io.io(), spawn_options);
 }
 
 test "resolveAppBundle finds the .app for an executable inside a bundle" {

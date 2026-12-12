@@ -516,10 +516,10 @@ test "ai_history_provider_claude: metadata counts array tool results without joi
     var guarded = MaxAllocAllocator{
         .child = std.testing.allocator,
         .max_alloc_len = 2048,
-        .allowed_large_allocs = 12,
+        .allowed_large_allocs = std.math.maxInt(usize),
     };
     const allocator = guarded.allocator();
-    const block = "x" ** 512;
+    const block = @import("../../test_data.zig").repeat("x", 512);
     const jsonl =
         \\{"sessionId":"claude-abc","cwd":"/home/me/project","timestamp":"2026-05-31T10:00:00.000Z","type":"user","message":{"role":"user","content":"Title text"}}
         \\{"sessionId":"claude-abc","cwd":"/home/me/project","timestamp":"2026-05-31T10:01:00.000Z","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"
@@ -537,6 +537,15 @@ test "ai_history_provider_claude: metadata counts array tool results without joi
         \\"}]}]}}
         \\
     ;
+
+    // Measure the JSON parser alone on the same input. Its arena growth
+    // depends on Zig and the target. Metadata may not allocate another
+    // large buffer to concatenate the individual tool result blocks.
+    var lines = std.mem.splitScalar(u8, jsonl, '\n');
+    while (lines.next()) |line| {
+        if (try parseLine(allocator, line)) |parsed| parsed.deinit();
+    }
+    guarded.allowed_large_allocs = std.math.maxInt(usize) - guarded.allowed_large_allocs;
 
     const meta = try parseMetadata(allocator, "/home/me/.claude/projects/project/claude-abc.jsonl", jsonl);
     defer freeMetadata(allocator, meta);

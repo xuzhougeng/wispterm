@@ -40,7 +40,7 @@ pub fn compute(state: *const page.State, window_height: f32, top_offset: f32, co
         .content_x = content_x,
         .content_width = content_width,
         .cell_height = cell_h,
-        .focus_index = @intFromEnum(state.row),
+        .focus_index = @backingInt(state.row),
         .row_count = if (state.current() != null) page.ROWS.len else 0,
         .category_count = 0,
     });
@@ -104,7 +104,7 @@ fn renderRail(draw: DrawContext, state: *const page.State, geo: Geometry, window
     _ = draw.renderTextLimited(i18n.s().password_store_title, layout.page_x + 24, textYFromTop(draw, window_height, layout.nav_title_top_px), title_color, layout.nav_w - 48);
     var count_buf: [48]u8 = undefined;
     const count = state.entries().len;
-    const count_label = (if (i18n.lang() == .zh_CN) std.fmt.bufPrint(&count_buf, "{d} 个条目 · 已加密", .{count}) else std.fmt.bufPrint(&count_buf, "{d} ENTRIES · ENCRYPTED", .{count})) catch "";
+    const count_label = (if (i18n.lang() == .zh_CN) std.mem.print(&count_buf, "{d} 个条目 · 已加密", .{count}) else std.mem.print(&count_buf, "{d} ENTRIES · ENCRYPTED", .{count})) catch "";
     _ = draw.renderTextLimited(count_label, layout.page_x + 24, textYFromTop(draw, window_height, layout.nav_label_top_px), muted, layout.nav_w - 48);
 
     const entries = state.entries();
@@ -127,7 +127,7 @@ fn entrySubtitle(entry: *const store.Entry, buf: []u8) []const u8 {
     else
         tr("Hidden from the agent", "Agent 不可读取");
     if (entry.note.len == 0) return access;
-    return std.fmt.bufPrint(buf, "{s}  ·  {s}", .{ entry.note, access }) catch access;
+    return std.mem.print(buf, "{s}  ·  {s}", .{ entry.note, access }) catch access;
 }
 
 const ControlKind = enum { text, toggle, action };
@@ -192,7 +192,7 @@ const BULLETS = "••••••••";
 pub fn rowValue(state: *const page.State, entry: *const store.Entry, row: page.Row, editing: bool, buf: []u8) []const u8 {
     if (editing) {
         if (row == .secret) return maskedDraft(state.draftText(), buf);
-        return std.fmt.bufPrint(buf, "{s}|", .{state.draftText()}) catch state.draftText();
+        return std.mem.print(buf, "{s}|", .{state.draftText()}) catch state.draftText();
     }
     return switch (row) {
         .name => entry.name,
@@ -382,7 +382,7 @@ test "password store rail follows the selection and hit-tests rows" {
     defer state.close();
     for (0..40) |i| {
         var buf: [16]u8 = undefined;
-        const name = try std.fmt.bufPrint(&buf, "e{d}", .{i});
+        const name = try std.mem.print(&buf, "e{d}", .{i});
         try state.vault.?.append(.{ .name = try state.vault.?.dupe(name) });
     }
     state.selected = 39;

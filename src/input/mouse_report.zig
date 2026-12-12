@@ -98,7 +98,7 @@ fn appendByte(out: []u8, len: *usize, byte: u8) bool {
 }
 
 fn appendFmt(out: []u8, len: *usize, comptime fmt: []const u8, args: anytype) bool {
-    const written = std.fmt.bufPrint(out[len.*..], fmt, args) catch return false;
+    const written = std.mem.print(out[len.*..], fmt, args) catch return false;
     len.* += written.len;
     return true;
 }

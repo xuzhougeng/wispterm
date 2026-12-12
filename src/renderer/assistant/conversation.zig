@@ -1,5 +1,6 @@
 //! Native renderer for assistant conversation sessions.
 
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../../AppWindow.zig");
 const ai_chat = @import("../../assistant/conversation/session.zig");
@@ -363,8 +364,8 @@ pub fn render(
     if (session.request_inflight and session.prompt_queue.len() > 0) {
         var full_buf: [24]u8 = undefined;
         var short_buf: [16]u8 = undefined;
-        const full = std.fmt.bufPrint(&full_buf, "Queued: {d}", .{session.prompt_queue.len()}) catch "";
-        const short = std.fmt.bufPrint(&short_buf, "+{d}", .{session.prompt_queue.len()}) catch "";
+        const full = std.mem.print(&full_buf, "Queued: {d}", .{session.prompt_queue.len()}) catch "";
+        const short = std.mem.print(&short_buf, "+{d}", .{session.prompt_queue.len()}) catch "";
         const anchor_x = if (compact) statusDotRect(x, w, top).x else stopButtonRect(x, w, top).x;
         const left_bound = if (header_row.show_permission) chip_x + titlebarTextWidth(perm_text) + HEADER_LABEL_GAP else mode_x + mode_slot_w;
         const full_w = titlebarTextWidth(full);
@@ -1566,7 +1567,7 @@ fn renderToolGroupHeader(msgs: []const ai_chat.Message, start: usize, x: f32, to
     _ = titlebar.renderTextLimited(if (collapsed) ">" else "v", arrow_x, text_y, mixColor(fg, accent, 0.16), detailArrowW());
 
     var title_buf: [48]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "{d}{s}", .{ end - start, i18n.s().ai_steps_suffix }) catch i18n.s().ai_steps_suffix;
+    const title = std.mem.print(&title_buf, "{d}{s}", .{ end - start, i18n.s().ai_steps_suffix }) catch i18n.s().ai_steps_suffix;
     var text_x = arrow_x + detailArrowW() + 6;
     const text_limit = x + w - DETAIL_PAD_X;
     text_x = titlebar.renderTextLimited(title, text_x, text_y, mixColor(fg, accent, 0.18), @max(24.0, text_limit - text_x)) + 10;
@@ -1728,7 +1729,7 @@ fn renderTranscriptScrollbar(
     const geo = scrollbar_model.geometry(x, w, transcript_top, transcript_h, content_h, session.scroll_px) orelse return;
 
     const held = g_transcript_scrollbar_hover or g_transcript_scrollbar_dragging;
-    const opacity = scrollbar_model.fadeOpacity(session.scrollbar_show_time, std.time.milliTimestamp(), held);
+    const opacity = scrollbar_model.fadeOpacity(session.scrollbar_show_time, app_io.milliTimestamp(), held);
     if (opacity <= 0.01) return;
 
     const bg = AppWindow.g_theme.background;
@@ -1934,7 +1935,7 @@ fn renderPromptQueuePanel(session: *ai_chat.Session, layout: InputLayout) void {
     const header_row_h = @max(SUGGESTION_ROW_H + 2, font.g_titlebar_cell_height + REWIND_HEADER_EXTRA);
     const row_h = @max(SUGGESTION_ROW_H + 8, font.g_titlebar_cell_height + REWIND_ROW_EXTRA);
     var title_buf: [40]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "Queued Prompts ({d})", .{total}) catch "Queued Prompts";
+    const title = std.mem.print(&title_buf, "Queued Prompts ({d})", .{total}) catch "Queued Prompts";
     const hints = "Enter send  Esc edit  Del  Alt+Up/Dn";
     const split = ai_chat_layout.popupHeaderSplit(
         popup_x,
@@ -2006,7 +2007,7 @@ fn renderPromptQueuePanel(session: *ai_chat.Session, layout: InputLayout) void {
         }
         const entry = entries[i];
         var label_buf: [160]u8 = undefined;
-        const label = std.fmt.bufPrint(
+        const label = std.mem.print(
             &label_buf,
             "{d}. {s}{s}",
             .{ i + 1, firstLine(entry.text), if (entry.images != null) " [img]" else "" },
@@ -2222,7 +2223,7 @@ fn glyphAdvance(cp: u21) f32 {
 fn suggestionLabel(buf: []u8, suggestion: ai_chat.ComposerSuggestion) []const u8 {
     return switch (suggestion.kind) {
         .slash_command => suggestion.text,
-        .skill => std.fmt.bufPrint(buf, "${s}", .{suggestion.text}) catch suggestion.text,
+        .skill => std.mem.print(buf, "${s}", .{suggestion.text}) catch suggestion.text,
     };
 }
 
@@ -2438,7 +2439,7 @@ fn renderApprovalCard(view: ai_chat.ApprovalView, x: f32, y: f32, w: f32, h: f32
 
     var title_buf: [256]u8 = undefined;
     const strings = i18n.s();
-    const title = std.fmt.bufPrint(&title_buf, "{s}{s}{s}", .{ strings.ai_approve_prefix, view.tool, strings.ai_approve_suffix }) catch view.tool;
+    const title = std.mem.print(&title_buf, "{s}{s}{s}", .{ strings.ai_approve_prefix, view.tool, strings.ai_approve_suffix }) catch view.tool;
     _ = titlebar.renderTextLimited(title, x + 16, y + lay.title_y, mixColor(fg, accent, 0.20), w - 32);
     _ = titlebar.renderTextLimited(strings.ai_approve_hint, x + 16, y + lay.hint_y, mixColor(bg, fg, 0.62), w - 32);
     if (lay.has_reason) {
@@ -2485,7 +2486,7 @@ const ToolSectionMeta = struct {
 fn toolSectionMeta(text: []const u8) ToolSectionMeta {
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     if (std.mem.startsWith(u8, trimmed, "running ")) {
-        const rest = std.mem.trimLeft(u8, trimmed["running ".len..], " \t");
+        const rest = std.mem.trimStart(u8, trimmed["running ".len..], " \t");
         var end: usize = 0;
         while (end < rest.len and rest[end] != ' ' and rest[end] != '\t' and rest[end] != '\r' and rest[end] != '\n') : (end += 1) {}
         const name = rest[0..end];
@@ -2941,8 +2942,8 @@ fn renderMarkdownFence(label: []const u8, x: f32, top_px: f32, max_w: f32, windo
 
 /// One geometry contract for height, painting, selection and block-copy buttons.
 const TableLayout = struct {
-    widths: [TABLE_MAX_COLS]f32 = .{0} ** TABLE_MAX_COLS,
-    alignments: [TABLE_MAX_COLS]md.TableAlignment = .{.left} ** TABLE_MAX_COLS,
+    widths: [TABLE_MAX_COLS]f32 = @splat(0),
+    alignments: [TABLE_MAX_COLS]md.TableAlignment = @splat(.left),
     count: usize = 0,
     pad: f32 = TABLE_CELL_PAD_X,
     clip_w: f32 = 0,
@@ -3415,7 +3416,7 @@ fn mixColor(a: [3]f32, b: [3]f32, t: f32) [3]f32 {
 }
 
 test "question card measures descriptions beyond the old 320-byte row buffer" {
-    const long_description = "很长的选项描述 " ** 80;
+    const long_description = @import("../../test_data.zig").repeat("很长的选项描述 ", 80);
     const view = ai_chat.QuestionView{ .question = "Choose", .options = &.{.{ .label = "A", .description = long_description }} };
     const short = ai_chat.QuestionView{ .question = "Choose", .options = &.{.{ .label = "A" }} };
     try std.testing.expect(long_description.len > 320);
@@ -3433,7 +3434,7 @@ test "question scrollbar hit does not select an option and panned rows remain cl
     session.question_options = try std.testing.allocator.alloc(ai_chat.QuestionOption, 1);
     session.question_options[0] = .{
         .label = try std.testing.allocator.dupe(u8, "A"),
-        .description = try std.testing.allocator.dupe(u8, "long description " ** 80),
+        .description = try std.testing.allocator.dupe(u8, @import("../../test_data.zig").repeat("long description ", 80)),
     };
     session.question_pending = true;
     const view = session.questionView().?;

@@ -9,6 +9,7 @@
 
 const Benchmark = @This();
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 ptr: *anyopaque,
@@ -30,18 +31,18 @@ pub fn run(self: Benchmark, mode: RunMode) Error!RunResult {
     defer if (self.vtable.teardownFn) |func| func(self.ptr);
 
     var result: RunResult = .{};
-    const start = std.time.Instant.now() catch return error.BenchmarkFailed;
+    const start = app_io.Timer.start();
     while (true) {
         try self.vtable.stepFn(self.ptr);
         result.iterations += 1;
 
-        const now = std.time.Instant.now() catch return error.BenchmarkFailed;
+        const elapsed = start.read();
         const exit = switch (mode) {
             .once => true,
-            .duration => |ns| now.since(start) >= ns,
+            .duration => |ns| elapsed >= ns,
         };
         if (exit) {
-            result.duration = now.since(start);
+            result.duration = elapsed;
             return result;
         }
     }

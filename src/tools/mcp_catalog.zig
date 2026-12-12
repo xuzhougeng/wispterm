@@ -3,6 +3,7 @@
 //! MCP server. Entries are keyed by server name and invalidated when the
 //! server's command+args hash changes. Written by: panel probe ("Test"),
 //! mcp_activate live discovery. Read by: mcp_registry.reloadCache.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_dirs = @import("../platform/dirs.zig");
 const atomic_file = @import("../platform/atomic_file.zig");
@@ -82,7 +83,7 @@ pub fn load(allocator: std.mem.Allocator) Catalog {
 fn loadInner(allocator: std.mem.Allocator) !Catalog {
     const path = try catalogPath(allocator);
     defer allocator.free(path);
-    const bytes = std.fs.cwd().readFileAlloc(allocator, path, MAX_CATALOG_BYTES) catch
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_CATALOG_BYTES)) catch
         return .{ .servers = &.{} };
     defer allocator.free(bytes);
 
@@ -164,31 +165,31 @@ fn save(allocator: std.mem.Allocator, catalog: *const Catalog) !void {
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var servers_obj = std.json.ObjectMap.init(aa);
+    var servers_obj: std.json.ObjectMap = .empty;
     for (catalog.servers) |s| {
-        var entry = std.json.ObjectMap.init(aa);
-        try entry.put("configHash", .{ .string = try std.fmt.allocPrint(aa, "{x}", .{s.config_hash}) });
-        try entry.put("discoveredAt", .{ .integer = s.discovered_at });
+        var entry: std.json.ObjectMap = .empty;
+        try entry.put(aa, "configHash", .{ .string = try aa.print("{x}", .{s.config_hash}) });
+        try entry.put(aa, "discoveredAt", .{ .integer = s.discovered_at });
         var arr = std.json.Array.init(aa);
         for (s.tools) |t| {
-            var tool_obj = std.json.ObjectMap.init(aa);
-            try tool_obj.put("name", .{ .string = t.name });
-            try tool_obj.put("description", .{ .string = t.description });
-            try tool_obj.put("propertiesJson", .{ .string = t.properties_json });
+            var tool_obj: std.json.ObjectMap = .empty;
+            try tool_obj.put(aa, "name", .{ .string = t.name });
+            try tool_obj.put(aa, "description", .{ .string = t.description });
+            try tool_obj.put(aa, "propertiesJson", .{ .string = t.properties_json });
             try arr.append(.{ .object = tool_obj });
         }
-        try entry.put("tools", .{ .array = arr });
-        try servers_obj.put(s.name, .{ .object = entry });
+        try entry.put(aa, "tools", .{ .array = arr });
+        try servers_obj.put(aa, s.name, .{ .object = entry });
     }
-    var root = std.json.ObjectMap.init(aa);
-    try root.put("servers", .{ .object = servers_obj });
+    var root: std.json.ObjectMap = .empty;
+    try root.put(aa, "servers", .{ .object = servers_obj });
 
     const body = try std.json.Stringify.valueAlloc(aa, std.json.Value{ .object = root }, .{});
     const path = try catalogPath(allocator);
     defer allocator.free(path);
     const dir = try platform_dirs.configDir(allocator);
     defer allocator.free(dir);
-    std.fs.cwd().makePath(dir) catch {};
+    std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch {};
     try atomic_file.writeFileReplaceSafe(path, body);
 }
 
@@ -248,7 +249,7 @@ test "upsertServer then load round-trips tools; corrupt file loads empty" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -291,7 +292,7 @@ test "load returns empty when the file is absent" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);

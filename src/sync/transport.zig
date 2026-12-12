@@ -3,6 +3,7 @@
 //! iCloud Drive, Dropbox) uploads for us. Both expose the same three calls on
 //! names relative to the sync root (`wispterm-sync.json`, `history/<id>.wsync`);
 //! the data is already sealed by sync/crypto.zig before it gets here.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const http_client = @import("../platform/http_client.zig");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
@@ -58,7 +59,7 @@ pub const Folder = struct {
         try self.checkRoot();
         const p = try self.pathFor(allocator, name);
         defer allocator.free(p);
-        return std.fs.cwd().readFileAlloc(allocator, p, MAX_FILE_BYTES) catch |err| switch (err) {
+        return std.Io.Dir.cwd().readFileAlloc(app_io.io(), p, allocator, .limited(MAX_FILE_BYTES)) catch |err| switch (err) {
             error.FileNotFound => null,
             else => err,
         };
@@ -68,7 +69,7 @@ pub const Folder = struct {
         const self: *Folder = @ptrCast(@alignCast(ctx));
         const p = try self.pathFor(allocator, name);
         defer allocator.free(p);
-        if (std.fs.path.dirname(p)) |dir| try std.fs.cwd().makePath(dir);
+        if (std.fs.path.dirname(p)) |dir| try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
         try platform_atomic_file.writeFileReplaceSafe(p, data);
     }
 
@@ -76,7 +77,7 @@ pub const Folder = struct {
         const self: *Folder = @ptrCast(@alignCast(ctx));
         const p = try self.pathFor(allocator, name);
         defer allocator.free(p);
-        std.fs.cwd().deleteFile(p) catch |err| switch (err) {
+        std.Io.Dir.cwd().deleteFile(app_io.io(), p) catch |err| switch (err) {
             error.FileNotFound => {},
             else => return err,
         };
@@ -85,11 +86,11 @@ pub const Folder = struct {
     /// A drive folder that is not mounted (unplugged disk, signed-out client)
     /// must read as an error, not as "empty drive" that would re-upload all.
     fn checkRoot(self: *Folder) !void {
-        var dir = std.fs.cwd().openDir(self.root, .{}) catch |err| switch (err) {
+        var dir = std.Io.Dir.cwd().openDir(app_io.io(), self.root, .{}) catch |err| switch (err) {
             error.FileNotFound => return error.SyncFolderMissing,
             else => return err,
         };
-        dir.close();
+        dir.close(app_io.io());
     }
 
     const folder_vtable: Transport.VTable = .{ .get = get, .put = put, .delete = delete };
@@ -115,7 +116,7 @@ pub const WebDav = struct {
     last_status: u16 = 0,
 
     pub fn init(allocator: std.mem.Allocator, url: []const u8, folder: []const u8, username: []const u8, password: []const u8) !WebDav {
-        const trimmed = std.mem.trimRight(u8, std.mem.trim(u8, url, " \t\r\n"), "/");
+        const trimmed = std.mem.trimEnd(u8, std.mem.trim(u8, url, " \t\r\n"), "/");
         if (!std.ascii.startsWithIgnoreCase(trimmed, "https://") and !std.ascii.startsWithIgnoreCase(trimmed, "http://")) return error.InvalidSyncUrl;
         _ = std.Uri.parse(trimmed) catch return error.InvalidSyncUrl;
         const base_url = try allocator.dupe(u8, trimmed);
@@ -123,7 +124,7 @@ pub const WebDav = struct {
         const encoded_folder = try encodePath(allocator, std.mem.trim(u8, folder, " \t/\\"));
         errdefer allocator.free(encoded_folder);
 
-        const credentials = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ username, password });
+        const credentials = try allocator.print("{s}:{s}", .{ username, password });
         defer {
             std.crypto.secureZero(u8, credentials);
             allocator.free(credentials);
@@ -257,12 +258,12 @@ pub const WebDav = struct {
         }
 
         for (paths.items) |folder_path| {
-            const url = try std.fmt.allocPrint(allocator, "{s}/{s}/", .{ self.base_url, folder_path });
+            const url = try allocator.print("{s}/{s}/", .{ self.base_url, folder_path });
             defer allocator.free(url);
             try self.mkcol(allocator, url);
         }
         for (dir_ends.items) |dir_end_i| {
-            const sub = try std.fmt.allocPrint(allocator, "{s}/", .{dirs.items[0..dir_end_i]});
+            const sub = try allocator.print("{s}/", .{dirs.items[0..dir_end_i]});
             defer allocator.free(sub);
             const url = try self.urlFor(allocator, sub);
             defer allocator.free(url);
@@ -386,7 +387,7 @@ const FakeDav = struct {
 
     fn fetch(allocator: std.mem.Allocator, req: http_client.Request) anyerror!http_client.Response {
         const a = std.testing.allocator;
-        try log.writer(a).print("{s} {s}\n", .{ http_client.methodName(req.method), req.url });
+        try log.print(a, "{s} {s}\n", .{ http_client.methodName(req.method), req.url });
         if (require_auth.len > 0) {
             var ok = false;
             for (req.headers) |h| {
@@ -487,7 +488,7 @@ test "sync folder transport writes nested files and treats a missing root as an 
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     var folder = Folder{ .root = root };
     const t = folder.transport();

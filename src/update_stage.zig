@@ -9,6 +9,7 @@
 //!
 //! Pure std file operations: no platform imports, so the swap and rollback
 //! run in the fast suite against a temp dir.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 
 /// Directory inside the install that holds downloads and unpacked releases.
@@ -28,20 +29,20 @@ pub fn parseSha256Digest(digest: []const u8) ?[32]u8 {
     return out;
 }
 
-pub fn sha256File(dir: std.fs.Dir, sub_path: []const u8) ![32]u8 {
-    var file = try dir.openFile(sub_path, .{});
-    defer file.close();
+pub fn sha256File(dir: std.Io.Dir, sub_path: []const u8) ![32]u8 {
+    var file = try dir.openFile(app_io.io(), sub_path, .{});
+    defer file.close(app_io.io());
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     var buf: [64 * 1024]u8 = undefined;
     while (true) {
-        const n = try file.read(&buf);
+        const n = try app_io.read(file, &buf);
         if (n == 0) break;
         hasher.update(buf[0..n]);
     }
     return hasher.finalResult();
 }
 
-pub fn verifySha256(dir: std.fs.Dir, sub_path: []const u8, expected: [32]u8) !void {
+pub fn verifySha256(dir: std.Io.Dir, sub_path: []const u8, expected: [32]u8) !void {
     const actual = try sha256File(dir, sub_path);
     if (!std.mem.eql(u8, &actual, &expected)) return error.ChecksumMismatch;
 }
@@ -49,11 +50,11 @@ pub fn verifySha256(dir: std.fs.Dir, sub_path: []const u8, expected: [32]u8) !vo
 /// Unpack `zip_sub_path` (relative to `dir`) into `dest`. Backslash entry
 /// names are accepted: Windows PowerShell's Compress-Archive writes them.
 /// std.zip rejects absolute and `..` entry names.
-pub fn extractZip(dir: std.fs.Dir, zip_sub_path: []const u8, dest: std.fs.Dir) !void {
-    var file = try dir.openFile(zip_sub_path, .{});
-    defer file.close();
+pub fn extractZip(dir: std.Io.Dir, zip_sub_path: []const u8, dest: std.Io.Dir) !void {
+    var file = try dir.openFile(app_io.io(), zip_sub_path, .{});
+    defer file.close(app_io.io());
     var read_buf: [16 * 1024]u8 = undefined;
-    var reader = file.reader(&read_buf);
+    var reader = file.reader(app_io.io(), &read_buf);
     try std.zip.extract(dest, &reader, .{ .allow_backslashes = true });
 }
 
@@ -91,7 +92,7 @@ pub const Journal = struct {
     /// Put every replaced file back, newest first. Best effort: an entry that
     /// cannot be restored is skipped so the rest still are; the first such
     /// error is returned.
-    pub fn rollback(self: *Journal, install: std.fs.Dir) !void {
+    pub fn rollback(self: *Journal, install: std.Io.Dir) !void {
         var first_err: ?anyerror = null;
         var i = self.entries.items.len;
         while (i > 0) {
@@ -105,22 +106,22 @@ pub const Journal = struct {
                     continue;
                 };
                 defer self.allocator.free(new_aside);
-                install.rename(e.rel, new_aside) catch |err| {
+                install.rename(e.rel, install, new_aside, app_io.io()) catch |err| {
                     if (first_err == null) first_err = err;
                     continue;
                 };
-                install.rename(aside, e.rel) catch |err| {
+                install.rename(aside, install, e.rel, app_io.io()) catch |err| {
                     if (first_err == null) first_err = err;
                     continue;
                 };
             } else {
-                install.deleteFile(e.rel) catch |err| switch (err) {
+                install.deleteFile(app_io.io(), e.rel) catch |err| switch (err) {
                     error.FileNotFound => {},
                     else => {
                         // In use: at least get it out of the way.
                         const new_aside = asideName(self.allocator, install, e.rel) catch continue;
                         defer self.allocator.free(new_aside);
-                        install.rename(e.rel, new_aside) catch {};
+                        install.rename(e.rel, install, new_aside, app_io.io()) catch {};
                     },
                 };
             }
@@ -131,14 +132,14 @@ pub const Journal = struct {
 
 /// First free `<rel>.wispterm-old`, `<rel>.wispterm-old-2`, ... A file moved
 /// aside by an earlier update may still be running, so it cannot be reused.
-pub fn asideName(allocator: std.mem.Allocator, install: std.fs.Dir, rel: []const u8) ![]u8 {
+pub fn asideName(allocator: std.mem.Allocator, install: std.Io.Dir, rel: []const u8) ![]u8 {
     var n: u32 = 1;
     while (n < 1000) : (n += 1) {
         const name = if (n == 1)
-            try std.fmt.allocPrint(allocator, "{s}{s}", .{ rel, aside_suffix })
+            try allocator.print("{s}{s}", .{ rel, aside_suffix })
         else
-            try std.fmt.allocPrint(allocator, "{s}{s}-{d}", .{ rel, aside_suffix, n });
-        install.access(name, .{}) catch |err| switch (err) {
+            try allocator.print("{s}{s}-{d}", .{ rel, aside_suffix, n });
+        install.access(app_io.io(), name, .{}) catch |err| switch (err) {
             error.FileNotFound => return name,
             else => {
                 allocator.free(name);
@@ -153,7 +154,7 @@ pub fn asideName(allocator: std.mem.Allocator, install: std.fs.Dir, rel: []const
 /// Relative paths of every file under `staged`, with `main_exe` (if present)
 /// moved last: a swap that stops part way then leaves the old program in
 /// place. Caller frees with `freePaths`.
-pub fn listStagedFiles(allocator: std.mem.Allocator, staged: std.fs.Dir, main_exe: []const u8) ![][]u8 {
+pub fn listStagedFiles(allocator: std.mem.Allocator, staged: std.Io.Dir, main_exe: []const u8) ![][]u8 {
     var list: std.ArrayListUnmanaged([]u8) = .empty;
     errdefer freePathList(allocator, &list);
     var main_found: ?[]u8 = null;
@@ -161,7 +162,7 @@ pub fn listStagedFiles(allocator: std.mem.Allocator, staged: std.fs.Dir, main_ex
 
     var walker = try staged.walk(allocator);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(app_io.io())) |entry| {
         if (entry.kind != .file) continue;
         const rel = try allocator.dupe(u8, entry.path);
         if (main_found == null and std.mem.eql(u8, rel, main_exe)) {
@@ -202,8 +203,8 @@ pub fn freePaths(allocator: std.mem.Allocator, paths: [][]u8) void {
 /// roll back if the new version will not start, else `deinit` it.
 pub fn swapIn(
     allocator: std.mem.Allocator,
-    staged: std.fs.Dir,
-    install: std.fs.Dir,
+    staged: std.Io.Dir,
+    install: std.Io.Dir,
     main_exe: []const u8,
 ) !Journal {
     const files = try listStagedFiles(allocator, staged, main_exe);
@@ -217,7 +218,7 @@ pub fn swapIn(
     }
 
     for (files) |rel| {
-        if (std.fs.path.dirname(rel)) |parent| try install.makePath(parent);
+        if (std.fs.path.dirname(rel)) |parent| try install.createDirPath(app_io.io(), parent);
 
         // Allocate everything before touching the file, so the journal always
         // records each rename that happened.
@@ -226,7 +227,7 @@ pub fn swapIn(
         errdefer allocator.free(rel_owned);
 
         const exists = blk: {
-            install.access(rel, .{}) catch |err| switch (err) {
+            install.access(app_io.io(), rel, .{}) catch |err| switch (err) {
                 error.FileNotFound => break :blk false,
                 else => return err,
             };
@@ -237,7 +238,7 @@ pub fn swapIn(
 
         if (aside) |name| try renameRetrying(install, rel, install, name);
         renameRetrying(staged, rel, install, rel) catch |err| {
-            if (aside) |name| install.rename(name, rel) catch {};
+            if (aside) |name| install.rename(name, install, rel, app_io.io()) catch {};
             return err;
         };
         journal.entries.appendAssumeCapacity(.{ .rel = rel_owned, .aside = aside });
@@ -248,14 +249,14 @@ pub fn swapIn(
 /// An antivirus scanning a new file, or a sync client reading the current
 /// one, holds it open for a moment and Windows refuses the rename meanwhile
 /// (magpie's asideWaits). Try a few times before giving up.
-fn renameRetrying(from_dir: std.fs.Dir, from: []const u8, to_dir: std.fs.Dir, to: []const u8) !void {
+fn renameRetrying(from_dir: std.Io.Dir, from: []const u8, to_dir: std.Io.Dir, to: []const u8) !void {
     const waits_ms = [_]u64{ 100, 200, 400, 800, 1500 };
     var i: usize = 0;
     while (true) : (i += 1) {
-        std.fs.rename(from_dir, from, to_dir, to) catch |err| switch (err) {
+        std.Io.Dir.rename(from_dir, from, to_dir, to, app_io.io()) catch |err| switch (err) {
             error.AccessDenied, error.FileBusy => {
                 if (i >= waits_ms.len) return err;
-                std.Thread.sleep(waits_ms[i] * std.time.ns_per_ms);
+                app_io.sleep(waits_ms[i] * std.time.ns_per_ms);
                 continue;
             },
             else => return err,
@@ -267,19 +268,19 @@ fn renameRetrying(from_dir: std.fs.Dir, from: []const u8, to_dir: std.fs.Dir, to
 /// Remove files earlier updates moved aside. One still running (an older
 /// window that has not quit yet) cannot be removed and is left for the next
 /// launch. Skips the staging directory.
-pub fn removeAsideFiles(allocator: std.mem.Allocator, install: std.fs.Dir) void {
+pub fn removeAsideFiles(allocator: std.mem.Allocator, install: std.Io.Dir) void {
     var walker = install.walk(allocator) catch return;
     defer walker.deinit();
     var doomed: std.ArrayListUnmanaged([]u8) = .empty;
     defer freePathList(allocator, &doomed);
-    while (walker.next() catch null) |entry| {
+    while (walker.next(app_io.io()) catch null) |entry| {
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.path, staging_dir_name)) continue;
         if (!isAsideName(entry.basename)) continue;
         const p = allocator.dupe(u8, entry.path) catch continue;
         doomed.append(allocator, p) catch allocator.free(p);
     }
-    for (doomed.items) |p| install.deleteFile(p) catch {};
+    for (doomed.items) |p| install.deleteFile(app_io.io(), p) catch {};
 }
 
 pub fn isAsideName(name: []const u8) bool {
@@ -292,18 +293,18 @@ pub fn isAsideName(name: []const u8) bool {
 }
 
 /// Delete the staging directory (downloads and unpacked releases). Best effort.
-pub fn removeStaging(install: std.fs.Dir) void {
-    install.deleteTree(staging_dir_name) catch {};
+pub fn removeStaging(install: std.Io.Dir) void {
+    install.deleteTree(app_io.io(), staging_dir_name) catch {};
 }
 
-fn writeFile(dir: std.fs.Dir, sub_path: []const u8, data: []const u8) !void {
-    if (std.fs.path.dirname(sub_path)) |parent| try dir.makePath(parent);
-    try dir.writeFile(.{ .sub_path = sub_path, .data = data });
+fn writeFile(dir: std.Io.Dir, sub_path: []const u8, data: []const u8) !void {
+    if (std.fs.path.dirname(sub_path)) |parent| try dir.createDirPath(app_io.io(), parent);
+    try dir.writeFile(app_io.io(), .{ .sub_path = sub_path, .data = data });
 }
 
-fn expectFile(dir: std.fs.Dir, sub_path: []const u8, data: []const u8) !void {
+fn expectFile(dir: std.Io.Dir, sub_path: []const u8, data: []const u8) !void {
     var buf: [256]u8 = undefined;
-    const got = try dir.readFile(sub_path, &buf);
+    const got = try dir.readFile(app_io.io(), sub_path, &buf);
     try std.testing.expectEqualStrings(data, got);
 }
 
@@ -371,12 +372,12 @@ test "update_stage: swapIn replaces files, adds new ones, keeps the rest" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const a = std.testing.allocator;
-    try tmp.dir.makePath("install");
-    try tmp.dir.makePath("staged");
-    var install = try tmp.dir.openDir("install", .{ .iterate = true });
-    defer install.close();
-    var staged = try tmp.dir.openDir("staged", .{ .iterate = true });
-    defer staged.close();
+    try tmp.dir.createDirPath(app_io.io(), "install");
+    try tmp.dir.createDirPath(app_io.io(), "staged");
+    var install = try tmp.dir.openDir(app_io.io(), "install", .{ .iterate = true });
+    defer install.close(app_io.io());
+    var staged = try tmp.dir.openDir(app_io.io(), "staged", .{ .iterate = true });
+    defer staged.close(app_io.io());
 
     try writeFile(install, "wispterm.exe", "old exe");
     try writeFile(install, "version.txt", "v1");
@@ -397,7 +398,7 @@ test "update_stage: swapIn replaces files, adds new ones, keeps the rest" {
     try std.testing.expectEqualStrings("wispterm.exe", journal.entries.items[2].rel);
 
     removeAsideFiles(a, install);
-    try std.testing.expectError(error.FileNotFound, install.access("wispterm.exe.wispterm-old", .{}));
+    try std.testing.expectError(error.FileNotFound, install.access(app_io.io(), "wispterm.exe.wispterm-old", .{}));
     try expectFile(install, "config", "user config");
 }
 
@@ -405,12 +406,12 @@ test "update_stage: rollback restores the previous install" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const a = std.testing.allocator;
-    try tmp.dir.makePath("install");
-    try tmp.dir.makePath("staged");
-    var install = try tmp.dir.openDir("install", .{ .iterate = true });
-    defer install.close();
-    var staged = try tmp.dir.openDir("staged", .{ .iterate = true });
-    defer staged.close();
+    try tmp.dir.createDirPath(app_io.io(), "install");
+    try tmp.dir.createDirPath(app_io.io(), "staged");
+    var install = try tmp.dir.openDir(app_io.io(), "install", .{ .iterate = true });
+    defer install.close(app_io.io());
+    var staged = try tmp.dir.openDir(app_io.io(), "staged", .{ .iterate = true });
+    defer staged.close(app_io.io());
 
     try writeFile(install, "wispterm.exe", "old exe");
     try writeFile(install, "version.txt", "v1");
@@ -424,12 +425,12 @@ test "update_stage: rollback restores the previous install" {
 
     try expectFile(install, "wispterm.exe", "old exe");
     try expectFile(install, "version.txt", "v1");
-    try std.testing.expectError(error.FileNotFound, install.access("added.dll", .{}));
+    try std.testing.expectError(error.FileNotFound, install.access(app_io.io(), "added.dll", .{}));
     // The rolled-back new files sit aside until the next launch cleans up.
     removeAsideFiles(a, install);
     var it = install.iterate();
     var count: usize = 0;
-    while (try it.next()) |_| count += 1;
+    while (try it.next(app_io.io())) |_| count += 1;
     try std.testing.expectEqual(@as(usize, 2), count);
 }
 
@@ -437,12 +438,12 @@ test "update_stage: a swap that fails part way puts back what it moved" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const a = std.testing.allocator;
-    try tmp.dir.makePath("install");
-    try tmp.dir.makePath("staged");
-    var install = try tmp.dir.openDir("install", .{ .iterate = true });
-    defer install.close();
-    var staged = try tmp.dir.openDir("staged", .{ .iterate = true });
-    defer staged.close();
+    try tmp.dir.createDirPath(app_io.io(), "install");
+    try tmp.dir.createDirPath(app_io.io(), "staged");
+    var install = try tmp.dir.openDir(app_io.io(), "install", .{ .iterate = true });
+    defer install.close(app_io.io());
+    var staged = try tmp.dir.openDir(app_io.io(), "staged", .{ .iterate = true });
+    defer staged.close(app_io.io());
 
     try writeFile(install, "a.txt", "old a");
     // A file where the release wants a directory: makePath("x") fails after
@@ -461,10 +462,10 @@ test "update_stage: extractZip unpacks a stored archive" {
     defer tmp.cleanup();
     // Minimal zip with one stored entry "dir/a.txt" = "hi".
     const zip = buildStoredZip("dir/a.txt", "hi");
-    try tmp.dir.writeFile(.{ .sub_path = "u.zip", .data = &zip });
-    try tmp.dir.makePath("out");
-    var out = try tmp.dir.openDir("out", .{});
-    defer out.close();
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "u.zip", .data = &zip });
+    try tmp.dir.createDirPath(app_io.io(), "out");
+    var out = try tmp.dir.openDir(app_io.io(), "out", .{});
+    defer out.close(app_io.io());
     try extractZip(tmp.dir, "u.zip", out);
     try expectFile(out, "dir/a.txt", "hi");
 }

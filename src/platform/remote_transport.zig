@@ -40,19 +40,19 @@ test "platform remote transport exposes websocket API" {
     try std.testing.expect(@hasDecl(@This(), "ReceiveResult"));
 
     const connect_info = @typeInfo(@TypeOf(connect)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), connect_info.params.len);
-    try std.testing.expect(connect_info.params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(connect_info.params[1].type.? == @This().Endpoint);
+    try std.testing.expectEqual(@as(usize, 2), connect_info.param_types.len);
+    try std.testing.expect(connect_info.param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(connect_info.param_types[1].? == @This().Endpoint);
 
     const send_info = @typeInfo(@TypeOf(sendUtf8)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), send_info.params.len);
-    try std.testing.expect(send_info.params[0].type.? == @This().WebSocketHandle);
-    try std.testing.expect(send_info.params[1].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 2), send_info.param_types.len);
+    try std.testing.expect(send_info.param_types[0].? == @This().WebSocketHandle);
+    try std.testing.expect(send_info.param_types[1].? == []const u8);
 
     const receive_info = @typeInfo(@TypeOf(receive)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), receive_info.params.len);
-    try std.testing.expect(receive_info.params[0].type.? == @This().WebSocketHandle);
-    try std.testing.expect(receive_info.params[1].type.? == []u8);
+    try std.testing.expectEqual(@as(usize, 2), receive_info.param_types.len);
+    try std.testing.expect(receive_info.param_types[0].? == @This().WebSocketHandle);
+    try std.testing.expect(receive_info.param_types[1].? == []u8);
 }
 
 test "platform remote transport selects backend per OS" {

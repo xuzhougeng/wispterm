@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_dirs = @import("dirs.zig");
@@ -159,7 +160,7 @@ pub fn processCwd(allocator: std.mem.Allocator, pid: i32) ?[]u8 {
 
 pub const PipeWriteError = shared.PipeWriteError;
 
-pub fn writeAllToPipe(file: std.fs.File, data: []const u8) PipeWriteError!void {
+pub fn writeAllToPipe(file: std.Io.File, data: []const u8) PipeWriteError!void {
     return impl.writeAllToPipe(file, data);
 }
 
@@ -213,8 +214,8 @@ fn joinChildForOs(
         (parent[parent.len - 1] == '\\' or parent[parent.len - 1] == '/')
     else
         parent[parent.len - 1] == '/';
-    if (parent_ends_sep) return std.fmt.allocPrint(allocator, "{s}{s}", .{ parent, child });
-    return std.fmt.allocPrint(allocator, "{s}{c}{s}", .{ parent, sep, child });
+    if (parent_ends_sep) return allocator.print("{s}{s}", .{ parent, child });
+    return allocator.print("{s}{c}{s}", .{ parent, sep, child });
 }
 
 pub fn sshAskPassScriptPath(allocator: std.mem.Allocator) ?[]const u8 {
@@ -237,7 +238,7 @@ pub fn sshAskPassScriptPathFromTempDirForOs(
 
 pub fn ensureSshAskPassScript(allocator: std.mem.Allocator) ?[]const u8 {
     if (sshAskPassHelperKindForOs(builtin.os.tag) == .helper_exe) {
-        const self_path = std.fs.selfExePathAlloc(allocator) catch return null;
+        const self_path = std.process.executablePathAlloc(app_io.io(), allocator) catch return null;
         defer allocator.free(self_path);
         return sshAskPassHelperPathFromSelfPath(allocator, builtin.os.tag, self_path) catch null;
     }
@@ -245,10 +246,10 @@ pub fn ensureSshAskPassScript(allocator: std.mem.Allocator) ?[]const u8 {
     const path = sshAskPassScriptPath(allocator) orelse return null;
     errdefer allocator.free(path);
 
-    const file = std.fs.createFileAbsolute(path, .{ .truncate = true }) catch return null;
-    defer file.close();
+    const file = std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true }) catch return null;
+    defer file.close(app_io.io());
 
-    file.writeAll(sshAskPassScriptBodyForOs(builtin.os.tag)) catch return null;
+    file.writeStreamingAll(app_io.io(), sshAskPassScriptBodyForOs(builtin.os.tag)) catch return null;
 
     // POSIX: ssh refuses to run a SSH_ASKPASS helper that is not executable
     // and silently falls back to a tty password prompt. That breaks the
@@ -258,18 +259,18 @@ pub fn ensureSshAskPassScript(allocator: std.mem.Allocator) ?[]const u8 {
     // extension and need no mode bit. (createFileAbsolute leaves the file
     // mode at the umask default, so set it explicitly here.)
     if (builtin.os.tag != .windows) {
-        file.chmod(0o700) catch {};
+        file.setPermissions(app_io.io(), app_io.permissions(0o700)) catch {};
     }
     return path;
 }
 
-pub fn putSshAskPassEnv(map: *std.process.EnvMap, askpass_path: []const u8, password: []const u8) !void {
+pub fn putSshAskPassEnv(map: *std.process.Environ.Map, askpass_path: []const u8, password: []const u8) !void {
     return putSshAskPassEnvForOs(builtin.os.tag, map, askpass_path, password);
 }
 
 pub fn putSshAskPassEnvForOs(
     os_tag: std.Target.Os.Tag,
-    map: *std.process.EnvMap,
+    map: *std.process.Environ.Map,
     askpass_path: []const u8,
     password: []const u8,
 ) !void {
@@ -288,7 +289,7 @@ test "platform process exposes wait-by-pid diagnostics API" {
     try std.testing.expectEqualStrings("none", diagnostic.operation);
     try std.testing.expectEqual(@as(u32, 0), diagnostic.code);
     try std.testing.expectEqual(@as(?u32, null), diagnostic.wait_result);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(@TypeOf(waitForPid)).@"fn".params.len);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(@TypeOf(waitForPid)).@"fn".param_types.len);
 }
 
 pub fn spawnDetached(allocator: std.mem.Allocator, argv: []const []const u8) !void {
@@ -309,13 +310,13 @@ test "platform process exposes typed detached spawn options" {
     try std.testing.expectEqualStrings("wispterm.exe", options.argv[0]);
     try std.testing.expectEqualStrings("C:/WispTerm", options.cwd.?);
     try std.testing.expect(options.create_no_window);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(spawnDetachedWithOptions)).@"fn".params.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(spawnDetachedWithOptions)).@"fn".param_types.len);
 }
 
 test "platform process wait exposes a child exit poll API" {
     const ChildId = std.process.Child.Id;
-    try std.testing.expect(@typeInfo(@TypeOf(childExited)).@"fn".params[0].type.? == ChildId);
-    try std.testing.expect(@typeInfo(@TypeOf(childExited)).@"fn".params[1].type.? == u32);
+    try std.testing.expect(@typeInfo(@TypeOf(childExited)).@"fn".param_types[0].? == ChildId);
+    try std.testing.expect(@typeInfo(@TypeOf(childExited)).@"fn".param_types[1].? == u32);
     try std.testing.expect(@typeInfo(@TypeOf(childExited)).@"fn".return_type.? == ChildExit);
 }
 
@@ -346,7 +347,7 @@ test "platform process selects helper exe askpass helper on Windows" {
 }
 
 test "platform process marks Windows askpass env for self exe mode" {
-    var env = std.process.EnvMap.init(std.testing.allocator);
+    var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
 
     try putSshAskPassEnvForOs(.windows, &env, "C:/WispTerm/WispTerm.exe", "secret");
@@ -360,20 +361,19 @@ test "platform process marks Windows askpass env for self exe mode" {
 
 test "platform process owns child termination and pipe writes" {
     const ChildId = std.process.Child.Id;
-    try std.testing.expect(@typeInfo(@TypeOf(terminateChild)).@"fn".params[0].type.? == ChildId);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(writeAllToPipe)).@"fn".params.len);
+    try std.testing.expect(@typeInfo(@TypeOf(terminateChild)).@"fn".param_types[0].? == ChildId);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(writeAllToPipe)).@"fn".param_types.len);
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var file = try tmp.dir.createFile("pipe-write.txt", .{ .read = true });
-    defer file.close();
+    var file = try tmp.dir.createFile(app_io.io(), "pipe-write.txt", .{ .read = true });
+    defer file.close(app_io.io());
 
     try writeAllToPipe(file, "abc");
-    try file.seekTo(0);
 
     var buf: [3]u8 = undefined;
-    const read_len = try file.readAll(&buf);
+    const read_len = try file.readPositionalAll(app_io.io(), &buf, 0);
     try std.testing.expectEqual(@as(usize, 3), read_len);
     try std.testing.expectEqualStrings("abc", &buf);
 }
@@ -431,9 +431,9 @@ test "platform process selects local command tools and shell fallbacks by target
 }
 
 test "platform process exposes detached spawn API" {
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(spawnDetached)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(spawnDetached)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(spawnDetached)).@"fn".params[1].type.? == []const []const u8);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(spawnDetached)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(spawnDetached)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(spawnDetached)).@"fn".param_types[1].? == []const []const u8);
 }
 
 test "platform process selects backend by target OS" {
@@ -447,4 +447,18 @@ test "local command tool description mentions the working-directory default" {
     try std.testing.expect(std.mem.indexOf(u8, posix, "working directory") != null);
     const win = localCommandToolDescriptionForOs(.windows);
     try std.testing.expect(std.mem.indexOf(u8, win, "working directory") != null);
+}
+
+/// childExited consumes the POSIX wait status. A second waitpid would be
+/// invalid. Windows still owns both process handles until Child.wait.
+pub fn finishReapedChild(child: *std.process.Child) void {
+    if (builtin.os.tag == .windows) {
+        _ = child.wait(app_io.io()) catch {};
+        return;
+    }
+    inline for (.{ "stdin", "stdout", "stderr" }) |name| {
+        if (@field(child, name)) |pipe| pipe.close(app_io.io());
+        @field(child, name) = null;
+    }
+    child.id = null;
 }

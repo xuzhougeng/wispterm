@@ -2,6 +2,8 @@
 //! `ssh.exe ... tmux -CC` transport, plus a `TmuxBridge` whose panes are backed
 //! by virtual PTY pipe pairs.
 
+const winapi = @import("../platform/winapi.zig");
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Config = @import("../config.zig");
@@ -16,7 +18,7 @@ const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const INVALID_HANDLE_VALUE = windows.INVALID_HANDLE_VALUE;
 const DWORD = windows.DWORD;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 
 const startf_use_std_handles: DWORD = 0x00000100;
 const create_no_window: DWORD = 0x08000000;
@@ -84,7 +86,7 @@ extern "kernel32" fn CreateProcessW(
     lpEnvironment: ?*anyopaque,
     lpCurrentDirectory: ?[*:0]const u16,
     lpStartupInfo: *windows.STARTUPINFOW,
-    lpProcessInformation: *windows.PROCESS_INFORMATION,
+    lpProcessInformation: *winapi.PROCESS_INFORMATION,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn PeekNamedPipe(
@@ -101,7 +103,7 @@ extern "kernel32" fn ReadFile(
     lpBuffer: [*]u8,
     nNumberOfBytesToRead: DWORD,
     lpNumberOfBytesRead: *DWORD,
-    lpOverlapped: ?*windows.OVERLAPPED,
+    lpOverlapped: ?*winapi.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn WriteFile(
@@ -109,7 +111,7 @@ extern "kernel32" fn WriteFile(
     lpBuffer: [*]const u8,
     nNumberOfBytesToWrite: DWORD,
     lpNumberOfBytesWritten: *DWORD,
-    lpOverlapped: ?*windows.OVERLAPPED,
+    lpOverlapped: ?*winapi.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) callconv(.winapi) DWORD;
@@ -163,7 +165,7 @@ const RawTransport = struct {
         const inherit_sa = SECURITY_ATTRIBUTES{
             .nLength = @sizeOf(SECURITY_ATTRIBUTES),
             .lpSecurityDescriptor = null,
-            .bInheritHandle = windows.TRUE,
+            .bInheritHandle = 1,
         };
 
         if (CreatePipe(&child_stdin_read, &self.stdin_write, &inherit_sa, 0) == 0) return error.CreatePipeFailed;
@@ -188,31 +190,31 @@ const RawTransport = struct {
 
         var askpass_path: ?[]const u8 = null;
         defer if (askpass_path) |path| alloc.free(path);
-        var env_map: ?std.process.EnvMap = null;
+        var env_map: ?std.process.Environ.Map = null;
         defer if (env_map) |*map| map.deinit();
-        var env_block: ?[]u16 = null;
+        var env_block: ?[:0]const u16 = null;
         defer if (env_block) |block| alloc.free(block);
 
         if (password.len > 0) {
             askpass_path = platform_process.ensureSshAskPassScript(alloc) orelse return error.SshAskPassUnavailable;
-            env_map = try std.process.getEnvMap(alloc);
+            env_map = try app_io.environ().createMap(alloc);
             if (env_map) |*map| {
                 try map.put("SSH_ASKPASS", askpass_path.?);
                 try map.put("SSH_ASKPASS_REQUIRE", "force");
                 try map.put("DISPLAY", "wispterm");
                 try map.put("WISPTERM_SSH_PASSWORD", password);
-                env_block = try std.process.createWindowsEnvBlock(alloc, map);
+                env_block = (try map.createWindowsBlock(alloc, .{})).slice;
             }
         }
-        const env_ptr: ?*anyopaque = if (env_block) |block| @ptrCast(block.ptr) else null;
+        const env_ptr: ?*anyopaque = if (env_block) |block| @ptrCast(@constCast(block.ptr)) else null;
 
-        var proc_info: windows.PROCESS_INFORMATION = undefined;
+        var proc_info: winapi.PROCESS_INFORMATION = undefined;
         if (CreateProcessW(
             null,
             @ptrCast(cmd_buf.ptr),
             null,
             null,
-            windows.TRUE,
+            1,
             create_no_window | create_unicode_environment,
             env_ptr,
             null,
@@ -258,7 +260,7 @@ const RawTransport = struct {
         if (self.process != INVALID_HANDLE_VALUE) {
             const result = WaitForSingleObject(self.process, 250);
             if (result == wait_timeout) {
-                windows.TerminateProcess(self.process, 1) catch {};
+                _ = winapi.TerminateProcess(self.process, 1);
                 _ = WaitForSingleObject(self.process, 1000);
             }
         }
@@ -423,7 +425,7 @@ pub const TmuxController = struct {
             self.bridge.session.clearCommands();
         }
 
-        const now = std.time.milliTimestamp();
+        const now = app_io.milliTimestamp();
         if (now - self.last_pane_meta_ms >= 2000) {
             self.last_pane_meta_ms = now;
             self.bridge.session.refreshPaneMeta() catch {};
@@ -456,11 +458,11 @@ pub const TmuxController = struct {
         self.last_rows = 0;
         self.bridge.session.resetForReconnect();
         self.reconnecting = true;
-        self.next_retry_ms = std.time.milliTimestamp() + self.backoff_ms;
+        self.next_retry_ms = app_io.milliTimestamp() + self.backoff_ms;
     }
 
     fn tryReconnect(self: *TmuxController) void {
-        if (std.time.milliTimestamp() < self.next_retry_ms) return;
+        if (app_io.milliTimestamp() < self.next_retry_ms) return;
 
         var attach_cmd: ?[]u8 = null;
         const reconnect_cmd: []const u8 = if (self.had_handshake) blk: {
@@ -492,7 +494,7 @@ pub const TmuxController = struct {
 
     fn scheduleRetry(self: *TmuxController) void {
         self.backoff_ms = @min(self.backoff_ms * 2, MAX_BACKOFF_MS);
-        self.next_retry_ms = std.time.milliTimestamp() + self.backoff_ms;
+        self.next_retry_ms = app_io.milliTimestamp() + self.backoff_ms;
     }
 
     fn maybeInjectPassword(self: *TmuxController, chunk: []const u8) void {

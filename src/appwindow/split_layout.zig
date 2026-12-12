@@ -213,7 +213,7 @@ pub fn hitTestDivider(x: i32, y: i32) ?DividerHit {
     for (active_tab.tree.nodes, 0..) |node, i| {
         switch (node) {
             .split => |s| {
-                const handle: SplitTree.Node.Handle = @enumFromInt(i);
+                const handle: SplitTree.Node.Handle = @fromBackingInt(@intCast(i));
                 const slot = spatial.slots[i];
 
                 // Convert normalized coords to pixels

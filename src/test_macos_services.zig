@@ -1,5 +1,6 @@
 //! Native macOS platform-service smoke-test entry point.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 
 const clipboard = @import("platform/clipboard.zig");
@@ -53,12 +54,12 @@ test "macOS clipboard reads a pasted image as a temp PNG file" {
     const owner = clipboard.windowOwner(0);
     const path = clipboard.readImageAsPngTemp(std.testing.allocator, owner) orelse return error.ExpectedClipboardImage;
     defer std.testing.allocator.free(path);
-    defer std.fs.deleteFileAbsolute(path) catch {};
+    defer std.Io.Dir.deleteFileAbsolute(app_io.io(), path) catch {};
 
     try std.testing.expect(std.fs.path.isAbsolute(path));
     try std.testing.expect(std.mem.endsWith(u8, path, ".png"));
 
-    const data = try std.fs.cwd().readFileAlloc(std.testing.allocator, path, 1024 * 1024);
+    const data = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, std.testing.allocator, .limited(1024 * 1024));
     defer std.testing.allocator.free(data);
 
     // The PNG signature must survive the clipboard round-trip, and for a
@@ -93,7 +94,7 @@ test "macOS config watcher observes directory changes" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const real_dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const real_dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(real_dir);
 
     var watcher = config_watcher.DirectoryWatcher.initPath(real_dir) orelse return error.ExpectedConfigWatcher;
@@ -101,9 +102,9 @@ test "macOS config watcher observes directory changes" {
     try std.testing.expect(!watcher.hasChanged());
 
     {
-        var file = try tmp.dir.createFile("config", .{ .truncate = true });
-        defer file.close();
-        try file.writeAll("font-family = Menlo\n");
+        var file = try tmp.dir.createFile(app_io.io(), "config", .{ .truncate = true });
+        defer file.close(app_io.io());
+        try file.writeStreamingAll(app_io.io(), "font-family = Menlo\n");
     }
 
     var observed = false;
@@ -112,7 +113,7 @@ test "macOS config watcher observes directory changes" {
             observed = true;
             break;
         }
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        app_io.sleep(10 * std.time.ns_per_ms);
     }
     try std.testing.expect(observed);
 }

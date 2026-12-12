@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ai_chat_protocol = @import("../assistant/conversation/protocol.zig");
 const ai_chat_types = @import("../assistant/conversation/types.zig");
@@ -99,8 +100,7 @@ pub fn validateImportedFunctionName(name: []const u8) !void {
 }
 
 pub fn generateSkillMdFromHelp(allocator: std.mem.Allocator, input: GenerateHelpInput) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "---\nname: {s}\ndescription: {s}\n---\n\n" ++
             "# {s}\n\n" ++
             "Use this executable tool when the task matches the help text below.\n\n" ++
@@ -118,8 +118,7 @@ pub fn generateSkillMdFromAiDraft(
     evidence: []const u8,
     draft: []const u8,
 ) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "---\nname: {s}\ndescription: Local executable tool imported into WispTerm\n---\n\n" ++
             "# {s}\n\n" ++
             "This tool was imported from a binary without `--skill`, `--help`, or a packaged `SKILL.md`. The description below is an AI-generated draft from limited metadata and must be corrected by the user before relying on it.\n\n" ++
@@ -202,19 +201,19 @@ pub fn readInstalledTool(
 ) !?InstalledTool {
     try validateToolId(id);
 
-    var root = std.fs.openDirAbsolute(tools_root, .{}) catch |err| switch (err) {
+    var root = std.Io.Dir.openDirAbsolute(app_io.io(), tools_root, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
-    defer root.close();
+    defer root.close(app_io.io());
 
-    var tool_dir = root.openDir(id, .{}) catch |err| switch (err) {
+    var tool_dir = root.openDir(app_io.io(), id, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
-    defer tool_dir.close();
+    defer tool_dir.close(app_io.io());
 
-    const manifest_bytes = tool_dir.readFileAlloc(allocator, "manifest.json", MAX_MANIFEST_BYTES) catch |err| switch (err) {
+    const manifest_bytes = tool_dir.readFileAlloc(app_io.io(), "manifest.json", allocator, .limited(MAX_MANIFEST_BYTES)) catch |err| switch (err) {
         error.FileNotFound, error.IsDir => return error.MissingToolFile,
         else => return err,
     };
@@ -223,7 +222,7 @@ pub fn readInstalledTool(
     defer manifest.deinit(allocator);
     try validateInstalledManifest(id, manifest);
 
-    const skill_md = tool_dir.readFileAlloc(allocator, "SKILL.md", MAX_SKILL_MD_BYTES) catch |err| switch (err) {
+    const skill_md = tool_dir.readFileAlloc(app_io.io(), "SKILL.md", allocator, .limited(MAX_SKILL_MD_BYTES)) catch |err| switch (err) {
         error.FileNotFound, error.IsDir => return error.MissingToolFile,
         else => return err,
     };
@@ -248,17 +247,17 @@ pub fn readInstalledTool(
 }
 
 pub fn scanInstalledTools(allocator: std.mem.Allocator, tools_root: []const u8) ![]InstalledTool {
-    var root = std.fs.openDirAbsolute(tools_root, .{ .iterate = true }) catch |err| switch (err) {
+    var root = std.Io.Dir.openDirAbsolute(app_io.io(), tools_root, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return allocator.alloc(InstalledTool, 0),
         else => return err,
     };
-    defer root.close();
+    defer root.close(app_io.io());
 
     var list: std.ArrayListUnmanaged(InstalledTool) = .empty;
     errdefer freeInstalledToolsBuilder(allocator, &list);
 
     var it = root.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .directory) continue;
         const tool = readInstalledTool(allocator, tools_root, entry.name) catch |err| switch (err) {
             error.FileNotFound,
@@ -511,9 +510,9 @@ test "tool_registry: readInstalledTool rejects executable paths outside bin" {
     for (cases, 0..) |executable, i| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const tools_root = try tmp.dir.realpathAlloc(a, ".");
+        const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
         defer a.free(tools_root);
-        const id = try std.fmt.allocPrint(a, "bad{d}", .{i});
+        const id = try a.print("bad{d}", .{i});
         defer a.free(id);
 
         try writeInstalledToolFixture(a, tmp.dir, id, id, executable);
@@ -543,7 +542,7 @@ test "tool_registry: scanInstalledTools ignores malformed executable paths and i
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const tools_root = try tmp.dir.realpathAlloc(a, ".");
+    const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(tools_root);
 
     try writeInstalledToolFixture(a, tmp.dir, "ok", "ok", "bin/ok.exe");
@@ -561,7 +560,7 @@ test "tool_registry: scanInstalledTools propagates OutOfMemory from tool reads" 
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const tools_root = try tmp.dir.realpathAlloc(a, ".");
+    const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(tools_root);
 
     try writeInstalledToolFixture(a, tmp.dir, "oom", "oom", "bin/oom.exe");
@@ -608,14 +607,14 @@ test "tool_registry: dynamic snapshots include specs and runtime paths for enabl
 
 fn writeInstalledToolFixture(
     allocator: std.mem.Allocator,
-    dir: std.fs.Dir,
+    dir: std.Io.Dir,
     id: []const u8,
     manifest_id: []const u8,
     executable: []const u8,
 ) !void {
-    const bin_path = try std.fmt.allocPrint(allocator, "{s}/bin", .{id});
+    const bin_path = try allocator.print("{s}/bin", .{id});
     defer allocator.free(bin_path);
-    try dir.makePath(bin_path);
+    try dir.createDirPath(app_io.io(), bin_path);
 
     const manifest_json = try manifestToJson(allocator, .{
         .id = manifest_id,
@@ -629,11 +628,11 @@ fn writeInstalledToolFixture(
     });
     defer allocator.free(manifest_json);
 
-    const manifest_path = try std.fmt.allocPrint(allocator, "{s}/manifest.json", .{id});
+    const manifest_path = try allocator.print("{s}/manifest.json", .{id});
     defer allocator.free(manifest_path);
-    try dir.writeFile(.{ .sub_path = manifest_path, .data = manifest_json });
+    try dir.writeFile(app_io.io(), .{ .sub_path = manifest_path, .data = manifest_json });
 
-    const skill_path = try std.fmt.allocPrint(allocator, "{s}/SKILL.md", .{id});
+    const skill_path = try allocator.print("{s}/SKILL.md", .{id});
     defer allocator.free(skill_path);
-    try dir.writeFile(.{ .sub_path = skill_path, .data = "---\nname: fixture\n---\nUse fixture.\n" });
+    try dir.writeFile(app_io.io(), .{ .sub_path = skill_path, .data = "---\nname: fixture\n---\nUse fixture.\n" });
 }

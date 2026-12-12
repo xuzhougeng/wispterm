@@ -60,7 +60,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Format check
         run: zig fmt --check build.zig src
@@ -91,7 +91,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Fetch dependencies
         shell: bash
@@ -168,7 +168,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Fetch dependencies
         shell: pwsh
@@ -205,7 +205,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
           # No Zig cache here. setup-zig saves the global cache in its post
           # step even when the run is cancelled, and a cache saved mid-build
           # carries manifests whose objects were never written. Every later

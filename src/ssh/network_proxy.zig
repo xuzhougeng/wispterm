@@ -2,6 +2,7 @@
 //! OpenSSH still owns SSH authentication and host-key verification; a bundled
 //! stdio helper only establishes the underlying byte stream (as in MobaXterm's
 //! per-session proxy settings, not an SSH ProxyJump).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -56,10 +57,10 @@ pub const Config = struct {
     pub fn fromFields(kind_text: []const u8, host_text: []const u8, port_text: []const u8) ?Config {
         const kind = Kind.parse(kind_text) orelse return null;
         if (kind == .none) return .{};
-        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = std.fs.selfExeDirPath(&dir_buf) catch return null;
-        var helper_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const helper = std.fmt.bufPrint(&helper_buf, "{s}{s}wispterm-ssh-proxy{s}", .{
+        var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const dir = app_io.executableDirPath(&dir_buf) catch return null;
+        var helper_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const helper = std.mem.print(&helper_buf, "{s}{s}wispterm-ssh-proxy{s}", .{
             dir, std.fs.path.sep_str, if (builtin.os.tag == .windows) ".exe" else "",
         }) catch return null;
         return forHelper(kind, host_text, port_text, helper);
@@ -79,8 +80,8 @@ pub const Config = struct {
         @memcpy(result.host_buf[0..host_value.len], host_value);
         result.host_len = host_value.len;
         const port_number = std.fmt.parseInt(u16, port_text, 10) catch return null;
-        result.port_len = (std.fmt.bufPrint(&result.port_buf, "{d}", .{port_number}) catch return null).len;
-        const option_value = std.fmt.bufPrint(&result.option_buf, "ProxyCommand=\"{s}\" {s} {s} {s} %h %p", .{ helper, kind.fieldValue(), result.host(), result.port() }) catch return null;
+        result.port_len = (std.mem.print(&result.port_buf, "{d}", .{port_number}) catch return null).len;
+        const option_value = std.mem.print(&result.option_buf, "ProxyCommand=\"{s}\" {s} {s} {s} %h %p", .{ helper, kind.fieldValue(), result.host(), result.port() }) catch return null;
         result.option_len = option_value.len;
         return result;
     }

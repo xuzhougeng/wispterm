@@ -49,7 +49,7 @@ modules:
       env:
         ZIG_GLOBAL_CACHE_DIR: /run/build/wispterm/.zig-cache
     build-commands:
-      - zig build -Doptimize=ReleaseFast -Dtarget=x86_64-linux-gnu
+      - zig build -Doptimize=fast -Dtarget=x86_64-linux-gnu
       - install -Dm755 zig-out/bin/wispterm /app/bin/wispterm
       - install -Dm644 packaging/linux/wispterm.desktop /app/share/applications/com.wispterm.terminal.desktop
       - install -Dm644 packaging/linux/com.wispterm.terminal.metainfo.xml /app/share/metainfo/com.wispterm.terminal.metainfo.xml

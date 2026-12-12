@@ -83,7 +83,7 @@ extern "winhttp" fn WinHttpSetOption(
     dwOption: windows.DWORD,
     lpBuffer: ?*anyopaque,
     dwBufferLength: windows.DWORD,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpSendRequest(
     hRequest: HINTERNET,
@@ -93,12 +93,12 @@ extern "winhttp" fn WinHttpSendRequest(
     dwOptionalLength: windows.DWORD,
     dwTotalLength: windows.DWORD,
     dwContext: usize,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpReceiveResponse(
     hRequest: HINTERNET,
     lpReserved: ?*anyopaque,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpWebSocketCompleteUpgrade(
     hRequest: HINTERNET,
@@ -127,7 +127,7 @@ extern "winhttp" fn WinHttpWebSocketClose(
     dwReasonLength: windows.DWORD,
 ) callconv(.winapi) windows.DWORD;
 
-extern "winhttp" fn WinHttpCloseHandle(hInternet: HINTERNET) callconv(.winapi) windows.BOOL;
+extern "winhttp" fn WinHttpCloseHandle(hInternet: HINTERNET) callconv(.winapi) i32;
 
 const winhttp_access_type_default_proxy: windows.DWORD = 0;
 const winhttp_flag_secure: windows.DWORD = 0x00800000;

@@ -1,11 +1,12 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
 pub const NativeHandle = if (builtin.os.tag == .windows) std.os.windows.HWND else usize;
 pub const MessageId = u32;
-pub const WordParam = if (builtin.os.tag == .windows) std.os.windows.WPARAM else usize;
+pub const WordParam = if (builtin.os.tag == .windows) usize else usize;
 pub const LongParam = if (builtin.os.tag == .windows) std.os.windows.LPARAM else isize;
-pub const MessageResult = if (builtin.os.tag == .windows) std.os.windows.LRESULT else isize;
+pub const MessageResult = if (builtin.os.tag == .windows) isize else isize;
 pub const titlebar_height: i32 = 34;
 pub const CaptionButton = enum { none, minimize, maximize, close };
 pub const caption_button_width: f32 = 46;
@@ -298,8 +299,8 @@ const qs_allinput: u32 = 0x04FF;
 const mwmo_inputavailable: u32 = 0x0004;
 const max_event_windows = 32;
 
-var event_windows_mutex: std.Thread.Mutex = .{};
-var event_windows: [max_event_windows]?NativeHandle = .{null} ** max_event_windows;
+var event_windows_mutex: app_io.Mutex = .{};
+var event_windows: [max_event_windows]?NativeHandle = @splat(null);
 
 const MONITORINFO = extern struct {
     cbSize: u32,
@@ -311,32 +312,32 @@ const MONITORINFO = extern struct {
 extern "user32" fn GetWindowRect(
     hWnd: std.os.windows.HWND,
     lpRect: *Rect,
-) callconv(.winapi) std.os.windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "user32" fn GetClientRect(
     hWnd: std.os.windows.HWND,
     lpRect: *Rect,
-) callconv(.winapi) std.os.windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "user32" fn PostMessageW(
     hWnd: std.os.windows.HWND,
     Msg: u32,
-    wParam: std.os.windows.WPARAM,
+    wParam: usize,
     lParam: std.os.windows.LPARAM,
-) callconv(.winapi) std.os.windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "user32" fn SendMessageW(
     hWnd: std.os.windows.HWND,
     Msg: u32,
-    wParam: std.os.windows.WPARAM,
+    wParam: usize,
     lParam: std.os.windows.LPARAM,
-) callconv(.winapi) std.os.windows.LRESULT;
+) callconv(.winapi) isize;
 
 extern "user32" fn GetDpiForWindow(hWnd: std.os.windows.HWND) callconv(.winapi) u32;
 
-extern "user32" fn IsZoomed(hWnd: std.os.windows.HWND) callconv(.winapi) std.os.windows.BOOL;
-extern "user32" fn ShowWindow(hWnd: std.os.windows.HWND, nCmdShow: i32) callconv(.winapi) std.os.windows.BOOL;
-extern "user32" fn SetForegroundWindow(hWnd: std.os.windows.HWND) callconv(.winapi) std.os.windows.BOOL;
+extern "user32" fn IsZoomed(hWnd: std.os.windows.HWND) callconv(.winapi) i32;
+extern "user32" fn ShowWindow(hWnd: std.os.windows.HWND, nCmdShow: i32) callconv(.winapi) i32;
+extern "user32" fn SetForegroundWindow(hWnd: std.os.windows.HWND) callconv(.winapi) i32;
 extern "user32" fn GetWindowLongW(hWnd: std.os.windows.HWND, nIndex: i32) callconv(.winapi) i32;
 extern "user32" fn SetWindowLongW(hWnd: std.os.windows.HWND, nIndex: i32, dwNewLong: i32) callconv(.winapi) i32;
 extern "user32" fn SetWindowPos(
@@ -347,9 +348,9 @@ extern "user32" fn SetWindowPos(
     cx: i32,
     cy: i32,
     uFlags: u32,
-) callconv(.winapi) std.os.windows.BOOL;
+) callconv(.winapi) i32;
 extern "user32" fn MonitorFromWindow(hWnd: std.os.windows.HWND, dwFlags: u32) callconv(.winapi) ?HMONITOR;
-extern "user32" fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *MONITORINFO) callconv(.winapi) std.os.windows.BOOL;
+extern "user32" fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *MONITORINFO) callconv(.winapi) i32;
 extern "user32" fn MsgWaitForMultipleObjectsEx(
     nCount: u32,
     pHandles: ?[*]const std.os.windows.HANDLE,
@@ -360,18 +361,18 @@ extern "user32" fn MsgWaitForMultipleObjectsEx(
 
 test "platform window exposes native handle helpers" {
     const rect_info = @typeInfo(@TypeOf(getWindowRect)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), rect_info.params.len);
-    try std.testing.expect(rect_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), rect_info.param_types.len);
+    try std.testing.expect(rect_info.param_types[0].? == NativeHandle);
     try std.testing.expect(rect_info.return_type.? == ?Rect);
 
     const close_info = @typeInfo(@TypeOf(postCloseMessage)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), close_info.params.len);
-    try std.testing.expect(close_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), close_info.param_types.len);
+    try std.testing.expect(close_info.param_types[0].? == NativeHandle);
     try std.testing.expect(close_info.return_type.? == bool);
 
     const maximized_info = @typeInfo(@TypeOf(isMaximized)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), maximized_info.params.len);
-    try std.testing.expect(maximized_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), maximized_info.param_types.len);
+    try std.testing.expect(maximized_info.param_types[0].? == NativeHandle);
     try std.testing.expect(maximized_info.return_type.? == bool);
     try std.testing.expectEqual(@as(i32, 34), titlebar_height);
 }

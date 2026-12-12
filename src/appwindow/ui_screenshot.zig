@@ -103,7 +103,7 @@ pub fn glReadY(rect: Rect, fb_height: u32) i32 {
 
 pub fn outputPath(allocator: std.mem.Allocator, working_dir: []const u8, now_ms: i64) ![]u8 {
     if (working_dir.len == 0) return error.MissingWorkingDir;
-    const name = try std.fmt.allocPrint(allocator, "ui-screenshot-{d}.png", .{now_ms});
+    const name = try allocator.print("ui-screenshot-{d}.png", .{now_ms});
     defer allocator.free(name);
     if (!destination_policy.isSafeDestinationName(name)) return error.UnsafeDestinationName;
     const dir = try std.fs.path.join(allocator, &.{ working_dir, destination_policy.DEFAULT_DIR });

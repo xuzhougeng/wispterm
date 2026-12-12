@@ -4,6 +4,7 @@
 //! Tool output is scanned window by window, so a secret that shows up later
 //! (an echoing prompt, a file it landed in) is masked before the text reaches
 //! the model, the chat transcript, or saved history.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 /// Fixed width, so the mask does not reveal the secret's length.
@@ -13,7 +14,7 @@ const SipHash = std.crypto.auth.siphash.SipHash64(2, 4);
 const CAPACITY = 16;
 
 pub const Filter = struct {
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     key: [SipHash.key_length]u8 = undefined,
     keyed: bool = false,
     marks: [CAPACITY]Mark = undefined,
@@ -29,7 +30,7 @@ pub const Filter = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         if (!self.keyed) {
-            std.crypto.random.bytes(&self.key);
+            app_io.io().random(&self.key);
             self.keyed = true;
         }
         const mark = Mark{ .len = secret.len, .tag = SipHash.toInt(secret, &self.key) };
@@ -150,7 +151,7 @@ test "filter merges overlapping secrets into one mask and dedupes repeats" {
 test "filter keeps only the most recent secrets" {
     var filter: Filter = .{};
     var buf: [8]u8 = undefined;
-    for (0..CAPACITY + 3) |n| filter.remember(std.fmt.bufPrint(&buf, "secret{d:0>2}", .{n}) catch unreachable);
+    for (0..CAPACITY + 3) |n| filter.remember(std.mem.print(&buf, "secret{d:0>2}", .{n}) catch unreachable);
     try std.testing.expectEqual(@as(usize, CAPACITY), filter.count);
 }
 

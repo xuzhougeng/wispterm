@@ -676,7 +676,7 @@ const ThreadList = struct {
     len: usize = 0,
     /// Generation stamp per pc; a pc is "in the list" when its stamp equals
     /// the list's current generation. Avoids clearing the array per step.
-    mark: [max_program_len]u32 = [_]u32{0} ** max_program_len,
+    mark: [max_program_len]u32 = @splat(0),
     gen: u32 = 1,
 
     fn clear(self: *ThreadList) void {
@@ -991,7 +991,7 @@ test "nested quantifiers stay linear (no catastrophic backtracking)" {
     // (a*)*b against a long run of 'a' with no 'b' is the classic blow-up.
     var re = try Regex.compile(std.testing.allocator, "(?:a*)*b");
     defer re.deinit();
-    const text = "a" ** 4000;
+    const text = @import("../test_data.zig").repeat("a", 4000);
     try std.testing.expect(!re.isMatch(text));
     // The codex working-state footer regex over a screen-sized input.
     var footer = try Regex.compile(
@@ -999,7 +999,7 @@ test "nested quantifiers stay linear (no catastrophic backtracking)" {
         "(?m)^(?:[•◦][ \\t]+)?[^\\s›•◦■✗✓─][^\\r\\n]* \\((?:[0-9]+[hm] )*[0-9]+s(?: • [^\\r\\n]+? to interrupt)?\\)(?: · [^\\r\\n]*)?(?:\\r?\\n(?:[^•◦›■✗✓─\\r\\n][^\\r\\n]*|•[ \\t]+(?:Queued\\s+follow-up\\s+inputs|Messages\\s+to\\s+be\\s+submitted\\s+after\\s+next\\s+tool\\s+call(?:\\s+\\(press\\s+[^\\r\\n]+?\\s+to\\s+interrupt\\s+and\\s+send\\s+immediately\\))?|Messages\\s+to\\s+be\\s+submitted\\s+at\\s+end\\s+of\\s+turn)|›[⠁⠂⠄⠈⠐⠠⡀⢀][^\\r\\n]*)?)*\\s*\\z",
     );
     defer footer.deinit();
-    const screen = ("some output line that is fairly long and ordinary\n" ** 60) ++ "• Working (3m 11s • esc to interrupt)\n";
+    const screen = (@import("../test_data.zig").repeat("some output line that is fairly long and ordinary\n", 60)) ++ "• Working (3m 11s • esc to interrupt)\n";
     try std.testing.expect(footer.isMatch(screen));
     try std.testing.expect(!footer.isMatch(screen ++ "› next prompt\n• later response\n"));
 }

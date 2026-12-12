@@ -46,7 +46,7 @@ pub const AiField = enum(usize) {
 
 pub const SshProfile = struct {
     fields: [SSH_FIELD_COUNT][SSH_FIELD_MAX]u8 = undefined,
-    lens: [SSH_FIELD_COUNT]usize = .{0} ** SSH_FIELD_COUNT,
+    lens: [SSH_FIELD_COUNT]usize = @splat(0),
 };
 
 pub const AiProfile = struct {
@@ -57,16 +57,16 @@ pub const AiProfile = struct {
     /// Runtime-only levels a session may switch to; empty for personal profiles.
     efforts: effort_levels.EffortLevels = .{},
     fields: [AI_FIELD_COUNT][AI_FIELD_MAX]u8 = undefined,
-    lens: [AI_FIELD_COUNT]usize = .{0} ** AI_FIELD_COUNT,
+    lens: [AI_FIELD_COUNT]usize = @splat(0),
 };
 
 pub fn profileField(profile: *const SshProfile, field: SshField) []const u8 {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     return profile.fields[idx][0..profile.lens[idx]];
 }
 
 pub fn copySshProfileField(profile: *SshProfile, field: SshField, value: []const u8) void {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     const len = @min(value.len, SSH_FIELD_MAX);
     @memcpy(profile.fields[idx][0..len], value[0..len]);
     profile.lens[idx] = len;
@@ -87,12 +87,12 @@ pub fn defaultSshFormAuthMethod() []const u8 {
 }
 
 pub fn aiProfileField(profile: *const AiProfile, field: AiField) []const u8 {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     return profile.fields[idx][0..profile.lens[idx]];
 }
 
 pub fn setProfileDefault(profile: *AiProfile, field: AiField, value: []const u8) void {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     const len = @min(value.len, AI_FIELD_MAX);
     @memcpy(profile.fields[idx][0..len], value[0..len]);
     profile.lens[idx] = len;
@@ -139,7 +139,7 @@ pub fn appendNewDiskLines(
 ) !void {
     var lines = std.mem.splitScalar(u8, disk, '\n');
     next_line: while (lines.next()) |raw| {
-        const line = std.mem.trimRight(u8, raw, "\r");
+        const line = std.mem.trimEnd(u8, raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         var name_buf: [SSH_FIELD_MAX]u8 = undefined;
         const name_hex = line[0 .. std.mem.indexOfScalar(u8, line, '\t') orelse line.len];
@@ -176,8 +176,8 @@ pub fn decodeSshProfileLine(line: []const u8) ?SshProfile {
         const decoded = decodeHexField(part, &profile.fields[field_idx]) orelse return null;
         profile.lens[field_idx] = decoded;
     }
-    if (profile.lens[@intFromEnum(SshField.auth_method)] == 0) {
-        const legacy_method: ssh_connection.SshAuthMethod = if (profile.lens[@intFromEnum(SshField.password)] > 0)
+    if (profile.lens[@backingInt(SshField.auth_method)] == 0) {
+        const legacy_method: ssh_connection.SshAuthMethod = if (profile.lens[@backingInt(SshField.password)] > 0)
             .password
         else
             .credentials;
@@ -196,13 +196,13 @@ pub fn decodeAiProfileLine(line: []const u8) ?AiProfile {
         profile.lens[field_idx] = decoded;
     }
     if (field_idx < 5) return null;
-    if (profile.lens[@intFromEnum(AiField.thinking)] == 0) setProfileDefault(&profile, .thinking, ai_chat_protocol.DEFAULT_THINKING);
-    if (profile.lens[@intFromEnum(AiField.reasoning_effort)] == 0) setProfileDefault(&profile, .reasoning_effort, ai_chat_protocol.DEFAULT_REASONING_EFFORT);
-    if (profile.lens[@intFromEnum(AiField.stream)] == 0) setProfileDefault(&profile, .stream, ai_chat_protocol.DEFAULT_STREAM);
-    if (profile.lens[@intFromEnum(AiField.agent)] == 0) setProfileDefault(&profile, .agent, ai_chat_protocol.DEFAULT_AGENT);
-    if (profile.lens[@intFromEnum(AiField.protocol)] == 0) setProfileDefault(&profile, .protocol, ai_chat_protocol.DEFAULT_PROTOCOL);
-    if (profile.lens[@intFromEnum(AiField.max_tokens)] == 0) setProfileDefault(&profile, .max_tokens, ai_chat_protocol.DEFAULT_MAX_TOKENS);
-    if (profile.lens[@intFromEnum(AiField.vision)] == 0) setProfileDefault(&profile, .vision, ai_chat_protocol.DEFAULT_VISION);
+    if (profile.lens[@backingInt(AiField.thinking)] == 0) setProfileDefault(&profile, .thinking, ai_chat_protocol.DEFAULT_THINKING);
+    if (profile.lens[@backingInt(AiField.reasoning_effort)] == 0) setProfileDefault(&profile, .reasoning_effort, ai_chat_protocol.DEFAULT_REASONING_EFFORT);
+    if (profile.lens[@backingInt(AiField.stream)] == 0) setProfileDefault(&profile, .stream, ai_chat_protocol.DEFAULT_STREAM);
+    if (profile.lens[@backingInt(AiField.agent)] == 0) setProfileDefault(&profile, .agent, ai_chat_protocol.DEFAULT_AGENT);
+    if (profile.lens[@backingInt(AiField.protocol)] == 0) setProfileDefault(&profile, .protocol, ai_chat_protocol.DEFAULT_PROTOCOL);
+    if (profile.lens[@backingInt(AiField.max_tokens)] == 0) setProfileDefault(&profile, .max_tokens, ai_chat_protocol.DEFAULT_MAX_TOKENS);
+    if (profile.lens[@backingInt(AiField.vision)] == 0) setProfileDefault(&profile, .vision, ai_chat_protocol.DEFAULT_VISION);
     return profile;
 }
 

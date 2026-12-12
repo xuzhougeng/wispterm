@@ -41,7 +41,7 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Cross-compile wisptermctl for every desktop platform
         shell: bash
@@ -64,7 +64,7 @@ jobs:
             triple="${entry##*:}"
             echo "::group::build ${label} (${triple})"
             rm -rf zig-out
-            zig build wisptermctl -Dtarget="${triple}" -Doptimize=ReleaseSafe
+            zig build wisptermctl -Dtarget="${triple}" -Doptimize=safe
             mkdir -p "${stage}/${label}"
             if [[ "${label}" == windows-* ]]; then
               cp zig-out/bin/wisptermctl.exe "${stage}/${label}/wisptermctl.exe"

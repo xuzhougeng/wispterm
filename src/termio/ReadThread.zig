@@ -8,6 +8,7 @@
 /// the writer thread applies the resize.
 ///
 /// Shutdown is delegated to the platform PTY backend.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Command = @import("../Command.zig");
 const Surface = @import("../Surface.zig");
@@ -92,7 +93,7 @@ fn drainResizeOutput(
         const available = surface.pty.outputAvailable() orelse return;
 
         if (available == 0) {
-            std.Thread.sleep(std.time.ns_per_ms);
+            app_io.sleep(std.time.ns_per_ms);
             continue;
         }
 

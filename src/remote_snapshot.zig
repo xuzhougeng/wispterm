@@ -157,7 +157,7 @@ fn appendCellText(
     out: *std.ArrayListUnmanaged(u8),
     cell_data: ghostty_vt.PageList.Cell,
 ) !void {
-    const wide_val: u2 = @intFromEnum(cell_data.cell.wide);
+    const wide_val: u2 = @backingInt(cell_data.cell.wide);
     if (wide_val == 2 or wide_val == 3) return;
 
     const cp = cell_data.cell.codepoint();
@@ -174,7 +174,7 @@ fn appendCellText(
     try out.appendSlice(allocator, buf[0..len]);
 
     if (!cell_data.cell.hasGrapheme()) return;
-    const page = &cell_data.node.data;
+    const page = cell_data.node.page();
     if (page.lookupGrapheme(cell_data.cell)) |extra_cps| {
         for (extra_cps) |ecp| {
             const extra_len = std.unicode.utf8Encode(@intCast(ecp), &buf) catch continue;
@@ -184,10 +184,10 @@ fn appendCellText(
 }
 
 test "remote terminal snapshot includes scrollback before active screen" {
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 16,
         .rows = 3,
-        .max_scrollback = 1024,
+        .max_scrollback_bytes = 1024,
     });
     defer terminal.deinit(std.testing.allocator);
 
@@ -209,10 +209,10 @@ fn snapshotRowCount(snapshot: []const u8) usize {
 }
 
 test "agent snapshot caps history to the most recent rows but keeps the active screen" {
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 16,
         .rows = 3,
-        .max_scrollback = 4096,
+        .max_scrollback_bytes = 4096,
     });
     defer terminal.deinit(std.testing.allocator);
 
@@ -221,7 +221,7 @@ test "agent snapshot caps history to the most recent rows but keeps the active s
     var i: usize = 1;
     while (i <= 13) : (i += 1) {
         var buf: [32]u8 = undefined;
-        const line = std.fmt.bufPrint(&buf, "row{d}\r\n", .{i}) catch unreachable;
+        const line = std.mem.print(&buf, "row{d}\r\n", .{i}) catch unreachable;
         stream.nextSlice(line);
     }
 
@@ -234,10 +234,10 @@ test "agent snapshot caps history to the most recent rows but keeps the active s
 }
 
 test "web snapshot mirrors alt-screen and mouse-tracking modes (issue #502)" {
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 20,
         .rows = 4,
-        .max_scrollback = 1024,
+        .max_scrollback_bytes = 1024,
     });
     defer terminal.deinit(std.testing.allocator);
 
@@ -258,10 +258,10 @@ test "web snapshot mirrors alt-screen and mouse-tracking modes (issue #502)" {
 }
 
 test "web snapshot of a plain shell stays escape-free and keeps scrollback" {
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 16,
         .rows = 3,
-        .max_scrollback = 1024,
+        .max_scrollback_bytes = 1024,
     });
     defer terminal.deinit(std.testing.allocator);
 
@@ -282,10 +282,10 @@ test "soft-wrapped line is joined into one logical line (no \\r\\n mid-wrap)" {
     // URL soft-wraps across rows. The snapshot must NOT insert \r\n at the wrap
     // boundary, or `jupyter_detect` (which treats \r/\n as non-URL bytes) splits
     // the URL and fails to match it — the macOS/narrow-window detection bug.
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 40,
         .rows = 6,
-        .max_scrollback = 1024,
+        .max_scrollback_bytes = 1024,
     });
     defer terminal.deinit(std.testing.allocator);
 

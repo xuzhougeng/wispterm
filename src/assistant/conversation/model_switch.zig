@@ -99,8 +99,7 @@ pub fn cardPreview(summary: []const u8) []const u8 {
 /// summary. This whole string is the message content (sent to the model and
 /// rendered), so the new model reads the marker as context too.
 pub fn composeCardContent(allocator: std.mem.Allocator, from_model: []const u8, summary: []const u8) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "（已从 {s} 切换；以下为之前对话的摘要 / Summary of the conversation before switching from {s}）\n\n{s}",
         .{ from_model, from_model, summary },
     );
@@ -140,7 +139,7 @@ test "buildSummaryUserContent labels roles and is UTF-8 safe" {
 }
 
 test "buildSummaryUserContent caps a huge message on a UTF-8 boundary" {
-    const big = "一" ** 2000; // 6000 bytes > max_msg_bytes
+    const big = @import("../../test_data.zig").repeat("一", 2000); // 6000 bytes > max_msg_bytes
     const turns = [_]TurnMessage{
         .{ .role = .user, .content = big },
         .{ .role = .assistant, .content = "ok" },

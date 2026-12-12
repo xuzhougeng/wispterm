@@ -91,11 +91,11 @@ Windows (PowerShell):
 
 ```powershell
 zig build                         # Debug build for development
-zig build -Doptimize=ReleaseFast  # ReleaseFast build for distribution
+zig build -Doptimize=fast  # Optimized build for distribution
 Remove-Item -Recurse -Force .\zig-out, .\.zig-cache -ErrorAction SilentlyContinue
 ```
 
-macOS (building requires macOS 13+ and Zig 0.15.2; the built app also runs on macOS 12, best-effort):
+macOS (building requires macOS 13+ and Zig 0.17.1; the built app also runs on macOS 12, best-effort):
 
 ```bash
 zig build macos-app -Dtarget=aarch64-macos   # Apple Silicon .app bundle (use x86_64-macos on Intel)

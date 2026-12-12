@@ -19,8 +19,7 @@ pub fn buildStreamingCard(alloc: std.mem.Allocator, initial_md: []const u8) ![]u
     defer alloc.free(content_json);
 
     // ponytail: hand-concat static structure; only `content` (initial_md) is variable.
-    return std.fmt.allocPrint(
-        alloc,
+    return alloc.print(
         "{{\"schema\":\"2.0\",\"config\":{{\"streaming_mode\":true}},\"body\":{{\"elements\":[" ++
             "{{\"tag\":\"markdown\",\"element_id\":\"{s}\",\"content\":{s}}}," ++
             "{{\"tag\":\"button\",\"text\":{{\"tag\":\"plain_text\",\"content\":\"⏹ 停止\"}}," ++
@@ -36,8 +35,7 @@ pub fn buildApprovalCard(alloc: std.mem.Allocator, desc: []const u8) ![]u8 {
     const desc_json = try std.json.Stringify.valueAlloc(alloc, desc, .{});
     defer alloc.free(desc_json);
 
-    return std.fmt.allocPrint(
-        alloc,
+    return alloc.print(
         "{{\"schema\":\"2.0\",\"body\":{{\"elements\":[" ++
             "{{\"tag\":\"markdown\",\"content\":{s}}}," ++
             "{{\"tag\":\"button\",\"text\":{{\"tag\":\"plain_text\",\"content\":\"✅ 批准\"}}," ++
@@ -52,20 +50,21 @@ pub fn buildApprovalCard(alloc: std.mem.Allocator, desc: []const u8) ![]u8 {
 /// 构造问题卡片：question markdown + 每个 option 一个按钮。
 /// value: {"act":"question","option":N}  N=0 起的下标。
 pub fn buildQuestionCard(alloc: std.mem.Allocator, question: []const u8, options: []const []const u8) ![]u8 {
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(alloc);
 
     const q_json = try std.json.Stringify.valueAlloc(alloc, question, .{});
     defer alloc.free(q_json);
 
     try buf.appendSlice(alloc, "{\"schema\":\"2.0\",\"body\":{\"elements\":[");
-    try buf.writer(alloc).print("{{\"tag\":\"markdown\",\"content\":{s}}}", .{q_json});
+    try buf.print(alloc, "{{\"tag\":\"markdown\",\"content\":{s}}}", .{q_json});
 
     for (options, 0..) |opt, i| {
         const opt_json = try std.json.Stringify.valueAlloc(alloc, opt, .{});
         defer alloc.free(opt_json);
 
-        try buf.writer(alloc).print(
+        try buf.print(
+            alloc,
             ",{{\"tag\":\"button\",\"text\":{{\"tag\":\"plain_text\",\"content\":{s}}}," ++
                 "\"type\":\"default\",\"behaviors\":[{{\"type\":\"callback\",\"value\":{{\"act\":\"question\",\"option\":{d}}}}}]}}",
             .{ opt_json, i },
@@ -82,8 +81,7 @@ pub fn buildResolvedCard(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
     const text_json = try std.json.Stringify.valueAlloc(alloc, text, .{});
     defer alloc.free(text_json);
 
-    return std.fmt.allocPrint(
-        alloc,
+    return alloc.print(
         "{{\"schema\":\"2.0\",\"body\":{{\"elements\":[{{\"tag\":\"markdown\",\"content\":{s}}}]}}}}",
         .{text_json},
     );
@@ -99,14 +97,12 @@ pub fn buildCallbackResponse(alloc: std.mem.Allocator, toast: []const u8, card_j
 
     if (card_json) |cj| {
         // card_json 已是合法 JSON，直接嵌入（不转义）。
-        return std.fmt.allocPrint(
-            alloc,
+        return alloc.print(
             "{{\"toast\":{{\"type\":\"success\",\"content\":{s}}},\"card\":{s}}}",
             .{ toast_json, cj },
         );
     } else {
-        return std.fmt.allocPrint(
-            alloc,
+        return alloc.print(
             "{{\"toast\":{{\"type\":\"success\",\"content\":{s}}}}}",
             .{toast_json},
         );

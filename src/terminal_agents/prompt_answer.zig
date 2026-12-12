@@ -197,7 +197,7 @@ pub fn parsePromptOptions(screen: []const u8, out: []Option) usize {
     var it = std.mem.splitScalar(u8, screen, '\n');
     while (it.next()) |raw| {
         if (count >= out.len) break;
-        const line = std.mem.trimRight(u8, raw, " \t\r");
+        const line = std.mem.trimEnd(u8, raw, " \t\r");
         if (parseOptionLine(line)) |parsed| {
             out[count] = parsed;
             count += 1;

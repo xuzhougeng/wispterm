@@ -369,7 +369,7 @@ pub fn render(
     const title_y = header.title_y;
     const title_end = draw.renderTextLimited(view.title, layout.content_x + PAD_X, title_y, fg, layout.content_w - PAD_X * 2);
     var sub_buf: [64]u8 = undefined;
-    const sub = std.fmt.bufPrint(&sub_buf, " · {d}", .{view.skills_len}) catch "";
+    const sub = std.mem.print(&sub_buf, " · {d}", .{view.skills_len}) catch "";
     const sub_end = draw.renderTextLimited(sub, title_end, title_y, muted, @max(0, layout.content_x + layout.content_w - PAD_X - title_end));
     if (view.status.len > 0) {
         const sx = sub_end + 16;
@@ -401,7 +401,7 @@ pub fn render(
                 _ = draw.renderTextLimited(iv.prompt, layout.content_x + PAD_X, prompt_y, muted, layout.content_w - PAD_X * 2);
                 // editable line with a trailing caret
                 var line_buf: [600]u8 = undefined;
-                const shown = std.fmt.bufPrint(&line_buf, "{s}_", .{iv.text}) catch iv.text;
+                const shown = std.mem.print(&line_buf, "{s}_", .{iv.text}) catch iv.text;
                 const text_y = bar.y + (layout.row_h - draw.cell_h) / 2;
                 _ = draw.renderTextLimited(shown, layout.content_x + PAD_X, text_y, fg, layout.content_w - PAD_X * 2);
                 return; // input replaces the legend line

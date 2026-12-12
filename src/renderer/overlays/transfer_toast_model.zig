@@ -31,7 +31,7 @@ pub fn formatTransferToast(
     status: file_explorer.TransferStatus,
     message: []const u8,
 ) ![]u8 {
-    return std.fmt.bufPrint(buf, "{s}: {s}", .{ transferToastVerb(kind, status), message });
+    return std.mem.print(buf, "{s}: {s}", .{ transferToastVerb(kind, status), message });
 }
 
 test "overlays: transfer toast text describes download states" {

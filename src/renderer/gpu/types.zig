@@ -101,13 +101,13 @@ pub const SwapDiagnostics = struct {
 };
 
 test "phase 1 gpu vocabulary exposes backend-neutral renderer intent" {
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(PrimitiveTopology).@"enum".fields.len);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(BufferUsage).@"enum".fields.len);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(TextureFormat).@"enum".fields.len);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(TextureUsage).@"enum".fields.len);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(BlendMode).@"enum".fields.len);
-    try std.testing.expectEqual(@as(usize, 5), @typeInfo(BlendFactor).@"enum".fields.len);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(SamplerMode).@"enum".fields.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(PrimitiveTopology).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(BufferUsage).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(TextureFormat).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(TextureUsage).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(BlendMode).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 5), @typeInfo(BlendFactor).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(SamplerMode).@"enum".field_names.len);
     try std.testing.expectEqualStrings("triangle_strip", @tagName(PrimitiveTopology.triangle_strip));
     try std.testing.expectEqualStrings("stream", @tagName(BufferUsage.stream));
     try std.testing.expectEqualStrings("bgra8", @tagName(TextureFormat.bgra8));

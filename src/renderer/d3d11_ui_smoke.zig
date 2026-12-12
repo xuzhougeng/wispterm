@@ -5,6 +5,7 @@
 //! quads, an alpha-blended overlay primitive, scissor clipping, and titlebar
 //! atlas glyphs. It then probes the panel region from the swapchain backbuffer.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const font = @import("../font/manager.zig");
@@ -43,7 +44,7 @@ fn enabled() bool {
     if (checked_env) return enabled_cache;
     checked_env = true;
 
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, ENV_NAME) catch {
+    const value = app_io.environ().getAlloc(std.heap.page_allocator, ENV_NAME) catch {
         enabled_cache = false;
         return enabled_cache;
     };

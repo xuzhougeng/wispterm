@@ -110,9 +110,9 @@ pub fn formFieldValue(form: *const FormView, index: usize, buf: []u8) []const u8
         form_mod.FIELD_PROFILE => profileFieldValue(form, buf),
         form_mod.FIELD_DIRECTION => directionLabel(form.rule.direction),
         form_mod.FIELD_LOCAL_HOST => form.rule.localHost(),
-        form_mod.FIELD_LOCAL_PORT => std.fmt.bufPrint(buf, "{d}", .{form.rule.local_port}) catch "",
+        form_mod.FIELD_LOCAL_PORT => std.mem.print(buf, "{d}", .{form.rule.local_port}) catch "",
         form_mod.FIELD_REMOTE_HOST => form.rule.remoteHost(),
-        form_mod.FIELD_REMOTE_PORT => std.fmt.bufPrint(buf, "{d}", .{form.rule.remote_port}) catch "",
+        form_mod.FIELD_REMOTE_PORT => std.mem.print(buf, "{d}", .{form.rule.remote_port}) catch "",
         form_mod.FIELD_AUTO_START => autoLabel(form.rule.auto_start),
         else => "",
     };
@@ -207,7 +207,7 @@ pub fn render(
 }
 
 fn endpointLabel(scope: []const u8, host: []const u8, port: u16, buf: []u8) []const u8 {
-    return std.fmt.bufPrint(buf, "{s} {s}:{d}", .{ scope, host, port }) catch scope;
+    return std.mem.print(buf, "{s} {s}:{d}", .{ scope, host, port }) catch scope;
 }
 
 fn headerHeight(cell_h: f32) f32 {
@@ -281,7 +281,7 @@ fn renderHeader(
     const title_y = yTextFromTop(draw, window_height, top + 11);
     const title_end = draw.renderTextLimited(view.title, title_x, title_y, fg, clampedTextWidth(title_x, content_right, content_w - PAD_X * 2));
     var count_buf: [48]u8 = undefined;
-    const count_text = std.fmt.bufPrint(&count_buf, " - {d}", .{view.count}) catch "";
+    const count_text = std.mem.print(&count_buf, " - {d}", .{view.count}) catch "";
     _ = draw.renderTextLimited(count_text, title_end, title_y, muted, clampedTextWidth(title_end, content_right, content_right - title_end));
 }
 
@@ -370,9 +370,9 @@ fn renderRow(
     const listen = listenLabel(&row.rule, &listen_buf);
     const target = targetLabel(&row.rule, &target_buf);
     const endpoint = if (show_columns)
-        std.fmt.bufPrint(&endpoint_buf, "{s} -> {s}", .{ listen, target }) catch ""
+        std.mem.print(&endpoint_buf, "{s} -> {s}", .{ listen, target }) catch ""
     else
-        std.fmt.bufPrint(&endpoint_buf, "{s} - {s} -> {s}", .{ statusLabel(row.status), listen, target }) catch "";
+        std.mem.print(&endpoint_buf, "{s} - {s} -> {s}", .{ statusLabel(row.status), listen, target }) catch "";
 
     const profile = if (row.rule.profileName().len > 0) row.rule.profileName() else "No profile";
     const profile_w: f32 = 128;
@@ -415,7 +415,7 @@ fn profileFieldValue(form: *const FormView, buf: []u8) []const u8 {
     const name = form.rule.profileName();
     if (name.len == 0) return "No SSH profiles found";
     if (form.profile_names.len == 0 or form.profile_index >= form.profile_names.len) return name;
-    return std.fmt.bufPrint(buf, "{s}  {d}/{d}", .{ name, form.profile_index + 1, form.profile_names.len }) catch name;
+    return std.mem.print(buf, "{s}  {d}/{d}", .{ name, form.profile_index + 1, form.profile_names.len }) catch name;
 }
 
 fn profileListRowHeight(cell_h: f32) f32 {

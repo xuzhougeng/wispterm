@@ -2,6 +2,7 @@
 //! SplitTree is immutable: every edit clones the tree and refs each leaf so
 //! versions share payloads. State here was previously the threadlocal globals
 //! in preview panes.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const markdown_preview = @import("markdown.zig");
@@ -394,7 +395,7 @@ fn previewSourceKindName(kind: PreviewSourceKind) []const u8 {
 }
 
 fn usizeField(value: usize) []const u8 {
-    return std.fmt.bufPrint(&g_usize_field_buf, "{d}", .{value}) catch "";
+    return std.mem.print(&g_usize_field_buf, "{d}", .{value}) catch "";
 }
 
 fn pdfFailMessage(err: pdf_render.RenderError) []const u8 {
@@ -633,7 +634,7 @@ test "PreviewPane: async load applies content then clears job" {
     var attempts: usize = 0;
     while (p.jobs.items.len > 0 and attempts < 200) : (attempts += 1) {
         _ = p.tickAsync();
-        if (p.jobs.items.len > 0) std.Thread.sleep(std.time.ns_per_ms);
+        if (p.jobs.items.len > 0) app_io.sleep(std.time.ns_per_ms);
     }
     try std.testing.expectEqual(LoadStatus.ready, p.load_status);
     try std.testing.expectEqualStrings("# Loaded\n", p.sourceText());
@@ -645,7 +646,7 @@ fn fakePdfReadOk(alloc: Allocator, _: PreviewSourceKind, _: markdown_preview.Kin
 
 fn fakePdfRenderOk(alloc: Allocator, pdf: []const u8, page_index: u32, _: u32) pdf_render.RenderError!pdf_render.RenderResult {
     std.debug.assert(std.mem.startsWith(u8, pdf, "%PDF-fake"));
-    const png = try std.fmt.allocPrint(alloc, "PNG-page-{d}", .{page_index});
+    const png = try alloc.print("PNG-page-{d}", .{page_index});
     return .{ .png = png, .page_count = 3 };
 }
 
@@ -657,7 +658,7 @@ fn drainJobs(p: *PreviewPane) void {
     var attempts: usize = 0;
     while (p.jobs.items.len > 0 and attempts < 500) : (attempts += 1) {
         _ = p.tickAsync();
-        if (p.jobs.items.len > 0) std.Thread.sleep(std.time.ns_per_ms);
+        if (p.jobs.items.len > 0) app_io.sleep(std.time.ns_per_ms);
     }
 }
 

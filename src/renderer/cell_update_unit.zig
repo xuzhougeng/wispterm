@@ -12,7 +12,7 @@ const cell_renderer = @import("cell_renderer.zig");
 
 fn initTestSurface(surface: *Surface, allocator: std.mem.Allocator) !void {
     surface.allocator = allocator;
-    surface.terminal = try ghostty_vt.Terminal.init(allocator, .{ .cols = 10, .rows = 4 });
+    surface.terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{ .cols = 10, .rows = 4 });
     surface.selection = .{};
 }
 
@@ -53,12 +53,7 @@ test "updateTerminalCellsForSurface: new terminal output rebuilds" {
     _ = cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true);
     try std.testing.expect(!cell_renderer.updateTerminalCellsForSurface(&rend, &surface.terminal, true));
 
-    var handler = surface.terminal.vtHandler();
-    defer handler.deinit();
-    var stream = ghostty_vt.Stream(@TypeOf(handler)).initAlloc(
-        surface.terminal.screens.active.alloc,
-        handler,
-    );
+    var stream = surface.terminal.vtStream();
     defer stream.deinit();
     stream.nextSlice("hello");
 
@@ -74,7 +69,7 @@ test "synchronized PTY frames preserve row damage and wake at the closing byte" 
     surface.surface_renderer = Renderer.init(&surface);
     const rend = &surface.surface_renderer;
     defer rend.deinit();
-    surface.vt_stream = Surface.VtStream.initAlloc(allocator, Surface.VtHandler.init(&surface.terminal, &surface));
+    surface.vt_stream = Surface.VtStream.init(.{ .allocator = allocator, .handler = Surface.VtHandler.init(&surface.terminal, &surface) });
     defer surface.vt_stream.deinit();
     surface.wispterm_image_osc_state = .ground;
     surface.sync_output_state = .{};

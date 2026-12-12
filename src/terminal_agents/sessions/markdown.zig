@@ -87,7 +87,7 @@ fn allocMarkdownExportWithNewestTail(
 
     try appendHeader(allocator, &out, meta);
     try out.appendSlice(allocator, "_Transcript truncated; showing the most recent messages._\n\n");
-    try out.writer(allocator).print("## {s}\n\n", .{roleHeading(msg.role)});
+    try out.print(allocator, "## {s}\n\n", .{roleHeading(msg.role)});
 
     if (out.items.len >= max_bytes) {
         out.deinit(allocator);
@@ -166,13 +166,13 @@ fn allocMarkdownExportWithNotice(
 
 fn appendHeader(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), meta: types.SessionMeta) !void {
     try out.appendSlice(allocator, "# AI History Export\n\n");
-    try out.writer(allocator).print("- Provider: {s}\n", .{meta.provider.label()});
+    try out.print(allocator, "- Provider: {s}\n", .{meta.provider.label()});
     try appendMetadataBullet(allocator, out, "Session", meta.session_id);
     if (meta.title.len > 0) try appendMetadataBullet(allocator, out, "Title", meta.title);
     if (meta.project_dir.len > 0) try appendMetadataBullet(allocator, out, "Project", meta.project_dir);
     try appendMetadataBullet(allocator, out, "Source", meta.source_path);
-    if (meta.created_at_ms > 0) try out.writer(allocator).print("- Created: {d}\n", .{meta.created_at_ms});
-    if (meta.last_active_at_ms > 0) try out.writer(allocator).print("- Updated: {d}\n", .{meta.last_active_at_ms});
+    if (meta.created_at_ms > 0) try out.print(allocator, "- Created: {d}\n", .{meta.created_at_ms});
+    if (meta.last_active_at_ms > 0) try out.print(allocator, "- Updated: {d}\n", .{meta.last_active_at_ms});
     try out.appendSlice(allocator, "\n");
 }
 
@@ -182,7 +182,7 @@ fn appendMetadataBullet(
     label: []const u8,
     value: []const u8,
 ) !void {
-    try out.writer(allocator).print("- {s}: ", .{label});
+    try out.print(allocator, "- {s}: ", .{label});
     var in_break = false;
     for (value) |ch| {
         switch (ch) {
@@ -205,7 +205,7 @@ fn appendMessage(
     role: types.MessageRole,
     body: []const u8,
 ) !void {
-    try out.writer(allocator).print("## {s}\n\n", .{roleHeading(role)});
+    try out.print(allocator, "## {s}\n\n", .{roleHeading(role)});
     try out.appendSlice(allocator, body);
     if (!std.mem.endsWith(u8, body, "\n")) try out.append(allocator, '\n');
     try out.append(allocator, '\n');
@@ -397,9 +397,9 @@ test "ai history copilot context stays bounded when metadata alone is too large"
     const allocator = std.testing.allocator;
     const meta = types.SessionMeta{
         .provider = .kimi,
-        .session_id = "sess-" ++ ("x" ** 140),
-        .title = "Long " ++ ("y" ** 140),
-        .source_path = "/home/me/.kimi-code/sessions/" ++ ("z" ** 140) ++ ".jsonl",
+        .session_id = "sess-" ++ (@import("../../test_data.zig").repeat("x", 140)),
+        .title = "Long " ++ (@import("../../test_data.zig").repeat("y", 140)),
+        .source_path = "/home/me/.kimi-code/sessions/" ++ (@import("../../test_data.zig").repeat("z", 140)) ++ ".jsonl",
         .resume_kind = .kimi_resume,
     };
     const messages = [_]types.TranscriptMessage{
@@ -424,7 +424,7 @@ test "ai history copilot context keeps tail of oversized latest message" {
     };
     const messages = [_]types.TranscriptMessage{
         .{ .role = .user, .content = "older prompt" },
-        .{ .role = .assistant, .content = ("oversized body " ** 24) ++ "LATEST_TAIL_MARKER" },
+        .{ .role = .assistant, .content = (@import("../../test_data.zig").repeat("oversized body ", 24)) ++ "LATEST_TAIL_MARKER" },
     };
 
     var result = try allocCopilotContext(allocator, meta, &messages, 240);
@@ -446,14 +446,14 @@ test "ai history copilot context newest tail stays on utf8 boundary" {
         .resume_kind = .codex_resume,
     };
     const messages = [_]types.TranscriptMessage{
-        .{ .role = .assistant, .content = ("汉" ** 20) ++ "TAIL" },
+        .{ .role = .assistant, .content = (@import("../../test_data.zig").repeat("汉", 20)) ++ "TAIL" },
     };
 
     var prefix: std.ArrayListUnmanaged(u8) = .empty;
     defer prefix.deinit(allocator);
     try appendHeader(allocator, &prefix, meta);
     try prefix.appendSlice(allocator, "_Transcript truncated; showing the most recent messages._\n\n");
-    try prefix.writer(allocator).print("## {s}\n\n", .{roleHeading(.assistant)});
+    try prefix.print(allocator, "## {s}\n\n", .{roleHeading(.assistant)});
 
     const markdown = (try allocMarkdownExportWithNewestTail(allocator, meta, &messages, prefix.items.len + 7)).?;
     defer allocator.free(markdown);
@@ -472,7 +472,7 @@ test "ai history copilot context ignores trailing empty messages for newest tail
         .resume_kind = .codex_resume,
     };
     const messages = [_]types.TranscriptMessage{
-        .{ .role = .assistant, .content = ("oversized body " ** 24) ++ "EMPTY_SUFFIX_TAIL_MARKER" },
+        .{ .role = .assistant, .content = (@import("../../test_data.zig").repeat("oversized body ", 24)) ++ "EMPTY_SUFFIX_TAIL_MARKER" },
         .{ .role = .system, .content = " \t\n" },
         .{ .role = .tool, .content = "" },
     };
@@ -518,9 +518,9 @@ test "ai history raw download filename preserves long session and basename" {
     var buf: [512]u8 = undefined;
     const meta = types.SessionMeta{
         .provider = .kimi,
-        .session_id = "session:" ++ ("A" ** 220) ++ "/tail",
+        .session_id = "session:" ++ (@import("../../test_data.zig").repeat("A", 220)) ++ "/tail",
         .title = "Ignored",
-        .source_path = "/home/me/.kimi-code/sessions/original " ++ ("B" ** 80) ++ ".jsonl",
+        .source_path = "/home/me/.kimi-code/sessions/original " ++ (@import("../../test_data.zig").repeat("B", 80)) ++ ".jsonl",
         .resume_kind = .kimi_resume,
     };
 
@@ -534,7 +534,7 @@ test "ai history raw download filename reserves basename in integration buffer" 
     var buf: [180]u8 = undefined;
     const meta = types.SessionMeta{
         .provider = .kimi,
-        .session_id = "session-" ++ ("A" ** 220),
+        .session_id = "session-" ++ (@import("../../test_data.zig").repeat("A", 220)),
         .title = "Ignored",
         .source_path = "/home/me/.kimi-code/sessions/original file.jsonl",
         .resume_kind = .kimi_resume,

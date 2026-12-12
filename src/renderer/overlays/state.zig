@@ -92,7 +92,7 @@ test "overlay state aggregates migrated overlay groups" {
     state.command_palette.openWithMode(.commands);
     state.mcp.beginAdd();
     state.mcp.setFormField(.name, "srv");
-    state.remote_key_dismissed_digest = [_]u8{7} ** 32;
+    state.remote_key_dismissed_digest = @as([32]u8, @splat(7));
 
     try std.testing.expect(state.settings.visible);
     try std.testing.expectEqualStrings("Copied", state.toasts.copy.text().?);

@@ -2,7 +2,7 @@
 #
 # Build a portable WispTerm AppImage. Run from anywhere; resolves the repo root.
 #
-# Requires at build time: zig (0.15.2), and SDL3 + fontconfig dev libs.
+# Requires at build time: zig (0.17.1), and SDL3 + fontconfig dev libs.
 # Downloads linuxdeploy + appimagetool (single-file AppImages) into
 # zig-out/.appimage-tools on first run. Authoritative build is CI
 # (.github/workflows/linux-release.yml); this script is what CI runs.
@@ -20,7 +20,7 @@ OUTPUT="WispTerm-${VERSION}-${ARCH}.AppImage"
 TOOLS="$ROOT/zig-out/.appimage-tools"
 
 echo "==> Building release executable (v${VERSION}, ${ARCH}-linux-gnu)"
-zig build -Dtarget="${ARCH}-linux-gnu" -Doptimize=ReleaseFast
+zig build -Dtarget="${ARCH}-linux-gnu" -Doptimize=fast
 
 echo "==> Staging AppDir at ${APPDIR}"
 rm -rf "$APPDIR"

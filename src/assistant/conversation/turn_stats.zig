@@ -34,7 +34,7 @@ pub fn tokenRateTenths(completion_tokens: u64, elapsed_ms: i64) ?u64 {
 pub fn formatDoneStatus(buf: []u8, timing: Timing, has_usage: bool) []const u8 {
     if (timing.started_ms <= 0) return if (has_usage) "Done" else "Ready";
     const ms = timing.activeMs();
-    return std.fmt.bufPrint(buf, "Done in {d}.{d}s", .{ @divTrunc(ms, 1000), tenths(ms) }) catch "Ready";
+    return std.mem.print(buf, "Done in {d}.{d}s", .{ @divTrunc(ms, 1000), tenths(ms) }) catch "Ready";
 }
 
 /// "time 2.5s | answer wait 20.1s | first 0.8s | 14.8 token/s | total 46 | ..."

@@ -4,6 +4,7 @@
 //! notify-send is part of libnotify and present on most desktop Linux systems
 //! (GNOME, KDE, XFCE, etc.). When absent the call is silently swallowed.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const c = @import("../apprt/sdl.zig").c;
 const platform_window = @import("window.zig");
@@ -27,13 +28,11 @@ pub fn requestAttention(handle: NativeHandle) void {
 /// Spawn `notify-send` with the given title and body.
 /// If notify-send is absent or fails the error is silently discarded.
 pub fn showDesktopNotification(title: [:0]const u8, body: [:0]const u8) void {
-    var child = std.process.Child.init(
-        &.{ "notify-send", std.mem.span(title.ptr), std.mem.span(body.ptr) },
-        std.heap.c_allocator,
-    );
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    _ = child.spawnAndWait() catch {};
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{ "notify-send", std.mem.span(title.ptr), std.mem.span(body.ptr) } };
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch return;
+    _ = child.wait(app_io.io()) catch {};
 }
 
 /// Linux has no authorization gate for desktop notifications.

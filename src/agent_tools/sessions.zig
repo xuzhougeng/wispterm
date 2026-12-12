@@ -12,8 +12,7 @@ const ToolContext = types.ToolContext;
 const SshProfileSaveArgs = types.SshProfileSaveArgs;
 
 pub fn sshProfileSaveApprovalText(allocator: std.mem.Allocator, args: SshProfileSaveArgs) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "Save SSH profile name=\"{s}\" host=\"{s}\" user=\"{s}\" port=\"{s}\" proxy_jump=\"{s}\" proxy_type=\"{s}\" proxy_host=\"{s}\" proxy_port=\"{s}\" auth_method=\"{s}\" identity_file=\"{s}\" password=\"{s}\"",
         .{
             if (args.name.len > 0) args.name else "<default>",
@@ -46,12 +45,11 @@ pub fn sshProfileSave(ctx: *ToolContext, args: SshProfileSaveArgs) ![]u8 {
     var saved = host.saveSshProfile(host.ctx, ctx.allocator, args) catch |err| switch (err) {
         error.InvalidProfile => return ctx.allocator.dupe(u8, "Invalid SSH profile. Provide a non-empty safe host and user, and a numeric port."),
         error.ProfileLimit => return ctx.allocator.dupe(u8, "Cannot save SSH profile: profile limit reached."),
-        else => return std.fmt.allocPrint(ctx.allocator, "Failed to save SSH profile: {}", .{err}),
+        else => return ctx.allocator.print("Failed to save SSH profile: {}", .{err}),
     };
     defer saved.deinit(ctx.allocator);
 
-    const out = try std.fmt.allocPrint(
-        ctx.allocator,
+    const out = try ctx.allocator.print(
         "saved profile=\"{s}\" host=\"{s}\" user=\"{s}\" port=\"{s}\" auth_method=\"{s}\" updated_existing={} password_saved={} identity_file_saved={}. Use ssh_profile_connect with profile_name=\"{s}\" to open it.",
         .{
             saved.name,
@@ -78,8 +76,8 @@ pub fn sshProfileConnect(ctx: *ToolContext, profile_name: []const u8) ![]u8 {
 
     const host = ctx.tool_host orelse return ctx.allocator.dupe(u8, "No terminal tool host is available.");
     var surface = host.connectSshProfile(host.ctx, ctx.allocator, profile_name) catch |err| switch (err) {
-        error.ProfileNotFound => return std.fmt.allocPrint(ctx.allocator, "No saved SSH profile matched \"{s}\".", .{profile_name}),
-        else => return std.fmt.allocPrint(ctx.allocator, "Failed to connect saved SSH profile \"{s}\": {}", .{ profile_name, err }),
+        error.ProfileNotFound => return ctx.allocator.print("No saved SSH profile matched \"{s}\".", .{profile_name}),
+        else => return ctx.allocator.print("Failed to connect saved SSH profile \"{s}\": {}", .{ profile_name, err }),
     };
     var surface_owned = true;
     errdefer if (surface_owned) surface.deinit(ctx.allocator);
@@ -88,8 +86,7 @@ pub fn sshProfileConnect(ctx: *ToolContext, profile_name: []const u8) ![]u8 {
     }
     surface.terminal_access = .owned;
 
-    const out = try std.fmt.allocPrint(
-        ctx.allocator,
+    const out = try ctx.allocator.print(
         "connected profile=\"{s}\" surface_id={s} tab={d} focused={} kind={s} title=\"{s}\" cwd=\"{s}\"",
         .{
             profile_name,
@@ -127,8 +124,8 @@ pub fn tabNew(ctx: *ToolContext, kind: []const u8, command: ?[]const u8) ![]u8 {
     const host = ctx.tool_host orelse return ctx.allocator.dupe(u8, "No terminal tool host is available.");
     var surface = host.spawnTab(host.ctx, ctx.allocator, trimmed_kind, command) catch |err| switch (err) {
         error.CommandRequired => return ctx.allocator.dupe(u8, "tab_new kind=command requires a non-empty command."),
-        error.InvalidTabKind => return std.fmt.allocPrint(ctx.allocator, "Unsupported tab kind \"{s}\". Use {s}.", .{ trimmed_kind, platform_pty_command.tabKindUsage() }),
-        else => return std.fmt.allocPrint(ctx.allocator, "Failed to create new tab: {}", .{err}),
+        error.InvalidTabKind => return ctx.allocator.print("Unsupported tab kind \"{s}\". Use {s}.", .{ trimmed_kind, platform_pty_command.tabKindUsage() }),
+        else => return ctx.allocator.print("Failed to create new tab: {}", .{err}),
     };
     var surface_owned = true;
     errdefer if (surface_owned) surface.deinit(ctx.allocator);
@@ -137,8 +134,7 @@ pub fn tabNew(ctx: *ToolContext, kind: []const u8, command: ?[]const u8) ![]u8 {
     }
     surface.terminal_access = .owned;
 
-    const out = try std.fmt.allocPrint(
-        ctx.allocator,
+    const out = try ctx.allocator.print(
         "created tab kind={s} surface_id={s} tab={d} focused={} surface_kind={s} title=\"{s}\" cwd=\"{s}\". Close this temporary tab with tab_close when the task finishes.",
         .{
             if (trimmed_kind.len > 0) trimmed_kind else "default",
@@ -168,11 +164,11 @@ pub fn tabClose(ctx: *ToolContext, tab_index: ?usize, surface_id: ?[]const u8, t
 
     var selector_buf: [256]u8 = undefined;
     const selector = if (surface_id) |id|
-        std.fmt.bufPrint(&selector_buf, "surface_id={s}", .{id}) catch "surface_id"
+        std.mem.print(&selector_buf, "surface_id={s}", .{id}) catch "surface_id"
     else if (title) |text|
-        std.fmt.bufPrint(&selector_buf, "title={s}", .{text}) catch "title"
+        std.mem.print(&selector_buf, "title={s}", .{text}) catch "title"
     else if (tab_index) |idx|
-        std.fmt.bufPrint(&selector_buf, "tab={d}", .{idx + 1}) catch "tab"
+        std.mem.print(&selector_buf, "tab={d}", .{idx + 1}) catch "tab"
     else
         "active terminal tab";
 
@@ -187,14 +183,13 @@ pub fn tabClose(ctx: *ToolContext, tab_index: ?usize, surface_id: ?[]const u8, t
         error.TabNotFound => return ctx.allocator.dupe(u8, "No matching terminal tab was found."),
         error.CannotCloseAiChatTab => return ctx.allocator.dupe(u8, "Refusing to close an AI Chat tab from the agent."),
         error.LastTab => return ctx.allocator.dupe(u8, "Refusing to close the last remaining tab."),
-        else => return std.fmt.allocPrint(ctx.allocator, "Failed to close tab: {}", .{err}),
+        else => return ctx.allocator.print("Failed to close tab: {}", .{err}),
     };
     defer closed.deinit(ctx.allocator);
 
     try terminal_tools.rememberClosedTab(ctx, closed);
 
-    const out = try std.fmt.allocPrint(
-        ctx.allocator,
+    const out = try ctx.allocator.print(
         "closed tab={d} title=\"{s}\" active_tab={d}",
         .{ closed.tab_index + 1, closed.title, closed.active_tab + 1 },
     );
@@ -212,7 +207,7 @@ fn resolveCloseTab(snapshot: types.ToolSnapshot, tab_index: ?usize, surface_id: 
         }
         var partial: ?usize = null;
         for (snapshot.surfaces) |surface| {
-            if (std.ascii.indexOfIgnoreCase(surface.title, needle) == null) continue;
+            if (std.ascii.findIgnoreCase(surface.title, needle) == null) continue;
             if (partial != null and partial.? != surface.tab_index) return null;
             partial = surface.tab_index;
         }

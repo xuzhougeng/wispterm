@@ -25,9 +25,9 @@ pub const nativeOrdinalIgnoreCaseUtf8Equal = impl.nativeOrdinalIgnoreCaseUtf8Equ
 
 test "platform text exposes optional native ordinal ignore-case comparison" {
     const info = @typeInfo(@TypeOf(nativeOrdinalIgnoreCaseUtf8Equal)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), info.params.len);
-    try std.testing.expect(info.params[0].type.? == []const u8);
-    try std.testing.expect(info.params[1].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 2), info.param_types.len);
+    try std.testing.expect(info.param_types[0].? == []const u8);
+    try std.testing.expect(info.param_types[1].? == []const u8);
     try std.testing.expect(info.return_type.? == ?bool);
 
     if (backendForOs(builtin.os.tag) == .unsupported) {

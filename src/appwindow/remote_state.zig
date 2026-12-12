@@ -10,7 +10,7 @@ pub const AiInputSink = struct {
 
 pub const State = struct {
     layout_last_ms: i64 = 0,
-    ai_sinks: [MAX_REMOTE_AI_SINKS]AiInputSink = [_]AiInputSink{.{}} ** MAX_REMOTE_AI_SINKS,
+    ai_sinks: [MAX_REMOTE_AI_SINKS]AiInputSink = @splat(.{}),
     last_transfer_notification_seq: u64 = 0,
 
     pub fn shouldSendLayout(self: *State, now_ms: i64, interval_ms: i64) bool {

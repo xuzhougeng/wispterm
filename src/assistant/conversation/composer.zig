@@ -538,9 +538,9 @@ pub fn suggestionReplacementText(buf: []u8, suggestion: ComposerSuggestion, suff
         .skill => blk: {
             const needs_space = suffix.len == 0 or !isAsciiWhitespace(suffix[0]);
             const text = if (needs_space)
-                std.fmt.bufPrint(buf, "${s} ", .{suggestion.text}) catch return null
+                std.mem.print(buf, "${s} ", .{suggestion.text}) catch return null
             else
-                std.fmt.bufPrint(buf, "${s}", .{suggestion.text}) catch return null;
+                std.mem.print(buf, "${s}", .{suggestion.text}) catch return null;
             break :blk text;
         },
     };

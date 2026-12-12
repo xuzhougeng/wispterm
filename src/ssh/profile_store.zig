@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ssh_connection = @import("connection.zig");
 const profile_codec = @import("../renderer/overlays/profile_codec.zig");
@@ -14,7 +15,7 @@ pub fn profilesPath(allocator: std.mem.Allocator) ![]const u8 {
 pub fn loadProfiles(allocator: std.mem.Allocator, out: []profile_codec.SshProfile) usize {
     const path = profilesPath(allocator) catch return 0;
     defer allocator.free(path);
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch return 0;
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return 0;
     defer allocator.free(content);
     return loadProfilesFromContent(content, out);
 }
@@ -24,7 +25,7 @@ pub fn loadProfilesFromContent(content: []const u8, out: []profile_codec.SshProf
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
         if (count >= out.len) break;
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeSshProfileLine(line) orelse continue;
         out[count] = profile;
@@ -44,7 +45,7 @@ pub fn saveProfilesKeepingNew(allocator: std.mem.Allocator, profiles: []const pr
     const path = profilesPath(allocator) catch return false;
     defer allocator.free(path);
     if (std.fs.path.dirname(path)) |dir| {
-        std.fs.cwd().makePath(dir) catch return false;
+        std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch return false;
     }
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -54,7 +55,7 @@ pub fn saveProfilesKeepingNew(allocator: std.mem.Allocator, profiles: []const pr
         appendProfileLine(allocator, &out, profile) catch return false;
     }
     if (known) |seen| {
-        const disk = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch |err| switch (err) {
+        const disk = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => @as([]u8, &.{}),
             else => return false,
         };
@@ -87,7 +88,7 @@ fn appendHexField(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8)
 pub fn connectionByName(allocator: std.mem.Allocator, profile_name: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {
     const path = profilesPath(allocator) catch return null;
     defer allocator.free(path);
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch return null;
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return null;
     defer allocator.free(content);
     return findConnectionInContent(content, profile_name, legacy_algorithms);
 }
@@ -95,7 +96,7 @@ pub fn connectionByName(allocator: std.mem.Allocator, profile_name: []const u8, 
 pub fn findConnectionInContent(content: []const u8, profile_name: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeSshProfileLine(line) orelse continue;
         if (!std.ascii.eqlIgnoreCase(profile_name, profile_codec.profileField(&profile, .name))) continue;
@@ -109,7 +110,7 @@ pub fn findConnectionInContent(content: []const u8, profile_name: []const u8, le
 pub fn connectionByNameOrHost(allocator: std.mem.Allocator, key: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {
     const path = profilesPath(allocator) catch return null;
     defer allocator.free(path);
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch return null;
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return null;
     defer allocator.free(content);
     return findConnectionInContentByNameOrHost(content, key, legacy_algorithms);
 }
@@ -118,7 +119,7 @@ pub fn findConnectionInContentByNameOrHost(content: []const u8, key: []const u8,
     if (findConnectionInContent(content, key, legacy_algorithms)) |conn| return conn;
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeSshProfileLine(line) orelse continue;
         if (!std.ascii.eqlIgnoreCase(key, profile_codec.profileField(&profile, .ip))) continue;
@@ -173,7 +174,7 @@ pub fn cycleProfileName(content: []const u8, current: []const u8, delta: isize, 
     var found: ?usize = null;
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeSshProfileLine(line) orelse continue;
         if (found == null and std.ascii.eqlIgnoreCase(current, profile_codec.profileField(&profile, .name))) {
@@ -191,7 +192,7 @@ pub fn cycleProfileName(content: []const u8, current: []const u8, delta: isize, 
     var index: usize = 0;
     var walk = std.mem.splitScalar(u8, content, '\n');
     while (walk.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeSshProfileLine(line) orelse continue;
         if (index == target) {
@@ -217,7 +218,7 @@ pub fn listProfileNames(content: []const u8, names: [][LIST_NAME_MAX]u8, lens: [
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
         if (count >= cap) break;
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeSshProfileLine(line) orelse continue;
         const name = profile_codec.profileField(&profile, .name);
@@ -358,7 +359,7 @@ test "ssh_profile_store: appendProfileLine writes all SSH fields as hex" {
     defer out.deinit(std.testing.allocator);
     try appendProfileLine(std.testing.allocator, &out, &profile);
 
-    const decoded = profile_codec.decodeSshProfileLine(std.mem.trimRight(u8, out.items, "\n")) orelse return error.ExpectedProfile;
+    const decoded = profile_codec.decodeSshProfileLine(std.mem.trimEnd(u8, out.items, "\n")) orelse return error.ExpectedProfile;
     try std.testing.expectEqualStrings("lab", profile_codec.profileField(&decoded, .name));
     try std.testing.expectEqualStrings("secret", profile_codec.profileField(&decoded, .password));
     try std.testing.expectEqualStrings("id", profile_codec.profileField(&decoded, .identity_file));

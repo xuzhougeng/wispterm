@@ -3,6 +3,7 @@
 //! heuristic command-string gate (bias: over-trigger deny, under-trigger allow),
 //! not an OS sandbox.
 //! Spec: docs/superpowers/specs/2026-06-03-agent-file-access-guard-design.md
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -178,7 +179,7 @@ fn denyFoldsCase() bool {
 /// Last path component, splitting on either separator (`std.fs.path.basename`
 /// only knows `\` on a Windows host).
 fn baseName(path: []const u8) []const u8 {
-    const trimmed = std.mem.trimRight(u8, path, "/\\");
+    const trimmed = std.mem.trimEnd(u8, path, "/\\");
     const idx = std.mem.lastIndexOfAny(u8, trimmed, "/\\") orelse return trimmed;
     return trimmed[idx + 1 ..];
 }
@@ -188,7 +189,7 @@ pub fn loadRules(allocator: std.mem.Allocator, file_path: []const u8, home: []co
     // falls back to the built-in deny defaults so deny protection is never
     // silently disabled. A missing file is the normal case (no warning); other
     // errors warn but still degrade to built-ins.
-    const contents = std.fs.cwd().readFileAlloc(allocator, file_path, MAX_RULES_BYTES) catch |err| {
+    const contents = std.Io.Dir.cwd().readFileAlloc(app_io.io(), file_path, allocator, .limited(MAX_RULES_BYTES)) catch |err| {
         if (err != error.FileNotFound) {
             std.log.warn("agent-access: cannot read {s} ({s}); using built-in deny defaults only", .{ file_path, @errorName(err) });
         }
@@ -393,7 +394,7 @@ fn resolveForConfine(a: std.mem.Allocator, token: []const u8, home: []const u8, 
     if (t.len == 0 or t[0] == '-') return null;
     const expanded = try expandHome(a, t, home);
     if (isAbsoluteConfinePath(expanded)) return try normForCompare(a, expanded);
-    const joined = try std.fmt.allocPrint(a, "{s}/{s}", .{ base, expanded });
+    const joined = try a.print("{s}/{s}", .{ base, expanded });
     return try normForCompare(a, joined);
 }
 
@@ -454,7 +455,7 @@ fn expandHome(a: std.mem.Allocator, raw: []const u8, home: []const u8) ![]const 
         if (!std.ascii.eqlIgnoreCase(raw[0..prefix.len], prefix)) continue;
         if (raw.len == prefix.len) return a.dupe(u8, home);
         const next = raw[prefix.len];
-        if (next == '/' or next == '\\') return std.fmt.allocPrint(a, "{s}{s}", .{ home, raw[prefix.len..] });
+        if (next == '/' or next == '\\') return a.print("{s}{s}", .{ home, raw[prefix.len..] });
     }
     return a.dupe(u8, raw);
 }
@@ -505,7 +506,7 @@ fn resolveToken(a: std.mem.Allocator, token: []const u8, home: []const u8, cwd: 
     const expanded = try toForwardSlashes(a, try expandHome(a, t, home));
     if (isAbsoluteConfinePath(expanded)) return try lexicalNormalize(a, expanded);
     if (cwd) |c| {
-        const joined = try std.fmt.allocPrint(a, "{s}/{s}", .{ try toForwardSlashes(a, c), expanded });
+        const joined = try a.print("{s}/{s}", .{ try toForwardSlashes(a, c), expanded });
         return try lexicalNormalize(a, joined);
     }
     return try lexicalNormalize(a, expanded);
@@ -805,8 +806,8 @@ test "loadRules reads a private file and merges built-ins" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "agent-access.local", .data = "allow ~/project\ndeny ~/private\n" });
-    const path = try tmp.dir.realpathAlloc(a, "agent-access.local");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "agent-access.local", .data = "allow ~/project\ndeny ~/private\n" });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "agent-access.local", a);
     defer a.free(path);
 
     var rules = try loadRules(a, path, "/home/u");
@@ -844,8 +845,8 @@ test "loadRules with an unreadable path still keeps built-in deny defaults" {
     defer tmp.cleanup();
     // A directory where a file is expected → readFileAlloc errors; must not
     // disable the built-in deny protection.
-    try tmp.dir.makeDir("agent-access.local");
-    const path = try tmp.dir.realpathAlloc(a, "agent-access.local");
+    try tmp.dir.createDir(app_io.io(), "agent-access.local", .default_dir);
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "agent-access.local", a);
     defer a.free(path);
     var rules = try loadRules(a, path, "/home/u");
     defer rules.deinit();
@@ -951,8 +952,8 @@ test "deny rules ignore case where the file system does" {
 test "loadRules denies the directory the rules file lives in" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = try tmp.dir.realpath(".", &buf);
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &buf)];
     const rules_path = try std.fs.path.join(std.testing.allocator, &.{ dir, "agent-access.local" });
     defer std.testing.allocator.free(rules_path);
     const hosts_path = try std.fs.path.join(std.testing.allocator, &.{ dir, "ssh_hosts" });

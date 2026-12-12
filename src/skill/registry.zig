@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 pub const MAX_SKILL_MD_BYTES: usize = 256 * 1024;
@@ -40,7 +41,7 @@ pub const Snapshot = struct {
 
 pub fn listSkills(
     allocator: std.mem.Allocator,
-    root_dir: std.fs.Dir,
+    root_dir: std.Io.Dir,
     skills_rel: []const u8,
 ) ![]SkillMeta {
     const dir_names = try collectSkillDirNames(allocator, root_dir, skills_rel);
@@ -56,11 +57,11 @@ pub fn listSkills(
         error.FileNotFound => return allocator.alloc(SkillMeta, 0),
         else => return err,
     };
-    defer skills_dir.close();
+    defer skills_dir.close(app_io.io());
 
     for (dir_names) |dir_name| {
-        var skill_dir = try skills_dir.openDir(dir_name, .{});
-        defer skill_dir.close();
+        var skill_dir = try skills_dir.openDir(app_io.io(), dir_name, .{});
+        defer skill_dir.close(app_io.io());
 
         const bytes = try readSkillMarkdown(allocator, skill_dir) orelse continue;
         defer allocator.free(bytes);
@@ -83,7 +84,7 @@ pub fn freeSkillList(allocator: std.mem.Allocator, list: []SkillMeta) void {
 
 pub fn loadSkillSnapshot(
     allocator: std.mem.Allocator,
-    root_dir: std.fs.Dir,
+    root_dir: std.Io.Dir,
     skills_rel: []const u8,
     skill_name: []const u8,
 ) !Snapshot {
@@ -94,14 +95,14 @@ pub fn loadSkillSnapshot(
         error.FileNotFound => return LookupError.SkillNotFound,
         else => return err,
     };
-    defer skills_dir.close();
+    defer skills_dir.close(app_io.io());
 
     var candidate: ?SkillCandidate = null;
     errdefer if (candidate) |*found| found.deinit(allocator);
 
     for (dir_names) |dir_name| {
-        var skill_dir = try skills_dir.openDir(dir_name, .{});
-        defer skill_dir.close();
+        var skill_dir = try skills_dir.openDir(app_io.io(), dir_name, .{});
+        defer skill_dir.close(app_io.io());
 
         const bytes = try readSkillMarkdown(allocator, skill_dir) orelse continue;
 
@@ -147,8 +148,7 @@ pub fn loadSkillSnapshot(
     errdefer allocator.free(name);
     const source = try allocator.dupe(u8, found.meta.rel_dir);
     errdefer allocator.free(source);
-    const content = try std.fmt.allocPrint(
-        allocator,
+    const content = try allocator.print(
         "# Skill: {s}\nsource: {s}\nhash: {s}\n\n{s}",
         .{ found.meta.name, found.meta.rel_dir, hash_hex[0..], found.bytes },
     );
@@ -175,20 +175,20 @@ const SkillCandidate = struct {
 
 fn collectSkillDirNames(
     allocator: std.mem.Allocator,
-    root_dir: std.fs.Dir,
+    root_dir: std.Io.Dir,
     skills_rel: []const u8,
 ) ![][]u8 {
     var skills_dir = openSkillsDir(root_dir, skills_rel) catch |err| switch (err) {
         error.FileNotFound => return allocator.alloc([]u8, 0),
         else => return err,
     };
-    defer skills_dir.close();
+    defer skills_dir.close(app_io.io());
 
     var names: std.ArrayListUnmanaged([]u8) = .empty;
     errdefer deinitStringArrayList(allocator, &names);
 
     var it = skills_dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .directory) continue;
         const name = try allocator.dupe(u8, entry.name);
         errdefer allocator.free(name);
@@ -209,22 +209,22 @@ fn deinitStringArrayList(allocator: std.mem.Allocator, list: *std.ArrayListUnman
     list.deinit(allocator);
 }
 
-fn openSkillsDir(root_dir: std.fs.Dir, skills_rel: []const u8) !std.fs.Dir {
-    if (skills_rel.len == 0) return root_dir.openDir(".", .{ .iterate = true });
-    return root_dir.openDir(skills_rel, .{ .iterate = true });
+fn openSkillsDir(root_dir: std.Io.Dir, skills_rel: []const u8) !std.Io.Dir {
+    if (skills_rel.len == 0) return root_dir.openDir(app_io.io(), ".", .{ .iterate = true });
+    return root_dir.openDir(app_io.io(), skills_rel, .{ .iterate = true });
 }
 
-fn readSkillMarkdown(allocator: std.mem.Allocator, skill_dir: std.fs.Dir) !?[]u8 {
-    var file = skill_dir.openFile("SKILL.md", .{}) catch |err| switch (err) {
+fn readSkillMarkdown(allocator: std.mem.Allocator, skill_dir: std.Io.Dir) !?[]u8 {
+    var file = skill_dir.openFile(app_io.io(), "SKILL.md", .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
-    defer file.close();
+    defer file.close(app_io.io());
 
-    const stat = try file.stat();
+    const stat = try file.stat(app_io.io());
     if (stat.size > MAX_SKILL_MD_BYTES) return LookupError.SkillTooLarge;
 
-    return try file.readToEndAlloc(allocator, MAX_SKILL_MD_BYTES);
+    return try app_io.readToEndAlloc(file, allocator, MAX_SKILL_MD_BYTES);
 }
 
 fn parseSkillMeta(
@@ -372,12 +372,12 @@ fn relativeSkillDir(
     dir_name: []const u8,
 ) ![]u8 {
     if (skills_rel.len == 0) return allocator.dupe(u8, dir_name);
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ skills_rel, dir_name });
+    return allocator.print("{s}/{s}", .{ skills_rel, dir_name });
 }
 
 fn writeHashHex(out: *[16]u8, bytes: []const u8) void {
     const hash = std.hash.Wyhash.hash(0, bytes);
-    _ = std.fmt.bufPrint(out, "{x:0>16}", .{hash}) catch unreachable;
+    _ = std.mem.print(out, "{x:0>16}", .{hash}) catch unreachable;
 }
 
 fn skillLessThan(_: void, a: SkillMeta, b: SkillMeta) bool {
@@ -394,8 +394,8 @@ test "skill_registry: parses SKILL frontmatter and lists sorted skills" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/pdf");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/pdf");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/pdf/SKILL.md",
         .data = "---\nname: pdf\ndescription: Work with PDF files.\n---\n# PDF\n",
     });
@@ -413,8 +413,8 @@ test "skill_registry: parses CRLF SKILL frontmatter" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/pdf");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/pdf");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/pdf/SKILL.md",
         .data = "---\r\nname: pdf\r\ndescription: Work with PDF files.\r\n---\r\n# PDF\r\n",
     });
@@ -431,8 +431,8 @@ test "skill_registry: folds a YAML block scalar description into one line" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/bear");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/bear");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/bear/SKILL.md",
         .data = "---\n" ++
             "name: bear\n" ++
@@ -460,8 +460,8 @@ test "skill_registry: folds a literal block scalar description into one line" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/note");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/note");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/note/SKILL.md",
         .data = "---\n" ++
             "name: note\n" ++
@@ -484,13 +484,13 @@ test "skill_registry: listSkills cleans up appended metadata on later error" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/a");
-    try tmp.dir.makePath("skills/b");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/a");
+    try tmp.dir.createDirPath(app_io.io(), "skills/b");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/a/SKILL.md",
         .data = "---\nname: first\n---\n# First\n",
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/b/SKILL.md",
         .data = "# Missing frontmatter",
     });
@@ -506,8 +506,8 @@ test "skill_registry: snapshot is deterministic and includes hash" {
     defer tmp.cleanup();
 
     const skill_md = "---\nname: pdf\ndescription: PDF skill.\n---\n# PDF Body";
-    try tmp.dir.makePath("skills/pdf");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/pdf");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/pdf/SKILL.md",
         .data = skill_md,
     });
@@ -520,10 +520,9 @@ test "skill_registry: snapshot is deterministic and includes hash" {
     var hasher = std.hash.Wyhash.init(0);
     hasher.update(skill_md);
     var expected_hash: [16]u8 = undefined;
-    _ = std.fmt.bufPrint(&expected_hash, "{x:0>16}", .{hasher.final()}) catch unreachable;
+    _ = std.mem.print(&expected_hash, "{x:0>16}", .{hasher.final()}) catch unreachable;
 
-    const expected_content = try std.fmt.allocPrint(
-        std.testing.allocator,
+    const expected_content = try std.testing.allocator.print(
         "# Skill: pdf\nsource: skills/pdf\nhash: {s}\n\n{s}",
         .{ expected_hash[0..], skill_md },
     );
@@ -541,13 +540,13 @@ test "skill_registry: duplicate names fail deterministically" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/a");
-    try tmp.dir.makePath("skills/b");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/a");
+    try tmp.dir.createDirPath(app_io.io(), "skills/b");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/a/SKILL.md",
         .data = "---\nname: same\n---\n# A\n",
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/b/SKILL.md",
         .data = "---\nname: same\n---\n# B\n",
     });
@@ -562,8 +561,8 @@ test "skill_registry: invalid markdown without frontmatter fails" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("skills/bad");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/bad");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/bad/SKILL.md",
         .data = "# Missing frontmatter",
     });
@@ -584,11 +583,7 @@ const EvalCase = struct {
 
 test "skill_registry eval: fixture skills load expected snapshots" {
     const allocator = std.testing.allocator;
-    const cases_bytes = try std.fs.cwd().readFileAlloc(
-        allocator,
-        "tests/eval/skill-load-cases.json",
-        64 * 1024,
-    );
+    const cases_bytes = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), "tests/eval/skill-load-cases.json", allocator, .limited(64 * 1024));
     defer allocator.free(cases_bytes);
 
     var parsed = try std.json.parseFromSlice([]EvalCase, allocator, cases_bytes, .{
@@ -598,7 +593,7 @@ test "skill_registry eval: fixture skills load expected snapshots" {
 
     for (parsed.value) |case| {
         if (case.expected_name) |expected_name| {
-            var snapshot = try loadSkillSnapshot(allocator, std.fs.cwd(), "tests/eval/skills", case.skill);
+            var snapshot = try loadSkillSnapshot(allocator, std.Io.Dir.cwd(), "tests/eval/skills", case.skill);
             defer snapshot.deinit(allocator);
 
             try std.testing.expectEqualStrings(expected_name, snapshot.name);
@@ -613,7 +608,7 @@ test "skill_registry eval: fixture skills load expected snapshots" {
         } else {
             try std.testing.expectError(
                 LookupError.SkillNotFound,
-                loadSkillSnapshot(allocator, std.fs.cwd(), "tests/eval/skills", case.skill),
+                loadSkillSnapshot(allocator, std.Io.Dir.cwd(), "tests/eval/skills", case.skill),
             );
         }
     }

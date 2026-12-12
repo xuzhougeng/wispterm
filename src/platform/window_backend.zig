@@ -530,25 +530,25 @@ pub fn popMouseWheelEvent(window: *Window) ?platform_input.MouseWheelEvent {
 
 test "platform window backend exposes backend-neutral window operations" {
     const framebuffer_info = @typeInfo(@TypeOf(framebufferSize)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), framebuffer_info.params.len);
-    try std.testing.expect(framebuffer_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), framebuffer_info.param_types.len);
+    try std.testing.expect(framebuffer_info.param_types[0].? == *Window);
     try std.testing.expect(framebuffer_info.return_type.? == Size);
 
     const resize_info = @typeInfo(@TypeOf(resizeClientArea)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), resize_info.params.len);
-    try std.testing.expect(resize_info.params[0].type.? == *Window);
-    try std.testing.expect(resize_info.params[1].type.? == i32);
-    try std.testing.expect(resize_info.params[2].type.? == i32);
+    try std.testing.expectEqual(@as(usize, 3), resize_info.param_types.len);
+    try std.testing.expect(resize_info.param_types[0].? == *Window);
+    try std.testing.expect(resize_info.param_types[1].? == i32);
+    try std.testing.expect(resize_info.param_types[2].? == i32);
     try std.testing.expect(resize_info.return_type.? == void);
 
     const poll_info = @typeInfo(@TypeOf(pollEvents)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), poll_info.params.len);
-    try std.testing.expect(poll_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), poll_info.param_types.len);
+    try std.testing.expect(poll_info.param_types[0].? == *Window);
     try std.testing.expect(poll_info.return_type.? == bool);
 
     const ime_text_info = @typeInfo(@TypeOf(imePreeditText)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), ime_text_info.params.len);
-    try std.testing.expect(ime_text_info.params[0].type.? == *const Window);
+    try std.testing.expectEqual(@as(usize, 1), ime_text_info.param_types.len);
+    try std.testing.expect(ime_text_info.param_types[0].? == *const Window);
     try std.testing.expect(ime_text_info.return_type.? == []const u8);
 }
 
@@ -563,21 +563,21 @@ test "platform window backend exposes backend-neutral input event queues" {
 
     inline for (queue_accessors) |entry| {
         const info = @typeInfo(@TypeOf(entry[0])).@"fn";
-        try std.testing.expectEqual(@as(usize, 1), info.params.len);
-        try std.testing.expect(info.params[0].type.? == *Window);
+        try std.testing.expectEqual(@as(usize, 1), info.param_types.len);
+        try std.testing.expect(info.param_types[0].? == *Window);
         try std.testing.expect(info.return_type.? == entry[1]);
     }
 
     const clear_info = @typeInfo(@TypeOf(clearTransientInput)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), clear_info.params.len);
-    try std.testing.expect(clear_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), clear_info.param_types.len);
+    try std.testing.expect(clear_info.param_types[0].? == *Window);
     try std.testing.expect(clear_info.return_type.? == void);
 }
 
 test "platform window backend exposes backend-neutral window state accessors" {
     const client_info = @typeInfo(@TypeOf(clientSize)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), client_info.params.len);
-    try std.testing.expect(client_info.params[0].type.? == *const Window);
+    try std.testing.expectEqual(@as(usize, 1), client_info.param_types.len);
+    try std.testing.expect(client_info.param_types[0].? == *const Window);
     try std.testing.expect(client_info.return_type.? == Size);
 
     const bool_accessors = .{
@@ -590,78 +590,78 @@ test "platform window backend exposes backend-neutral window state accessors" {
     };
     inline for (bool_accessors) |accessor| {
         const info = @typeInfo(@TypeOf(accessor)).@"fn";
-        try std.testing.expectEqual(@as(usize, 1), info.params.len);
-        try std.testing.expect(info.params[0].type.? == *const Window or info.params[0].type.? == *Window);
+        try std.testing.expectEqual(@as(usize, 1), info.param_types.len);
+        try std.testing.expect(info.param_types[0].? == *const Window or info.param_types[0].? == *Window);
         try std.testing.expect(info.return_type.? == bool);
     }
 
     const set_fullscreen_info = @typeInfo(@TypeOf(setFullscreen)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), set_fullscreen_info.params.len);
-    try std.testing.expect(set_fullscreen_info.params[0].type.? == *Window);
-    try std.testing.expect(set_fullscreen_info.params[1].type.? == bool);
+    try std.testing.expectEqual(@as(usize, 2), set_fullscreen_info.param_types.len);
+    try std.testing.expect(set_fullscreen_info.param_types[0].? == *Window);
+    try std.testing.expect(set_fullscreen_info.param_types[1].? == bool);
     try std.testing.expect(set_fullscreen_info.return_type.? == void);
 
     const mark_visible_info = @typeInfo(@TypeOf(markVisibleAndSizeChanged)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), mark_visible_info.params.len);
-    try std.testing.expect(mark_visible_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), mark_visible_info.param_types.len);
+    try std.testing.expect(mark_visible_info.param_types[0].? == *Window);
     try std.testing.expect(mark_visible_info.return_type.? == void);
 }
 
 test "platform window backend exposes backend-neutral native window state operations" {
     const client_rect_info = @typeInfo(@TypeOf(clientRect)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), client_rect_info.params.len);
-    try std.testing.expect(client_rect_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), client_rect_info.param_types.len);
+    try std.testing.expect(client_rect_info.param_types[0].? == *Window);
     try std.testing.expect(client_rect_info.return_type.? == ?Rect);
 
     const maximized_info = @typeInfo(@TypeOf(isMaximized)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), maximized_info.params.len);
-    try std.testing.expect(maximized_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), maximized_info.param_types.len);
+    try std.testing.expect(maximized_info.param_types[0].? == *Window);
     try std.testing.expect(maximized_info.return_type.? == bool);
 
     const toggle_maximize_info = @typeInfo(@TypeOf(toggleMaximized)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), toggle_maximize_info.params.len);
-    try std.testing.expect(toggle_maximize_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), toggle_maximize_info.param_types.len);
+    try std.testing.expect(toggle_maximize_info.param_types[0].? == *Window);
     try std.testing.expect(toggle_maximize_info.return_type.? == void);
 
     const enter_info = @typeInfo(@TypeOf(enterBorderlessFullscreen)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), enter_info.params.len);
-    try std.testing.expect(enter_info.params[0].type.? == *Window);
-    try std.testing.expect(enter_info.params[1].type.? == *FullscreenRestoreState);
+    try std.testing.expectEqual(@as(usize, 2), enter_info.param_types.len);
+    try std.testing.expect(enter_info.param_types[0].? == *Window);
+    try std.testing.expect(enter_info.param_types[1].? == *FullscreenRestoreState);
     try std.testing.expect(enter_info.return_type.? == bool);
 
     const exit_info = @typeInfo(@TypeOf(exitBorderlessFullscreen)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), exit_info.params.len);
-    try std.testing.expect(exit_info.params[0].type.? == *Window);
-    try std.testing.expect(exit_info.params[1].type.? == FullscreenRestoreState);
+    try std.testing.expectEqual(@as(usize, 2), exit_info.param_types.len);
+    try std.testing.expect(exit_info.param_types[0].? == *Window);
+    try std.testing.expect(exit_info.param_types[1].? == FullscreenRestoreState);
     try std.testing.expect(exit_info.return_type.? == void);
 }
 
 test "platform window backend exposes backend-neutral native geometry operations" {
     const native_rect_info = @typeInfo(@TypeOf(windowRectForNativeHandle)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), native_rect_info.params.len);
-    try std.testing.expect(native_rect_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), native_rect_info.param_types.len);
+    try std.testing.expect(native_rect_info.param_types[0].? == NativeHandle);
     try std.testing.expect(native_rect_info.return_type.? == ?Rect);
 
     const window_rect_info = @typeInfo(@TypeOf(windowRect)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), window_rect_info.params.len);
-    try std.testing.expect(window_rect_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), window_rect_info.param_types.len);
+    try std.testing.expect(window_rect_info.param_types[0].? == *Window);
     try std.testing.expect(window_rect_info.return_type.? == ?Rect);
 
     const work_area_info = @typeInfo(@TypeOf(nearestMonitorWorkArea)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), work_area_info.params.len);
-    try std.testing.expect(work_area_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), work_area_info.param_types.len);
+    try std.testing.expect(work_area_info.param_types[0].? == *Window);
     try std.testing.expect(work_area_info.return_type.? == ?Rect);
 
     const outer_frame_info = @typeInfo(@TypeOf(setOuterFrame)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), outer_frame_info.params.len);
-    try std.testing.expect(outer_frame_info.params[0].type.? == *Window);
-    try std.testing.expect(outer_frame_info.params[1].type.? == Rect);
-    try std.testing.expect(outer_frame_info.params[2].type.? == bool);
+    try std.testing.expectEqual(@as(usize, 3), outer_frame_info.param_types.len);
+    try std.testing.expect(outer_frame_info.param_types[0].? == *Window);
+    try std.testing.expect(outer_frame_info.param_types[1].? == Rect);
+    try std.testing.expect(outer_frame_info.param_types[2].? == bool);
     try std.testing.expect(outer_frame_info.return_type.? == bool);
 
     const refresh_info = @typeInfo(@TypeOf(refreshClientSizeFromNative)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), refresh_info.params.len);
-    try std.testing.expect(refresh_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), refresh_info.param_types.len);
+    try std.testing.expect(refresh_info.param_types[0].? == *Window);
     try std.testing.expect(refresh_info.return_type.? == bool);
 }
 
@@ -669,50 +669,50 @@ test "platform window backend exposes backend-neutral visibility operations" {
     const visibility_ops = .{ showVisible, showHidden, setForeground };
     inline for (visibility_ops) |op| {
         const info = @typeInfo(@TypeOf(op)).@"fn";
-        try std.testing.expectEqual(@as(usize, 1), info.params.len);
-        try std.testing.expect(info.params[0].type.? == *Window);
+        try std.testing.expectEqual(@as(usize, 1), info.param_types.len);
+        try std.testing.expect(info.param_types[0].? == *Window);
         try std.testing.expect(info.return_type.? == bool);
     }
 }
 
 test "platform window backend exposes backend-neutral message operations" {
     const app_message_info = @typeInfo(@TypeOf(appMessage)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), app_message_info.params.len);
-    try std.testing.expect(app_message_info.params[0].type.? == u32);
+    try std.testing.expectEqual(@as(usize, 1), app_message_info.param_types.len);
+    try std.testing.expect(app_message_info.param_types[0].? == u32);
     try std.testing.expect(app_message_info.return_type.? == MessageId);
 
     const long_param_info = @typeInfo(@TypeOf(longParamFromPtrValue)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), long_param_info.params.len);
-    try std.testing.expect(long_param_info.params[0].type.? == usize);
+    try std.testing.expectEqual(@as(usize, 1), long_param_info.param_types.len);
+    try std.testing.expect(long_param_info.param_types[0].? == usize);
     try std.testing.expect(long_param_info.return_type.? == LongParam);
 
     const ptr_value_info = @typeInfo(@TypeOf(ptrValueFromLongParam)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), ptr_value_info.params.len);
-    try std.testing.expect(ptr_value_info.params[0].type.? == LongParam);
+    try std.testing.expectEqual(@as(usize, 1), ptr_value_info.param_types.len);
+    try std.testing.expect(ptr_value_info.param_types[0].? == LongParam);
     try std.testing.expect(ptr_value_info.return_type.? == usize);
 
     const close_info = @typeInfo(@TypeOf(postCloseMessage)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), close_info.params.len);
-    try std.testing.expect(close_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), close_info.param_types.len);
+    try std.testing.expect(close_info.param_types[0].? == NativeHandle);
     try std.testing.expect(close_info.return_type.? == bool);
 
     const hotkey_info = @typeInfo(@TypeOf(isHotkeyMessage)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), hotkey_info.params.len);
-    try std.testing.expect(hotkey_info.params[0].type.? == MessageId);
-    try std.testing.expect(hotkey_info.params[1].type.? == WordParam);
-    try std.testing.expect(hotkey_info.params[2].type.? == i32);
+    try std.testing.expectEqual(@as(usize, 3), hotkey_info.param_types.len);
+    try std.testing.expect(hotkey_info.param_types[0].? == MessageId);
+    try std.testing.expect(hotkey_info.param_types[1].? == WordParam);
+    try std.testing.expect(hotkey_info.param_types[2].? == i32);
     try std.testing.expect(hotkey_info.return_type.? == bool);
 }
 
 test "platform window backend exposes backend-neutral dpi resolution" {
     const native_dpi_info = @typeInfo(@TypeOf(dpiForNativeHandle)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), native_dpi_info.params.len);
-    try std.testing.expect(native_dpi_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), native_dpi_info.param_types.len);
+    try std.testing.expect(native_dpi_info.param_types[0].? == NativeHandle);
     try std.testing.expect(native_dpi_info.return_type.? == u32);
 
     const effective_info = @typeInfo(@TypeOf(effectiveDpi)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), effective_info.params.len);
-    try std.testing.expect(effective_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), effective_info.param_types.len);
+    try std.testing.expect(effective_info.param_types[0].? == *Window);
     try std.testing.expect(effective_info.return_type.? == u32);
 }
 
@@ -725,38 +725,38 @@ test "platform window backend exposes backend-neutral layout state accessors" {
     };
     inline for (setters) |entry| {
         const info = @typeInfo(@TypeOf(entry[0])).@"fn";
-        try std.testing.expectEqual(@as(usize, entry[1]), info.params.len);
-        try std.testing.expect(info.params[0].type.? == *Window);
+        try std.testing.expectEqual(@as(usize, entry[1]), info.param_types.len);
+        try std.testing.expect(info.param_types[0].? == *Window);
         try std.testing.expect(info.return_type.? == void);
     }
 
     const titlebar_info = @typeInfo(@TypeOf(titlebarHeight)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), titlebar_info.params.len);
-    try std.testing.expect(titlebar_info.params[0].type.? == *const Window);
+    try std.testing.expectEqual(@as(usize, 1), titlebar_info.param_types.len);
+    try std.testing.expect(titlebar_info.param_types[0].? == *const Window);
     try std.testing.expect(titlebar_info.return_type.? == i32);
 }
 
 test "platform window backend exposes backend-neutral pointer and titlebar hit state" {
     const base_height_info = @typeInfo(@TypeOf(titlebarBaseHeight)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), base_height_info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), base_height_info.param_types.len);
     try std.testing.expect(base_height_info.return_type.? == i32);
 
     const mouse_info = @typeInfo(@TypeOf(mousePosition)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), mouse_info.params.len);
-    try std.testing.expect(mouse_info.params[0].type.? == *const Window);
+    try std.testing.expectEqual(@as(usize, 1), mouse_info.param_types.len);
+    try std.testing.expect(mouse_info.param_types[0].? == *const Window);
     try std.testing.expect(mouse_info.return_type.? == Point);
 
     const hovered_info = @typeInfo(@TypeOf(hoveredCaptionButton)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), hovered_info.params.len);
-    try std.testing.expect(hovered_info.params[0].type.? == *const Window);
+    try std.testing.expectEqual(@as(usize, 1), hovered_info.param_types.len);
+    try std.testing.expect(hovered_info.param_types[0].? == *const Window);
     try std.testing.expect(hovered_info.return_type.? == CaptionButton);
 }
 
 test "platform window backend exposes backend-neutral create options" {
     const create_info = @typeInfo(@TypeOf(create)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), create_info.params.len);
-    try std.testing.expect(create_info.params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(create_info.params[1].type.? == CreateOptions);
+    try std.testing.expectEqual(@as(usize, 2), create_info.param_types.len);
+    try std.testing.expect(create_info.param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(create_info.param_types[1].? == CreateOptions);
     const create_return_info = @typeInfo(create_info.return_type.?).error_union;
     try std.testing.expect(create_return_info.payload == Window);
 
@@ -783,15 +783,15 @@ test "platform window backend exposes backend-neutral event handler registration
     try std.testing.expect(handlers.on_file_drop == null);
 
     const set_info = @typeInfo(@TypeOf(setEventHandlers)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), set_info.params.len);
-    try std.testing.expect(set_info.params[0].type.? == *Window);
-    try std.testing.expect(set_info.params[1].type.? == EventHandlers);
+    try std.testing.expectEqual(@as(usize, 2), set_info.param_types.len);
+    try std.testing.expect(set_info.param_types[0].? == *Window);
+    try std.testing.expect(set_info.param_types[1].? == EventHandlers);
     try std.testing.expect(set_info.return_type.? == void);
 
     const resize_info = @typeInfo(@typeInfo(ResizeCallback).pointer.child).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), resize_info.params.len);
-    try std.testing.expect(resize_info.params[0].type.? == i32);
-    try std.testing.expect(resize_info.params[1].type.? == i32);
+    try std.testing.expectEqual(@as(usize, 2), resize_info.param_types.len);
+    try std.testing.expect(resize_info.param_types[0].? == i32);
+    try std.testing.expect(resize_info.param_types[1].? == i32);
     try std.testing.expect(resize_info.return_type.? == void);
 }
 
@@ -799,18 +799,18 @@ test "platform window backend exposes current backend window hooks" {
     _ = Window;
 
     const set_global_info = @typeInfo(@TypeOf(setGlobalWindow)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), set_global_info.params.len);
-    try std.testing.expect(set_global_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), set_global_info.param_types.len);
+    try std.testing.expect(set_global_info.param_types[0].? == *Window);
 
     const gl_loader_info = @typeInfo(@TypeOf(glGetProcAddress)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), gl_loader_info.params.len);
+    try std.testing.expectEqual(@as(usize, 1), gl_loader_info.param_types.len);
     try std.testing.expect(gl_loader_info.return_type.? == ?*const anyopaque);
 }
 
 test "platform window backend exposes Metal layer surface seam" {
     const seam_info = @typeInfo(@TypeOf(metalLayer)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), seam_info.params.len);
-    try std.testing.expect(seam_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), seam_info.param_types.len);
+    try std.testing.expect(seam_info.param_types[0].? == *Window);
     try std.testing.expect(seam_info.return_type.? == ?*anyopaque);
 }
 
@@ -840,18 +840,18 @@ test "macOS AppKit backend creates a Metal-backed native window" {
 
 test "platform window backend exposes native handle accessors" {
     const native_handle_info = @typeInfo(@TypeOf(nativeHandle)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), native_handle_info.params.len);
-    try std.testing.expect(native_handle_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), native_handle_info.param_types.len);
+    try std.testing.expect(native_handle_info.param_types[0].? == *Window);
     try std.testing.expect(native_handle_info.return_type.? == NativeHandle);
 
     const native_bits_info = @typeInfo(@TypeOf(nativeHandleBits)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), native_bits_info.params.len);
-    try std.testing.expect(native_bits_info.params[0].type.? == *Window);
+    try std.testing.expectEqual(@as(usize, 1), native_bits_info.param_types.len);
+    try std.testing.expect(native_bits_info.param_types[0].? == *Window);
     try std.testing.expect(native_bits_info.return_type.? == usize);
 
     const native_from_bits_info = @typeInfo(@TypeOf(nativeHandleFromBits)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), native_from_bits_info.params.len);
-    try std.testing.expect(native_from_bits_info.params[0].type.? == usize);
+    try std.testing.expectEqual(@as(usize, 1), native_from_bits_info.param_types.len);
+    try std.testing.expect(native_from_bits_info.param_types[0].? == usize);
     try std.testing.expect(native_from_bits_info.return_type.? == ?NativeHandle);
     try std.testing.expect(nativeHandleFromBits(0) == null);
 }

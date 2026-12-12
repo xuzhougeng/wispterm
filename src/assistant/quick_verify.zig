@@ -3,6 +3,7 @@
 //! non-threadlocal channel below + calls the injected wake callback. It never
 //! touches overlay state (that is threadlocal to the UI thread). The main loop
 //! drains the result with `take()`.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 pub const Outcome = enum { ok, invalid_key, network_error };
@@ -16,7 +17,7 @@ pub fn classify(status: u16) Outcome {
 }
 
 // --- Non-threadlocal worker<->main channel (the ONLY shared cross-thread state) ---
-var g_mutex: std.Thread.Mutex = .{};
+var g_mutex: app_io.Mutex = .{};
 var g_inflight: bool = false;
 var g_done: bool = false;
 var g_outcome: Outcome = .network_error;
@@ -57,12 +58,12 @@ const Ctx = struct {
 
 fn verify(base_url: []const u8, api_key: []const u8) Outcome {
     const a = std.heap.page_allocator; // ponytail: page_allocator (no libc dep needed for fast-test suite); c_allocator works in full app
-    const endpoint = std.fmt.allocPrint(a, "{s}/models", .{base_url}) catch return .network_error;
+    const endpoint = a.print("{s}/models", .{base_url}) catch return .network_error;
     defer a.free(endpoint);
-    const bearer = std.fmt.allocPrint(a, "Bearer {s}", .{api_key}) catch return .network_error;
+    const bearer = a.print("Bearer {s}", .{api_key}) catch return .network_error;
     defer a.free(bearer);
 
-    var client: std.http.Client = .{ .allocator = a, .write_buffer_size = 16384 };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = a, .write_buffer_size = 16384 };
     defer client.deinit();
     var sink: std.Io.Writer.Allocating = .init(a);
     defer sink.deinit();
@@ -74,7 +75,7 @@ fn verify(base_url: []const u8, api_key: []const u8) Outcome {
         .response_writer = &sink.writer,
     }) catch return .network_error;
 
-    const code: u16 = @intFromEnum(result.status);
+    const code: u16 = @backingInt(result.status);
     return classify(code);
 }
 

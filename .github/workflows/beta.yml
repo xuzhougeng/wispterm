@@ -48,17 +48,17 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Cache Zig packages
         uses: actions/cache@v4
         with:
           path: |
-            .zig-cache/p
+            zig-pkg
             .zig-global-cache
-          key: ${{ runner.os }}-aarch64-zig-0.15.2-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
+          key: ${{ runner.os }}-aarch64-zig-0.17.1-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
           restore-keys: |
-            ${{ runner.os }}-aarch64-zig-0.15.2-
+            ${{ runner.os }}-aarch64-zig-0.17.1-
 
       - name: Import macOS signing certificate
         shell: bash
@@ -135,9 +135,9 @@ jobs:
             return 1
           }
 
-          retry "zig dependency fetch" zig build -Doptimize=ReleaseFast --fetch
+          retry "zig dependency fetch" zig build -Doptimize=fast --fetch
           retry "macos packaging" zig build macos-dist \
-            -Doptimize=ReleaseFast \
+            -Doptimize=fast \
             -Dtarget=aarch64-macos
 
       - name: Validate signed app
@@ -196,17 +196,17 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Cache Zig packages
         uses: actions/cache@v4
         with:
           path: |
-            .zig-cache/p
+            zig-pkg
             .zig-global-cache
-          key: ${{ runner.os }}-zig-0.15.2-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
+          key: ${{ runner.os }}-zig-0.17.1-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
           restore-keys: |
-            ${{ runner.os }}-zig-0.15.2-
+            ${{ runner.os }}-zig-0.17.1-
 
       - name: Fetch dependencies and build portable
         shell: pwsh
@@ -239,7 +239,7 @@ jobs:
             exit $exitCode
           }
 
-          Invoke-WithRetry -Name "zig dependency fetch" -Command { zig build -Doptimize=ReleaseFast --fetch }
+          Invoke-WithRetry -Name "zig dependency fetch" -Command { zig build -Doptimize=fast --fetch }
           Invoke-WithRetry -Name "windows packaging" -Command { powershell -ExecutionPolicy Bypass -File .\packaging\windows\package.ps1 -Version "$env:BETA_VERSION" }
 
       - name: Validate and zip portable

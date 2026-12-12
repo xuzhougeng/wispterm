@@ -32,9 +32,9 @@ pub fn scaledPixels26Dot6ForDpi(pixels_at_default_dpi: u32, dpi: u32) i32 {
 
 test "platform display exposes point visibility check" {
     const info = @typeInfo(@TypeOf(isPointOnAnyDisplay)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), info.params.len);
-    try std.testing.expect(info.params[0].type.? == i32);
-    try std.testing.expect(info.params[1].type.? == i32);
+    try std.testing.expectEqual(@as(usize, 2), info.param_types.len);
+    try std.testing.expect(info.param_types[0].? == i32);
+    try std.testing.expect(info.param_types[1].? == i32);
     try std.testing.expect(info.return_type.? == bool);
 
     if (builtin.os.tag != .windows) {

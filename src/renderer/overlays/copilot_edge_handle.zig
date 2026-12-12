@@ -3,6 +3,7 @@
 //! Files) on its last panel. Reveal-on-proximity + hover tooltip + a one-time
 //! first-session shimmer. Structured like startup_shortcuts.zig: threadlocal
 //! animation state, time-based easing.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../../AppWindow.zig");
 const right_dock = @import("../../appwindow/right_dock.zig");
@@ -29,12 +30,12 @@ pub fn setProximityTarget(target: f32) void {
 }
 
 pub fn setHovered(h: bool) void {
-    if (h and !g_hovered) g_hover_since = std.time.milliTimestamp();
+    if (h and !g_hovered) g_hover_since = app_io.milliTimestamp();
     g_hovered = h;
 }
 
 pub fn startShimmer() void {
-    g_shimmer_start = std.time.milliTimestamp();
+    g_shimmer_start = app_io.milliTimestamp();
 }
 
 /// Whether the handle still needs per-frame repaints: a shimmer is in progress,
@@ -48,7 +49,7 @@ pub fn isAnimating() bool {
     if (g_shimmer_start != 0) return true;
     const target = if (g_hovered) HOVER_ALPHA else g_target;
     if (@abs(g_alpha - target) > 0.01) return true;
-    if (g_hovered and std.time.milliTimestamp() - g_hover_since < TOOLTIP_DWELL_MS) return true;
+    if (g_hovered and app_io.milliTimestamp() - g_hover_since < TOOLTIP_DWELL_MS) return true;
     return false;
 }
 
@@ -72,7 +73,7 @@ fn shortcutText(panel: right_dock.Panel, buf: []u8) []const u8 {
 /// active tab is a terminal, the feature is enabled, and no other right-docked
 /// panel is open. `left_offset` is `AppWindow.leftPanelsWidth()`.
 pub fn render(window_w: f32, window_h: f32, titlebar_h: f32, left_offset: f32) void {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const dt: f32 = if (g_last_frame_ms == 0) 0 else @floatFromInt(now - g_last_frame_ms);
     g_last_frame_ms = now;
 
@@ -116,7 +117,7 @@ pub fn render(window_w: f32, window_h: f32, titlebar_h: f32, left_offset: f32) v
         const keys = shortcutText(panel, &key_buf);
         var label_buf: [96]u8 = undefined;
         const label = if (keys.len > 0)
-            (std.fmt.bufPrint(&label_buf, "{s}  {s}", .{ panel.label(), keys }) catch panel.label())
+            (std.mem.print(&label_buf, "{s}  {s}", .{ panel.label(), keys }) catch panel.label())
         else
             panel.label();
         const center_y = gl_y + rect.h / 2;

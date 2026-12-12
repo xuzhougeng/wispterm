@@ -7,6 +7,7 @@
 //! the pure, synchronous, unit-testable core; `start` is a thin thread
 //! wrapper that never touches UI state directly (it hands the result to an
 //! injected `done` callback).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const mcp_client = @import("../agent_tools/mcp_client.zig");
@@ -33,9 +34,9 @@ pub const Result = struct {
 fn emptyResult() Result {
     return .{
         .ok = false,
-        .message = [_]u8{0} ** 256,
+        .message = @as([256]u8, @splat(0)),
         .message_len = 0,
-        .tools = [_][tool_name_len]u8{[_]u8{0} ** tool_name_len} ** max_tools,
+        .tools = @splat(@splat(0)),
         .tool_count = 0,
     };
 }
@@ -123,7 +124,7 @@ fn writeCatalog(
         specs[filled] = .{ .name = def.name, .description = def.description, .properties_json = props };
         filled += 1;
     }
-    try mcp_catalog.upsertServer(allocator, name, mcp_catalog.configHash(command, args), std.time.timestamp(), specs[0..filled]);
+    try mcp_catalog.upsertServer(allocator, name, mcp_catalog.configHash(command, args), std.Io.Timestamp.now(app_io.io(), .real).toSeconds(), specs[0..filled]);
 }
 
 const Ctx = struct {
@@ -265,7 +266,7 @@ test "probeBlocking with catalog_name writes the disk catalog" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);

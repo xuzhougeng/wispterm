@@ -47,7 +47,7 @@ test "platform memory exposes process snapshot sampling API" {
 
     try std.testing.expectEqual(@as(usize, 1), snapshot.working_set);
     try std.testing.expectEqual(@as(f64, 1.0), mib(1024 * 1024));
-    try std.testing.expectEqual(@as(usize, 0), @typeInfo(@TypeOf(queryProcess)).@"fn".params.len);
+    try std.testing.expectEqual(@as(usize, 0), @typeInfo(@TypeOf(queryProcess)).@"fn".param_types.len);
 }
 
 test "platform memory selects backend by target OS" {

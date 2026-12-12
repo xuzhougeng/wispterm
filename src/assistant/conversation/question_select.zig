@@ -119,7 +119,7 @@ pub fn row(view: types.QuestionView, index: usize, number_buf: *[24]u8) Row {
     if (index == 0) return .{ .parts = .{ view.question, "", "", "" } };
     if (index > view.options.len) return .{};
     const opt = view.options[index - 1];
-    const number = std.fmt.bufPrint(number_buf, "{d}. ", .{index}) catch unreachable;
+    const number = std.mem.print(number_buf, "{d}. ", .{index}) catch unreachable;
     if (opt.description.len == 0) return .{ .parts = .{ number, opt.label, "", "" } };
     return .{ .parts = .{ number, opt.label, " — ", opt.description } };
 }

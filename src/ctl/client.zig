@@ -18,11 +18,11 @@ pub const UntilSet = struct {
     bits: u16 = 0,
 
     pub fn with(self: UntilSet, state: AgentState) UntilSet {
-        return .{ .bits = self.bits | (@as(u16, 1) << @intFromEnum(state)) };
+        return .{ .bits = self.bits | (@as(u16, 1) << @backingInt(state)) };
     }
 
     pub fn contains(self: UntilSet, state: AgentState) bool {
-        return (self.bits >> @intFromEnum(state)) & 1 == 1;
+        return (self.bits >> @backingInt(state)) & 1 == 1;
     }
 
     pub fn isEmpty(self: UntilSet) bool {

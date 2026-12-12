@@ -8,6 +8,7 @@
 //!
 //! std-only on purpose so the protocol layer stays unit-testable with
 //! `zig test src/agent_tools/mcp_client.zig`, no Session/ToolContext graph.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -211,9 +212,9 @@ test "parseResponse rejects a malformed line" {
 /// Result ends in '\n' per the MCP stdio framing (one message per line).
 pub fn encodeRequest(allocator: std.mem.Allocator, id: i64, method: []const u8, params_json: ?[]const u8) ![]u8 {
     if (params_json) |p| {
-        return std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}\n", .{ id, method, p });
+        return allocator.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}\n", .{ id, method, p });
     }
-    return std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\"}}\n", .{ id, method });
+    return allocator.print("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\"}}\n", .{ id, method });
 }
 
 /// Build the `params` object for a `tools/call` request: `{"name":..,"arguments":..}`.
@@ -222,7 +223,7 @@ pub fn toolsCallParams(allocator: std.mem.Allocator, name: []const u8, arguments
     const name_quoted = try std.json.Stringify.valueAlloc(allocator, std.json.Value{ .string = name }, .{});
     defer allocator.free(name_quoted);
     const args = if (std.mem.trim(u8, arguments_json, " \t\r\n").len == 0) "{}" else arguments_json;
-    return std.fmt.allocPrint(allocator, "{{\"name\":{s},\"arguments\":{s}}}", .{ name_quoted, args });
+    return allocator.print("{{\"name\":{s},\"arguments\":{s}}}", .{ name_quoted, args });
 }
 
 test "toolsCallParams escapes the tool name and embeds raw arguments" {
@@ -279,18 +280,18 @@ pub const Connection = struct {
 
     /// Spawn `argv[0]` as an MCP server with piped stdin/stdout.
     pub fn spawn(allocator: std.mem.Allocator, argv: []const []const u8) !Connection {
-        var child = std.process.Child.init(argv, allocator);
-        child.stdin_behavior = .Pipe;
-        child.stdout_behavior = .Pipe;
+        var spawn_options: std.process.SpawnOptions = .{ .argv = argv };
+        spawn_options.stdin = .pipe;
+        spawn_options.stdout = .pipe;
         // ponytail: drop server logs; pipe stderr to a diag log if a server needs debugging.
-        child.stderr_behavior = .Ignore;
-        child.create_no_window = true;
-        try child.spawn();
+        spawn_options.stderr = .ignore;
+        spawn_options.create_no_window = true;
+        const child = try std.process.spawn(app_io.io(), spawn_options);
         return .{ .allocator = allocator, .child = child };
     }
 
     pub fn deinit(self: *Connection) void {
-        _ = self.child.kill() catch {};
+        self.child.kill(app_io.io());
         self.read_buf.deinit(self.allocator);
     }
 
@@ -308,7 +309,7 @@ pub const Connection = struct {
                 return line;
             }
             const stdout = self.child.stdout orelse return error.McpServerClosed;
-            const n = try stdout.read(&tmp);
+            const n = try app_io.read(stdout, &tmp);
             if (n == 0) return error.McpServerClosed;
             try self.read_buf.appendSlice(self.allocator, tmp[0..n]);
         }
@@ -329,7 +330,7 @@ pub const Connection = struct {
         const req = try encodeRequest(self.allocator, id, method, params_json);
         defer self.allocator.free(req);
         const stdin = self.child.stdin orelse return error.McpServerClosed;
-        try stdin.writeAll(req);
+        try stdin.writeStreamingAll(app_io.io(), req);
         while (true) {
             const line = try self.readLine();
             if (isNotification(self.allocator, line)) {
@@ -344,12 +345,12 @@ pub const Connection = struct {
     /// Send a JSON-RPC notification (no id, no response awaited).
     pub fn notify(self: *Connection, method: []const u8, params_json: ?[]const u8) !void {
         const line = if (params_json) |p|
-            try std.fmt.allocPrint(self.allocator, "{{\"jsonrpc\":\"2.0\",\"method\":\"{s}\",\"params\":{s}}}\n", .{ method, p })
+            try self.allocator.print("{{\"jsonrpc\":\"2.0\",\"method\":\"{s}\",\"params\":{s}}}\n", .{ method, p })
         else
-            try std.fmt.allocPrint(self.allocator, "{{\"jsonrpc\":\"2.0\",\"method\":\"{s}\"}}\n", .{method});
+            try self.allocator.print("{{\"jsonrpc\":\"2.0\",\"method\":\"{s}\"}}\n", .{method});
         defer self.allocator.free(line);
         const stdin = self.child.stdin orelse return error.McpServerClosed;
-        try stdin.writeAll(line);
+        try stdin.writeStreamingAll(app_io.io(), line);
     }
 
     /// MCP lifecycle handshake: `initialize` request, then the required
@@ -380,7 +381,7 @@ pub const Connection = struct {
         const resp = try self.call("tools/call", params);
         defer freeResponse(self.allocator, resp);
         return switch (resp) {
-            .err => |m| std.fmt.allocPrint(self.allocator, "[mcp error] {s}", .{m}),
+            .err => |m| self.allocator.print("[mcp error] {s}", .{m}),
             .ok => |raw| parseToolCallResult(self.allocator, raw),
         };
     }

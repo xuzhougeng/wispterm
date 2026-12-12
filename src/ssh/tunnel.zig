@@ -1,5 +1,6 @@
 //! SSH loopback port forwarding for URLs opened from SSH terminal surfaces.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const Surface = @import("../Surface.zig");
@@ -18,7 +19,7 @@ const TUNNEL_READY_TIMEOUT_MS = 8000;
 const TUNNEL_READY_POLL_NS = 50 * std.time.ns_per_ms;
 const TUNNEL_HTTP_PROBE_TIMEOUT_MS = 1000;
 
-threadlocal var g_tunnels: [MAX_ACTIVE_TUNNELS]?SshTunnel = [_]?SshTunnel{null} ** MAX_ACTIVE_TUNNELS;
+threadlocal var g_tunnels: [MAX_ACTIVE_TUNNELS]?SshTunnel = @splat(null);
 
 const SshTunnel = struct {
     child: std.process.Child,
@@ -92,7 +93,7 @@ const SshTunnel = struct {
 pub fn externalUrlForSurface(allocator: std.mem.Allocator, url: []const u8, surface: ?*const Surface) ?[]u8 {
     if (sshLoopbackUrl(surface, url)) |request| {
         var remote_port_buf: [16]u8 = undefined;
-        const remote_port_s = std.fmt.bufPrint(&remote_port_buf, "{d}", .{request.parsed.port}) catch "";
+        const remote_port_s = std.mem.print(&remote_port_buf, "{d}", .{request.parsed.port}) catch "";
         preview_diagnostics.debug("ssh-tunnel", &.{
             .{ .key = "stage", .value = "loopback-url" },
             .{ .key = "url", .value = url },
@@ -114,7 +115,7 @@ pub fn externalUrlForSurface(allocator: std.mem.Allocator, url: []const u8, surf
             return null;
         };
         var local_port_buf: [16]u8 = undefined;
-        const local_port_s = std.fmt.bufPrint(&local_port_buf, "{d}", .{local_port}) catch "";
+        const local_port_s = std.mem.print(&local_port_buf, "{d}", .{local_port}) catch "";
         const target = browser_url.buildLocalTunnelUrl(allocator, request.parsed, local_port) orelse return null;
         preview_diagnostics.debug("ssh-tunnel", &.{
             .{ .key = "stage", .value = "rewritten" },
@@ -173,8 +174,8 @@ fn ensureSshTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.Ssh
     if (findReusableTunnel(allocator, conn, remote_port, local_host, remote_host)) |local_port| {
         var remote_port_buf: [16]u8 = undefined;
         var local_port_buf: [16]u8 = undefined;
-        const remote_port_s = std.fmt.bufPrint(&remote_port_buf, "{d}", .{remote_port}) catch "";
-        const local_port_s = std.fmt.bufPrint(&local_port_buf, "{d}", .{local_port}) catch "";
+        const remote_port_s = std.mem.print(&remote_port_buf, "{d}", .{remote_port}) catch "";
+        const local_port_s = std.mem.print(&local_port_buf, "{d}", .{local_port}) catch "";
         preview_diagnostics.debug("ssh-tunnel", &.{
             .{ .key = "stage", .value = "reuse" },
             .{ .key = "host", .value = conn.host() },
@@ -188,8 +189,8 @@ fn ensureSshTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.Ssh
     const local_port = reservePreferredLocalPort(remote_port) orelse return null;
     var remote_port_buf: [16]u8 = undefined;
     var local_port_buf: [16]u8 = undefined;
-    const remote_port_s = std.fmt.bufPrint(&remote_port_buf, "{d}", .{remote_port}) catch "";
-    const local_port_s = std.fmt.bufPrint(&local_port_buf, "{d}", .{local_port}) catch "";
+    const remote_port_s = std.mem.print(&remote_port_buf, "{d}", .{remote_port}) catch "";
+    const local_port_s = std.mem.print(&local_port_buf, "{d}", .{local_port}) catch "";
     preview_diagnostics.debug("ssh-tunnel", &.{
         .{ .key = "stage", .value = "spawn" },
         .{ .key = "host", .value = conn.host() },
@@ -246,7 +247,7 @@ fn findReusableTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.
 
 fn spawnSshTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.SshConnection, remote_port: u16, local_port: u16, local_host: []const u8, remote_host: []const u8) ?std.process.Child {
     var local_spec_buf: [MAX_TUNNEL_SPEC_BYTES]u8 = undefined;
-    const local_spec = std.fmt.bufPrint(
+    const local_spec = std.mem.print(
         &local_spec_buf,
         "{s}:{d}:{s}:{d}",
         .{ local_host, local_port, remote_host, remote_port },
@@ -257,12 +258,12 @@ fn spawnSshTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.SshC
 
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |path| allocator.free(path);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return null;
-        env_map = std.process.getEnvMap(allocator) catch return null;
+        env_map = app_io.environ().createMap(allocator) catch return null;
         if (env_map) |*map| {
             platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password()) catch return null;
         }
@@ -304,7 +305,7 @@ fn spawnSshTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.SshC
     if (conn.network_proxy.kind != .none) appendSshOption(&argv_buf, &argc, conn.network_proxy.option());
     var proxy_opt_buf: [288]u8 = undefined;
     if (conn.proxyJump().len > 0) {
-        const opt = std.fmt.bufPrint(&proxy_opt_buf, "ProxyJump={s}", .{conn.proxyJump()}) catch return null;
+        const opt = std.mem.print(&proxy_opt_buf, "ProxyJump={s}", .{conn.proxyJump()}) catch return null;
         appendSshOption(&argv_buf, &argc, opt);
     }
     if (conn.port().len > 0) {
@@ -318,20 +319,20 @@ fn spawnSshTunnel(allocator: std.mem.Allocator, conn: *const ssh_connection.SshC
 
     // Keep this helper independent. Windows OpenSSH ControlMaster options are
     // intentionally not used here; they break on Windows socket semantics.
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    configureSshTunnelChild(&child);
-    if (env_map) |*map| child.env_map = map;
-    child.spawn() catch |err| {
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    configureSshTunnelChild(&spawn_options);
+    if (env_map) |*map| spawn_options.environ_map = map;
+    const child = std.process.spawn(app_io.io(), spawn_options) catch |err| {
         std.debug.print("SSH browser tunnel spawn failed: {}\n", .{err});
         return null;
     };
     return child;
 }
 
-fn configureSshTunnelChild(child: *std.process.Child) void {
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Inherit;
+fn configureSshTunnelChild(child: *std.process.SpawnOptions) void {
+    child.stdin = .ignore;
+    child.stdout = .ignore;
+    child.stderr = .inherit;
     child.create_no_window = true;
 }
 
@@ -354,16 +355,9 @@ fn pruneExitedTunnels() void {
 fn stopTunnelSlot(slot: *?SshTunnel) void {
     if (slot.*) |*tunnel| {
         if (childHasExited(&tunnel.child)) {
-            // On POSIX childHasExited() already reaped the zombie via
-            // waitpid(WNOHANG). Pre-set Child.term so child.wait() takes std's
-            // cleanup-only fast path instead of a second waitpid — that would
-            // hit ECHILD, which std.posix.waitpid treats as `unreachable`
-            // (abort, not catchable). On Windows the handle is not consumed,
-            // so leave term unset and let wait() close it.
-            if (builtin.os.tag != .windows) tunnel.child.term = .{ .Unknown = 0 };
-            _ = tunnel.child.wait() catch {};
+            platform_process.finishReapedChild(&tunnel.child);
         } else {
-            _ = tunnel.child.kill() catch {};
+            tunnel.child.kill(app_io.io());
         }
         slot.* = null;
     }
@@ -373,22 +367,24 @@ fn waitForTunnelReady(allocator: std.mem.Allocator, local_host: []const u8, loca
     const perf = ui_perf.begin("ssh_tunnel.wait_for_tunnel_ready");
     defer perf.end();
 
-    const deadline = std.time.milliTimestamp() + TUNNEL_READY_TIMEOUT_MS;
-    while (std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + TUNNEL_READY_TIMEOUT_MS;
+    while (app_io.milliTimestamp() < deadline) {
         if (localHttpReadyOnce(allocator, local_host, local_port)) return true;
         if (childHasExited(child)) return false;
-        std.Thread.sleep(TUNNEL_READY_POLL_NS);
+        app_io.sleep(TUNNEL_READY_POLL_NS);
     }
     return false;
 }
 
 fn localHttpReadyOnce(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) bool {
     var stream = connectToLocalPort(allocator, local_host, local_port) orelse return false;
-    defer stream.close();
-    setReadTimeout(stream.handle, TUNNEL_HTTP_PROBE_TIMEOUT_MS);
-    stream.writeAll("GET / HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n") catch return false;
+    defer stream.close(app_io.io());
+    setReadTimeout(stream.socket.handle, TUNNEL_HTTP_PROBE_TIMEOUT_MS);
+    var writer = stream.writer(app_io.io(), &.{});
+    writer.interface.writeAll("GET / HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n") catch return false;
     var buf: [512]u8 = undefined;
-    const n = stream.read(&buf) catch return false;
+    var data = [_][]u8{&buf};
+    const n = stream.read(app_io.io(), &data) catch return false;
     return httpProbeReady(buf[0..n]);
 }
 
@@ -396,9 +392,9 @@ fn httpProbeReady(response: []const u8) bool {
     return std.mem.startsWith(u8, response, "HTTP/");
 }
 
-fn setReadTimeout(handle: std.net.Stream.Handle, ms: u32) void {
+fn setReadTimeout(handle: std.Io.net.Socket.Handle, ms: u32) void {
     if (builtin.os.tag == .windows) {
-        const ws2 = std.os.windows.ws2_32;
+        const ws2 = @import("../platform/winsock.zig");
         const timeout: u32 = ms;
         _ = ws2.setsockopt(handle, ws2.SOL.SOCKET, ws2.SO.RCVTIMEO, @ptrCast(&timeout), @sizeOf(u32));
     } else {
@@ -410,10 +406,10 @@ fn setReadTimeout(handle: std.net.Stream.Handle, ms: u32) void {
     }
 }
 
-fn connectToLocalPort(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) ?std.net.Stream {
+fn connectToLocalPort(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) ?std.Io.net.Stream {
     if (std.mem.eql(u8, local_host, "127.0.0.1") or std.mem.eql(u8, local_host, "localhost")) {
-        const address = std.net.Address.parseIp4("127.0.0.1", local_port) catch return null;
-        const stream = std.net.tcpConnectToAddress(address) catch {
+        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", local_port) catch return null;
+        const stream = address.connect(app_io.io(), .{ .mode = .stream }) catch {
             if (!std.mem.eql(u8, local_host, "localhost")) return null;
             return connectToLocalHostName(allocator, local_host, local_port);
         };
@@ -422,13 +418,13 @@ fn connectToLocalPort(allocator: std.mem.Allocator, local_host: []const u8, loca
     return connectToLocalHostName(allocator, local_host, local_port);
 }
 
-fn connectToLocalHostName(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) ?std.net.Stream {
-    const stream = std.net.tcpConnectToHost(allocator, local_host, local_port) catch return null;
+fn connectToLocalHostName(_: std.mem.Allocator, local_host: []const u8, local_port: u16) ?std.Io.net.Stream {
+    const stream = app_io.connectTcp(local_host, local_port) catch return null;
     return stream;
 }
 
 fn childHasExited(child: *const std.process.Child) bool {
-    return switch (platform_process.childExited(child.id, 0)) {
+    return switch (platform_process.childExited(child.id.?, 0)) {
         .running => false,
         .exited, .gone => true,
     };
@@ -444,9 +440,9 @@ fn reservePreferredLocalPort(preferred_port: u16) ?u16 {
 }
 
 fn isLocalPortAvailable(port: u16) bool {
-    const address = std.net.Address.parseIp4("127.0.0.1", port) catch return false;
-    var server = address.listen(.{}) catch return false;
-    server.deinit();
+    const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch return false;
+    var server = address.listen(app_io.io(), .{}) catch return false;
+    server.deinit(app_io.io());
     return true;
 }
 
@@ -489,17 +485,17 @@ test "ssh_tunnel external URL helper maps unspecified hosts to loopback" {
 }
 
 test "ssh_tunnel configures browser tunnel helper as hidden background process" {
-    var child = std.process.Child.init(&.{"ssh.exe"}, std.testing.allocator);
+    var child: std.process.SpawnOptions = .{ .argv = &.{"ssh.exe"} };
     configureSshTunnelChild(&child);
 
-    try std.testing.expectEqual(std.process.Child.StdIo.Ignore, child.stdin_behavior);
-    try std.testing.expectEqual(std.process.Child.StdIo.Ignore, child.stdout_behavior);
-    try std.testing.expectEqual(std.process.Child.StdIo.Inherit, child.stderr_behavior);
+    try std.testing.expectEqual(@as(std.process.SpawnOptions.StdIo, .ignore), child.stdin);
+    try std.testing.expectEqual(@as(std.process.SpawnOptions.StdIo, .ignore), child.stdout);
+    try std.testing.expectEqual(@as(std.process.SpawnOptions.StdIo, .inherit), child.stderr);
     try std.testing.expect(child.create_no_window);
 }
 
 test "ssh_tunnel cache key distinguishes proxy jump" {
-    const child = std.process.Child.init(&.{"ssh.exe"}, std.testing.allocator);
+    const child: std.process.Child = .{ .id = null, .thread_handle = undefined, .stdin = null, .stdout = null, .stderr = null, .request_resource_usage_statistics = false };
     const conn_a = ssh_connection.SshConnection.fromParts(.{
         .user = "alice",
         .host = "example.test",
@@ -526,10 +522,10 @@ test "ssh_tunnel HTTP probe requires a response status line" {
 }
 
 test "reservePreferredLocalPort returns the preferred port when it is free" {
-    const address = std.net.Address.parseIp4("127.0.0.1", 0) catch return error.SkipZigTest;
-    var server = address.listen(.{}) catch return error.SkipZigTest;
-    const preferred = server.listen_address.getPort();
-    server.deinit();
+    const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch return error.SkipZigTest;
+    var server = address.listen(app_io.io(), .{}) catch return error.SkipZigTest;
+    const preferred = server.socket.address.getPort();
+    server.deinit(app_io.io());
     if (preferred == 0) return error.SkipZigTest;
 
     const selected = reservePreferredLocalPort(preferred) orelse return error.SkipZigTest;
@@ -537,11 +533,11 @@ test "reservePreferredLocalPort returns the preferred port when it is free" {
 }
 
 test "reservePreferredLocalPort skips an occupied preferred port" {
-    const address = std.net.Address.parseIp4("127.0.0.1", 0) catch return error.SkipZigTest;
-    var server = address.listen(.{}) catch return error.SkipZigTest;
-    defer server.deinit();
+    const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch return error.SkipZigTest;
+    var server = address.listen(app_io.io(), .{}) catch return error.SkipZigTest;
+    defer server.deinit(app_io.io());
 
-    const preferred = server.listen_address.getPort();
+    const preferred = server.socket.address.getPort();
     if (preferred == 0) return error.SkipZigTest;
     if (preferred == std.math.maxInt(u16)) return error.SkipZigTest;
 
@@ -551,7 +547,7 @@ test "reservePreferredLocalPort skips an occupied preferred port" {
 
 test "ssh_tunnel cache key distinguishes direct and network proxy routes" {
     const route = @import("network_proxy.zig").Config.forHelper(.socks5, "127.0.0.1", "7897", "helper").?;
-    const child = std.process.Child.init(&.{"ssh.exe"}, std.testing.allocator);
+    const child: std.process.Child = .{ .id = null, .thread_handle = undefined, .stdin = null, .stdout = null, .stderr = null, .request_resource_usage_statistics = false };
     const direct = ssh_connection.SshConnection.fromParts(.{ .user = "alice", .host = "host.test" });
     var proxied = direct;
     proxied.network_proxy = route;

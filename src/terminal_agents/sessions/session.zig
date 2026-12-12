@@ -1,3 +1,4 @@
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 const source_mod = @import("source.zig");
@@ -253,7 +254,7 @@ pub const Session = struct {
     // list_offset/filter/filter_len/transcript*/generation fields. Workers run host
     // I/O without the lock and take it only to publish. `closing` + join-on-deinit
     // give UAF safety.
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     scan_thread: ?std.Thread = null,
     transcript_thread: ?std.Thread = null,
     closing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
@@ -823,9 +824,9 @@ pub const Session = struct {
         if (self.tab_title_len == 0) {
             const label = i18n.s().sl_sessions;
             const composed = if (self.source.name.len == 0)
-                std.fmt.bufPrint(&self.tab_title_buf, "{s}", .{label}) catch label
+                std.mem.print(&self.tab_title_buf, "{s}", .{label}) catch label
             else
-                std.fmt.bufPrint(&self.tab_title_buf, "{s} · {s}", .{ label, self.source.name }) catch self.source.name;
+                std.mem.print(&self.tab_title_buf, "{s} · {s}", .{ label, self.source.name }) catch self.source.name;
             self.tab_title_len = composed.len;
         }
         return self.tab_title_buf[0..self.tab_title_len];
@@ -835,10 +836,10 @@ pub const Session = struct {
 
     /// Move keyboard focus between the panels (←/→). Clamped at the ends.
     pub fn focusMove(self: *Session, delta: isize) void {
-        const last: isize = @intCast(@typeInfo(Focus).@"enum".fields.len - 1);
-        const cur: isize = @intFromEnum(self.focus);
+        const last: isize = @intCast(@typeInfo(Focus).@"enum".field_names.len - 1);
+        const cur: isize = @backingInt(self.focus);
         const next = std.math.clamp(cur + delta, 0, last);
-        self.focus = @enumFromInt(@as(u8, @intCast(next)));
+        self.focus = @fromBackingInt(@as(u8, @intCast(next)));
     }
 
     /// Append a typed codepoint to the search filter, but only while the Search box
@@ -930,7 +931,7 @@ pub const Session = struct {
 /// back to the plain label.
 pub fn scanningStatusLabel(buf: []u8, count: usize) []const u8 {
     if (count == 0) return "Scanning…";
-    return std.fmt.bufPrint(buf, "Scanning… {d}", .{count}) catch "Scanning…";
+    return std.mem.print(buf, "Scanning… {d}", .{count}) catch "Scanning…";
 }
 
 const StreamCtx = struct {
@@ -1020,7 +1021,7 @@ pub fn scanLocalFilesystemWithCacheSink(
         if (source.codex_root_override) |root| {
             try scanner.scanProviderRoot(.codex, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.codex, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.codex, root);
             } else {
@@ -1032,7 +1033,7 @@ pub fn scanLocalFilesystemWithCacheSink(
         if (source.claude_root_override) |root| {
             try scanner.scanProviderRoot(.claude, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.claude, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.claude, root);
             } else {
@@ -1044,7 +1045,7 @@ pub fn scanLocalFilesystemWithCacheSink(
         if (source.kimi_root_override) |root| {
             try scanner.scanProviderRoot(.kimi, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.kimi, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.kimi, root);
             } else {
@@ -1059,7 +1060,7 @@ pub fn scanLocalFilesystemWithCacheSink(
         if (source.pi_root_override) |root| {
             try scanner.scanProviderRoot(.pi, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.pi, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.pi, root);
             } else {
@@ -1110,10 +1111,10 @@ pub fn loadLocalTranscript(allocator: std.mem.Allocator, meta: types.SessionMeta
     }
 
     const bytes = if (std.fs.path.isAbsolute(meta.source_path)) blk: {
-        const file = try std.fs.openFileAbsolute(meta.source_path, .{});
-        defer file.close();
-        break :blk try file.readToEndAlloc(allocator, MAX_TRANSCRIPT_FILE_BYTES);
-    } else try std.fs.cwd().readFileAlloc(allocator, meta.source_path, MAX_TRANSCRIPT_FILE_BYTES);
+        const file = try std.Io.Dir.openFileAbsolute(app_io.io(), meta.source_path, .{});
+        defer file.close(app_io.io());
+        break :blk try app_io.readToEndAlloc(file, allocator, MAX_TRANSCRIPT_FILE_BYTES);
+    } else try std.Io.Dir.cwd().readFileAlloc(app_io.io(), meta.source_path, allocator, .limited(MAX_TRANSCRIPT_FILE_BYTES));
     defer allocator.free(bytes);
 
     return try parseTranscriptBytes(allocator, meta.provider, bytes);
@@ -1137,7 +1138,7 @@ pub fn providerFindCommand(provider: types.ProviderId, root: []const u8, out: []
     const file_selector = if (provider == .kimi) " -path '*/agents/main/wire.jsonl'" else " -name '*.jsonl'";
     // GNU find: emit "mtime<TAB>size<TAB>path", newest first, capped. The \t and \n
     // are literal escapes for find -printf (single-quoted so the shell preserves them).
-    return std.fmt.bufPrint(out, "find {s} -type f{s} -printf '%T@\\t%s\\t%p\\n' 2>/dev/null | sort -rn | head -500", .{ quoted, file_selector }) catch error.CommandTooLong;
+    return std.mem.print(out, "find {s} -type f{s} -printf '%T@\\t%s\\t%p\\n' 2>/dev/null | sort -rn | head -500", .{ quoted, file_selector }) catch error.CommandTooLong;
 }
 
 /// Fallback for environments without GNU `find -printf` (e.g. BSD): path-only,
@@ -1148,17 +1149,17 @@ pub fn providerFindCommandPlain(provider: types.ProviderId, root: []const u8, ou
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, find_root) orelse return error.CommandTooLong;
     const file_selector = if (provider == .kimi) " -path '*/agents/main/wire.jsonl'" else " -name '*.jsonl'";
-    return std.fmt.bufPrint(out, "find {s} -type f{s} | head -500", .{ quoted, file_selector }) catch error.CommandTooLong;
+    return std.mem.print(out, "find {s} -type f{s} | head -500", .{ quoted, file_selector }) catch error.CommandTooLong;
 }
 
 fn providerFindRoot(provider: types.ProviderId, root: []const u8, out: []u8) ![]const u8 {
-    const trimmed = std.mem.trimRight(u8, root, "/\\");
+    const trimmed = std.mem.trimEnd(u8, root, "/\\");
     return switch (provider) {
         .codex, .claude, .opencode => root,
         .kimi, .pi => if (pathEndsWithSegment(trimmed, "sessions"))
             trimmed
         else
-            std.fmt.bufPrint(out, "{s}/sessions", .{trimmed}) catch error.CommandTooLong,
+            std.mem.print(out, "{s}/sessions", .{trimmed}) catch error.CommandTooLong,
     };
 }
 
@@ -1198,14 +1199,14 @@ fn parseRemoteStamp(line: []const u8) RemoteCandidate {
 pub fn remoteCatCommand(path: []const u8, out: []u8) ![]const u8 {
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, path) orelse return error.CommandTooLong;
-    return std.fmt.bufPrint(out, "cat {s}", .{quoted}) catch error.CommandTooLong;
+    return std.mem.print(out, "cat {s}", .{quoted}) catch error.CommandTooLong;
 }
 
 /// OpenCode transcripts are exported through the CLI, not read from a file.
 pub fn opencodeExportCommand(session_id: []const u8, out: []u8) ![]const u8 {
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, session_id) orelse return error.CommandTooLong;
-    return std.fmt.bufPrint(out, "opencode export {s} 2>/dev/null", .{quoted}) catch error.CommandTooLong;
+    return std.mem.print(out, "opencode export {s} 2>/dev/null", .{quoted}) catch error.CommandTooLong;
 }
 
 /// Remote transcript command for a row: file cat for the file-based providers,
@@ -1218,13 +1219,13 @@ fn remoteTranscriptCommand(meta: types.SessionMeta, out: []u8) ![]const u8 {
 pub fn remoteHeadCommand(path: []const u8, byte_count: usize, out: []u8) ![]const u8 {
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, path) orelse return error.CommandTooLong;
-    return std.fmt.bufPrint(out, "head -c {d} {s}", .{ byte_count, quoted }) catch error.CommandTooLong;
+    return std.mem.print(out, "head -c {d} {s}", .{ byte_count, quoted }) catch error.CommandTooLong;
 }
 
 pub fn remoteOptionalCatCommand(path: []const u8, out: []u8) ![]const u8 {
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, path) orelse return error.CommandTooLong;
-    return std.fmt.bufPrint(out, "cat {s} 2>/dev/null || true", .{quoted}) catch error.CommandTooLong;
+    return std.mem.print(out, "cat {s} 2>/dev/null || true", .{quoted}) catch error.CommandTooLong;
 }
 
 pub fn scanRemoteFilesystem(allocator: std.mem.Allocator, source: source_mod.Source, host: RemoteExecHost) !ScanResult {
@@ -1253,7 +1254,7 @@ pub fn scanRemoteFilesystemSink(allocator: std.mem.Allocator, source: source_mod
         if (source.codex_root_override) |root| {
             try scanner.scanProviderRoot(.codex, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.codex, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.codex, root);
             } else {
@@ -1265,7 +1266,7 @@ pub fn scanRemoteFilesystemSink(allocator: std.mem.Allocator, source: source_mod
         if (source.claude_root_override) |root| {
             try scanner.scanProviderRoot(.claude, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.claude, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.claude, root);
             } else {
@@ -1277,7 +1278,7 @@ pub fn scanRemoteFilesystemSink(allocator: std.mem.Allocator, source: source_mod
         if (source.kimi_root_override) |root| {
             try scanner.scanProviderRoot(.kimi, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.kimi, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.kimi, root);
             } else {
@@ -1289,7 +1290,7 @@ pub fn scanRemoteFilesystemSink(allocator: std.mem.Allocator, source: source_mod
         if (source.pi_root_override) |root| {
             try scanner.scanProviderRoot(.pi, root);
         } else {
-            var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
             if (source_mod.defaultRoot(.pi, home, &root_buf)) |root| {
                 try scanner.scanProviderRoot(.pi, root);
             } else {
@@ -1454,7 +1455,7 @@ fn runOpencodeCli(allocator: std.mem.Allocator, argv: []const []const u8, max_st
         .max_stderr_bytes = 64 * 1024,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.SpawnFailed => return error.OpencodeCliFailed,
+        error.SpawnFailed, error.CaptureFailed => return error.OpencodeCliFailed,
     };
     defer result.deinit(allocator);
     if (result.timed_out or result.cancelled) return error.OpencodeCliFailed;
@@ -1528,14 +1529,14 @@ const LocalScan = struct {
         // OpenCode has no on-disk session files; its rows come from the CLI scan.
         if (provider == .opencode) return;
 
-        var dir = std.fs.openDirAbsolute(root, .{ .iterate = true }) catch |err| switch (err) {
+        var dir = std.Io.Dir.openDirAbsolute(app_io.io(), root, .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound, error.NotDir => return,
             else => {
                 self.warning_count += 1;
                 return;
             },
         };
-        defer dir.close();
+        defer dir.close(app_io.io());
 
         try self.walkDir(provider, root, dir);
     }
@@ -1553,9 +1554,9 @@ const LocalScan = struct {
         try emitOpencodeSessionList(self.allocator, &self.emitter, &self.warning_count, bytes);
     }
 
-    fn walkDir(self: *LocalScan, provider: types.ProviderId, abs_path: []const u8, dir: std.fs.Dir) !void {
+    fn walkDir(self: *LocalScan, provider: types.ProviderId, abs_path: []const u8, dir: std.Io.Dir) !void {
         var it = dir.iterate();
-        while (it.next() catch {
+        while (it.next(app_io.io()) catch {
             self.warning_count += 1;
             return;
         }) |entry| {
@@ -1564,14 +1565,14 @@ const LocalScan = struct {
                     const child_path = try std.fs.path.join(self.allocator, &.{ abs_path, entry.name });
                     defer self.allocator.free(child_path);
 
-                    var child = dir.openDir(entry.name, .{ .iterate = true }) catch |err| switch (err) {
+                    var child = dir.openDir(app_io.io(), entry.name, .{ .iterate = true }) catch |err| switch (err) {
                         error.FileNotFound, error.NotDir => continue,
                         else => {
                             self.warning_count += 1;
                             continue;
                         },
                     };
-                    defer child.close();
+                    defer child.close(app_io.io());
                     try self.walkDir(provider, child_path, child);
                 },
                 .file => {
@@ -1583,8 +1584,8 @@ const LocalScan = struct {
         }
     }
 
-    fn collectFile(self: *LocalScan, provider: types.ProviderId, abs_dir: []const u8, dir: std.fs.Dir, name: []const u8) !void {
-        const stat = dir.statFile(name) catch {
+    fn collectFile(self: *LocalScan, provider: types.ProviderId, abs_dir: []const u8, dir: std.Io.Dir, name: []const u8) !void {
+        const stat = dir.statFile(app_io.io(), name, .{}) catch {
             self.warning_count += 1;
             return;
         };
@@ -1596,7 +1597,7 @@ const LocalScan = struct {
             .provider = provider,
             .path = source_path,
             .size = stat.size,
-            .mtime = stat.mtime,
+            .mtime = stat.mtime.toNanoseconds(),
         });
     }
 
@@ -1643,17 +1644,17 @@ const LocalScan = struct {
             }
         }
 
-        const file = std.fs.openFileAbsolute(candidate.path, .{}) catch {
+        const file = std.Io.Dir.openFileAbsolute(app_io.io(), candidate.path, .{}) catch {
             self.warning_count += 1;
             return;
         };
-        defer file.close();
+        defer file.close(app_io.io());
 
         const read_limit_u64 = @min(candidate.size, @as(u64, MAX_METADATA_FILE_BYTES));
         const read_limit: usize = @intCast(read_limit_u64);
         const buffer = self.allocator.alloc(u8, read_limit) catch return error.OutOfMemory;
         defer self.allocator.free(buffer);
-        const read_len = file.readAll(buffer) catch {
+        const read_len = file.readPositionalAll(app_io.io(), buffer, 0) catch {
             self.warning_count += 1;
             return;
         };
@@ -1726,15 +1727,15 @@ const LocalScan = struct {
     }
 
     fn readKimiFile(self: *LocalScan, path: []const u8) ![]u8 {
-        const file = std.fs.openFileAbsolute(path, .{}) catch |err| switch (err) {
+        const file = std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch |err| switch (err) {
             error.FileNotFound => return try self.allocator.alloc(u8, 0),
             else => {
                 self.warning_count += 1;
                 return try self.allocator.alloc(u8, 0);
             },
         };
-        defer file.close();
-        return file.readToEndAlloc(self.allocator, MAX_METADATA_FILE_BYTES) catch |err| switch (err) {
+        defer file.close(app_io.io());
+        return app_io.readToEndAlloc(file, self.allocator, MAX_METADATA_FILE_BYTES) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => {
                 self.warning_count += 1;
@@ -2612,7 +2613,7 @@ test "ai_history_session: remote scan keeps oversized codex metadata from prefix
             if (std.mem.eql(u8, command, remote_file.wslHomeCommand())) return try alloc.dupe(u8, "/home/me\n");
             if (std.mem.startsWith(u8, command, "find")) {
                 if (std.mem.indexOf(u8, command, "/home/me/.codex") != null) {
-                    return try std.fmt.allocPrint(alloc, "{d}.0\t{d}\t{s}\n", .{ mtime_s, MAX_METADATA_FILE_BYTES + 16, path });
+                    return try alloc.print("{d}.0\t{d}\t{s}\n", .{ mtime_s, MAX_METADATA_FILE_BYTES + 16, path });
                 }
                 return try alloc.dupe(u8, "");
             }
@@ -2671,7 +2672,7 @@ test "ai_history_session: local transcript reads past metadata prefix limit" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
     const first =
         \\{"type":"session_meta","timestamp":"2026-07-08T10:00:00Z","payload":{"id":"codex-big","cwd":"/tmp/project"}}
         \\{"type":"response_item","timestamp":"2026-07-08T10:01:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Prompt before cap"}]}}
@@ -2687,10 +2688,10 @@ test "ai_history_session: local transcript reads past metadata prefix limit" {
     @memcpy(bytes[0..first.len], first);
     @memset(bytes[first.len .. MAX_METADATA_FILE_BYTES + 16], ' ');
     @memcpy(bytes[MAX_METADATA_FILE_BYTES + 16 ..][0..tail.len], tail);
-    try tmp.dir.writeFile(.{ .sub_path = ".codex/sessions/big-transcript.jsonl", .data = bytes });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = ".codex/sessions/big-transcript.jsonl", .data = bytes });
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const path = try std.fs.path.join(allocator, &.{ home, ".codex/sessions/big-transcript.jsonl" });
     defer allocator.free(path);
 
@@ -3020,9 +3021,9 @@ test "ai_history_session: scanLocalFilesystem reads codex and claude jsonl files
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
-    try tmp.dir.makePath(".claude/projects/demo");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
+    try tmp.dir.createDirPath(app_io.io(), ".claude/projects/demo");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/a.jsonl",
         .data =
         \\{"type":"session_meta","timestamp":"2026-05-31T10:00:00Z","payload":{"id":"codex-abc","cwd":"/tmp/project"}}
@@ -3030,7 +3031,7 @@ test "ai_history_session: scanLocalFilesystem reads codex and claude jsonl files
         \\
         ,
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".claude/projects/demo/b.jsonl",
         .data =
         \\{"sessionId":"claude-abc","cwd":"/tmp/project","timestamp":"2026-05-31T10:00:00Z","message":{"role":"user","content":"Explain the tests"}}
@@ -3039,8 +3040,8 @@ test "ai_history_session: scanLocalFilesystem reads codex and claude jsonl files
         ,
     });
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const result = try scanLocalFilesystem(allocator, .{ .id = "local", .name = "Local", .target = .local, .providers = .{ .opencode = false } }, home);
     defer freeScanResult(allocator, result);
 
@@ -3064,7 +3065,7 @@ test "ai_history_session: scanLocalFilesystem keeps oversized codex metadata fro
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
     const prefix =
         \\{"type":"session_meta","timestamp":"2026-07-08T10:00:00Z","payload":{"id":"codex-big","cwd":"/tmp/project"}}
         \\{"type":"response_item","timestamp":"2026-07-08T10:01:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Large July session"}]}}
@@ -3075,10 +3076,10 @@ test "ai_history_session: scanLocalFilesystem keeps oversized codex metadata fro
     defer allocator.free(bytes);
     @memcpy(bytes[0..prefix.len], prefix);
     @memset(bytes[prefix.len..], 'x');
-    try tmp.dir.writeFile(.{ .sub_path = ".codex/sessions/big.jsonl", .data = bytes });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = ".codex/sessions/big.jsonl", .data = bytes });
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const result = try scanLocalFilesystem(allocator, .{
         .id = "local",
         .name = "Local",
@@ -3099,8 +3100,8 @@ test "ai_history_session: scanLocalFilesystem reads Kimi wire and state" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".kimi-code/sessions/wd_demo/session_demo/agents/main");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".kimi-code/sessions/wd_demo/session_demo/agents/main");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".kimi-code/sessions/wd_demo/session_demo/agents/main/wire.jsonl",
         .data =
         \\{"type":"context.append_message","message":{"role":"user","content":[{"type":"text","text":"hello"}]},"time":1779803614400}
@@ -3108,29 +3109,29 @@ test "ai_history_session: scanLocalFilesystem reads Kimi wire and state" {
         \\
         ,
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".kimi-code/sessions/wd_demo/session_demo/state.json",
         .data =
         \\{"createdAt":"2026-05-26T13:53:34.400Z","updatedAt":"2026-05-26T13:54:59.393Z","title":"Kimi summary","workDir":"/tmp/kimi-project"}
         ,
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".kimi-code/session_index.jsonl",
         .data =
         \\{"sessionId":"session_demo","workDir":"/tmp/kimi-project","sessionDir":"/tmp/.kimi-code/sessions/wd_demo/session_demo"}
         \\
         ,
     });
-    try tmp.dir.makePath(".kimi-code/user-history");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".kimi-code/user-history");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".kimi-code/user-history/ignored.jsonl",
         .data =
         \\{"type":"context.append_message","message":{"role":"user","content":[{"type":"text","text":"not a session"}]}}
         ,
     });
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const source: source_mod.Source = .{
         .id = "local",
         .name = "Local",
@@ -3152,7 +3153,7 @@ test "ai_history_session: scanLocalFilesystem reads Kimi wire and state" {
     try std.testing.expectEqual(@as(u32, 2), row.message_count);
     try std.testing.expect(row.last_active_at_ms > row.created_at_ms);
 
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".kimi-code/sessions/wd_demo/session_demo/state.json",
         .data =
         \\{"createdAt":"2026-05-26T13:53:34.400Z","updatedAt":"2026-05-26T13:55:59.393Z","title":"Updated Kimi title","workDir":"/tmp/kimi-project"}
@@ -3205,8 +3206,8 @@ test "ai_history_session: scanLocalFilesystem skips unusable metadata with warni
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/good.jsonl",
         .data =
         \\{"type":"session_meta","timestamp":"2026-05-31T10:00:00Z","payload":{"id":"codex-good","cwd":"/tmp/project"}}
@@ -3214,7 +3215,7 @@ test "ai_history_session: scanLocalFilesystem skips unusable metadata with warni
         \\
         ,
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/bad.jsonl",
         .data =
         \\{"type":"unrelated","value":1}
@@ -3222,8 +3223,8 @@ test "ai_history_session: scanLocalFilesystem skips unusable metadata with warni
         ,
     });
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const result = try scanLocalFilesystem(allocator, .{
         .id = "local",
         .name = "Local",
@@ -3242,21 +3243,21 @@ test "ai_history_session: scanLocalFilesystem budget returns partial rows with w
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
     for (0..3) |idx| {
         var path_buf: [64]u8 = undefined;
-        const sub_path = try std.fmt.bufPrint(&path_buf, ".codex/sessions/{d}.jsonl", .{idx});
+        const sub_path = try std.mem.print(&path_buf, ".codex/sessions/{d}.jsonl", .{idx});
         var data_buf: [512]u8 = undefined;
-        const data = try std.fmt.bufPrint(&data_buf,
+        const data = try std.mem.print(&data_buf,
             \\{{"type":"session_meta","timestamp":"2026-05-31T10:00:0{d}Z","payload":{{"id":"codex-{d}","cwd":"/tmp/project"}}}}
             \\{{"type":"response_item","timestamp":"2026-05-31T10:01:0{d}Z","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Prompt {d}"}}]}}}}
             \\
         , .{ idx, idx, idx, idx });
-        try tmp.dir.writeFile(.{ .sub_path = sub_path, .data = data });
+        try tmp.dir.writeFile(app_io.io(), .{ .sub_path = sub_path, .data = data });
     }
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const result = try scanLocalFilesystemWithBudget(allocator, .{
         .id = "local",
         .name = "Local",
@@ -3274,8 +3275,8 @@ test "ai_history_session: scanLocalFilesystem reuses unchanged cached metadata" 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/a.jsonl",
         .data =
         \\{"type":"session_meta","timestamp":"2026-05-31T10:00:00Z","payload":{"id":"codex-live","cwd":"/tmp/project"}}
@@ -3294,8 +3295,8 @@ test "ai_history_session: scanLocalFilesystem reuses unchanged cached metadata" 
         .message_count = 1,
     };
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const first = try scanLocalFilesystemWithCache(allocator, .{
         .id = "local",
         .name = "Local",
@@ -3627,7 +3628,7 @@ test "ai_history_session: deinit joins an in-flight scan worker" {
     const allocator = std.testing.allocator;
 
     const Ctx = struct {
-        gate: std.Thread.ResetEvent = .{},
+        gate: app_io.ResetEvent = .{},
         fn run(ptr: *anyopaque, alloc: std.mem.Allocator, _: source_mod.Source, _: ?ScanSink) anyerror!ScanResult {
             const self: *@This() = @ptrCast(@alignCast(ptr));
             self.gate.wait(); // block until the test releases us
@@ -3990,8 +3991,8 @@ test "ai_history_session: local scan with sink streams rows and returns empty no
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath(".codex/sessions");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/one.jsonl",
         .data =
         \\{"type":"session_meta","timestamp":"2026-05-31T10:00:00Z","payload":{"id":"codex-one","cwd":"/tmp/project"}}
@@ -4003,8 +4004,8 @@ test "ai_history_session: local scan with sink streams rows and returns empty no
     var collect = TestCollectSink{ .allocator = allocator };
     defer collect.deinit();
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const result = try scanLocalFilesystemWithCacheSink(allocator, .{
         .id = "local",
         .name = "Local",
@@ -4108,8 +4109,8 @@ test "ai_history_session: local scan warm cache publishes provisional batch then
     defer tmp.cleanup();
 
     // One real on-disk codex session (the authoritative walk will find this).
-    try tmp.dir.makePath(".codex/sessions");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/real.jsonl",
         .data =
         \\{"type":"session_meta","timestamp":"2026-05-31T10:00:00Z","payload":{"id":"codex-real","cwd":"/tmp/project"}}
@@ -4128,8 +4129,8 @@ test "ai_history_session: local scan warm cache publishes provisional batch then
     var collect = TestCollectSink{ .allocator = allocator };
     defer collect.deinit();
 
-    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const home = try tmp.dir.realpath(".", &home_buf);
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
     const result = try scanLocalFilesystemWithCacheSink(allocator, .{
         .id = "local",
         .name = "Local",

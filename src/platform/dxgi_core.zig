@@ -696,11 +696,11 @@ pub const bringup_marker_max_len: usize = 32;
 pub const BringupFuse = enum { attempt, blocked };
 
 pub fn bringupProbingMarker(buf: []u8, version: []const u8) ![]const u8 {
-    return std.fmt.bufPrint(buf, bringup_probing_prefix ++ "{s}", .{version});
+    return std.mem.print(buf, bringup_probing_prefix ++ "{s}", .{version});
 }
 
 pub fn bringupBlockedMarker(buf: []u8, version: []const u8) ![]const u8 {
-    return std.fmt.bufPrint(buf, bringup_blocked_prefix ++ "{s}", .{version});
+    return std.mem.print(buf, bringup_blocked_prefix ++ "{s}", .{version});
 }
 
 pub fn bringupMarkerIsProbing(stored: []const u8) bool {

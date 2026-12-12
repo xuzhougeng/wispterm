@@ -12,6 +12,7 @@
 //!
 //! Message formats match `remote/README.md` "Relay Messages" byte-for-byte.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 
 var next_surface_counter = std.atomic.Value(u64).init(1);
@@ -38,7 +39,7 @@ pub const Transport = struct {
 
 pub const Hub = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     surface_sinks: std.ArrayListUnmanaged(SurfaceSink) = .empty,
     transports: std.ArrayListUnmanaged(Transport) = .empty,
     ai_agent_open_ctx: ?*anyopaque = null,
@@ -238,7 +239,7 @@ pub const Hub = struct {
 
 pub fn nextSurfaceId(out: *[16]u8) void {
     const id = next_surface_counter.fetchAdd(1, .monotonic);
-    _ = std.fmt.bufPrint(out, "{x:0>16}", .{id}) catch unreachable;
+    _ = std.mem.print(out, "{x:0>16}", .{id}) catch unreachable;
 }
 
 // ---- message builders -----------------------------------------------------

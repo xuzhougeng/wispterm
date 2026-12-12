@@ -19,14 +19,14 @@ pub fn allocSummary(
     const q = std.mem.trim(u8, question, " \t\r\n");
     switch (result) {
         .cancelled => return null,
-        .custom => |text| return try std.fmt.allocPrint(allocator, "{s}\n" ++ ANSWER_MARK ++ "{s}", .{ q, std.mem.trim(u8, text, " \t\r\n") }),
+        .custom => |text| return try allocator.print("{s}\n" ++ ANSWER_MARK ++ "{s}", .{ q, std.mem.trim(u8, text, " \t\r\n") }),
         .option_index => |i| {
             if (i >= options.len) return null;
             const opt = options[i];
             if (opt.description.len > 0) {
-                return try std.fmt.allocPrint(allocator, "{s}\n" ++ ANSWER_MARK ++ "{d}. {s} — {s}", .{ q, i + 1, opt.label, opt.description });
+                return try allocator.print("{s}\n" ++ ANSWER_MARK ++ "{d}. {s} — {s}", .{ q, i + 1, opt.label, opt.description });
             }
-            return try std.fmt.allocPrint(allocator, "{s}\n" ++ ANSWER_MARK ++ "{d}. {s}", .{ q, i + 1, opt.label });
+            return try allocator.print("{s}\n" ++ ANSWER_MARK ++ "{d}. {s}", .{ q, i + 1, opt.label });
         },
     }
 }

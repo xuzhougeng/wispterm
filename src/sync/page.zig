@@ -7,6 +7,7 @@
 //! this computer's keychain key as soon as it is committed, and the sync
 //! passphrase is handed to the worker (which derives the key and wipes it).
 //! Neither is ever shown again; editing either types a replacement.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const input_key = @import("../input/key.zig");
 const sync_settings = @import("settings.zig");
@@ -317,8 +318,8 @@ pub const State = struct {
     }
 
     fn moveSection(self: *State, delta: isize) void {
-        const next = moveClamped(@intFromEnum(self.section), delta, SECTIONS.len);
-        if (next != @intFromEnum(self.section)) self.selectSection(SECTIONS[next]);
+        const next = moveClamped(@backingInt(self.section), delta, SECTIONS.len);
+        if (next != @backingInt(self.section)) self.selectSection(SECTIONS[next]);
     }
 
     fn moveRow(self: *State, delta: isize) void {
@@ -480,7 +481,7 @@ fn typeText(s: *State, text: []const u8) void {
 test "sync page edits the WebDAV URL and validates it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
     var s = testState(dir);
     defer s.close();
@@ -506,7 +507,7 @@ test "sync page edits the WebDAV URL and validates it" {
 test "sync page seals the WebDAV password and never seeds it into the draft" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
     var s = testState(dir);
     defer s.close();
@@ -516,7 +517,7 @@ test "sync page seals the WebDAV password and never seeds it into the draft" {
     typeText(&s, "app-pass");
     s.handleKey(key(.enter));
     try std.testing.expect(s.settings().password_sealed.len > 0);
-    const raw = try tmp.dir.readFileAlloc(std.testing.allocator, "settings.json", 1 << 20);
+    const raw = try tmp.dir.readFileAlloc(app_io.io(), "settings.json", std.testing.allocator, .limited(1 << 20));
     defer std.testing.allocator.free(raw);
     try std.testing.expect(std.mem.indexOf(u8, raw, "app-pass") == null);
 
@@ -527,7 +528,7 @@ test "sync page seals the WebDAV password and never seeds it into the draft" {
 test "sync page target switch changes the connection rows; toggles and interval persist" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
     var s = testState(dir);
     defer s.close();
@@ -556,8 +557,8 @@ test "sync page target switch changes the connection rows; toggles and interval 
 test "sync page passphrase needs a location and a minimum length; forget needs two Enters" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makeDir("sync");
-    const dir = try tmp.dir.realpathAlloc(std.testing.allocator, "sync");
+    try tmp.dir.createDir(app_io.io(), "sync", .default_dir);
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), "sync", std.testing.allocator);
     defer std.testing.allocator.free(dir);
     var s = testState(dir);
     defer s.close();

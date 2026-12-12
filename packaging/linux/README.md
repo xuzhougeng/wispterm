@@ -19,7 +19,7 @@ Icon source: `assets/wispterm.png` (256×256), installed to
 
 ## Build the AppImage
 
-Requires `zig` 0.15.2 and, at build time, **SDL3** + **fontconfig** dev libs.
+Requires `zig` 0.17.1 and, at build time, **SDL3** + **fontconfig** dev libs.
 SDL3 is not yet in most distro repos — build it from source (the CI workflow
 does this) or install it under `/usr/local` (the script adds `/usr/local/lib` to
 the search path).

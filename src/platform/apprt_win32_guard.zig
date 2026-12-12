@@ -1,20 +1,19 @@
-//! Compile-time guard for the Windows apprt runtime. Lives under `platform/`
+//! Source guard for the Windows apprt runtime. Lives under `platform/`
 //! — the only place allowed to reference a platform runtime — so that shared
 //! and test code never has to embed `apprt/win32.zig` to police its API
 //! surface.
 //!
 //! `apprt/win32.zig` must not publicly expose platform APIs that `platform/*`
 //! backends own, nor leak raw Win32 message/key/window constants. These are
-//! source-text scans rather than imports, so they run at comptime on every
+//! source-text scans rather than imports, so they run on every
 //! target without compiling the Windows-only runtime.
 
 const std = @import("std");
 
-comptime {
-    @setEvalBranchQuota(8_000_000);
+test "Windows apprt does not leak platform or raw window APIs" {
     const apprt_win32_source = @embedFile("../apprt/win32.zig");
 
-    const public_platform_api_leaks = .{
+    const public_platform_api_leaks = [_][]const u8{
         "pub extern \"shell32\" fn ShellExecuteW",
         "pub extern \"user32\" fn OpenClipboard",
         "pub extern \"kernel32\" fn GlobalAlloc",
@@ -42,11 +41,12 @@ comptime {
     };
     for (public_platform_api_leaks) |leak| {
         if (std.mem.indexOf(u8, apprt_win32_source, leak) != null) {
-            @compileError("apprt/win32.zig must not publicly expose platform APIs owned by platform/* backends");
+            std.debug.print("apprt/win32.zig must not publicly expose platform APIs owned by platform/* backends: {s}\n", .{leak});
+            return error.PlatformBoundaryViolation;
         }
     }
 
-    const public_backend_detail_leaks = .{
+    const public_backend_detail_leaks = [_][]const u8{
         "pub extern \"",
         "pub const WM_",
         "pub const VK_",
@@ -67,7 +67,8 @@ comptime {
     };
     for (public_backend_detail_leaks) |leak| {
         if (std.mem.indexOf(u8, apprt_win32_source, leak) != null) {
-            @compileError("apprt/win32.zig must keep raw Win32 message/key/window constants private to the backend");
+            std.debug.print("apprt/win32.zig must keep raw Win32 message/key/window constants private to the backend: {s}\n", .{leak});
+            return error.PlatformBoundaryViolation;
         }
     }
 }

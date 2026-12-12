@@ -1,6 +1,7 @@
 //! Skill and custom-command root-path loading, plus slash-command listing output.
 //! Leaf module: imports only std, skill_registry, command_registry, platform_dirs,
 //! and ai_chat_composer. No Session state.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const skill_registry = @import("../../skill/registry.zig");
 const command_registry = @import("../../command/registry.zig");
@@ -142,12 +143,12 @@ pub fn loadSkillSnapshotFromRoots(
 }
 
 const SkillRoot = struct {
-    dir: std.fs.Dir,
+    dir: std.Io.Dir,
     skills_rel: []const u8,
     owns_dir: bool,
 
     fn deinit(self: *SkillRoot) void {
-        if (self.owns_dir) self.dir.close();
+        if (self.owns_dir) self.dir.close(app_io.io());
         self.* = undefined;
     }
 };
@@ -161,17 +162,17 @@ fn openSkillRoot(root_path: []const u8) !SkillRoot {
         };
     }
     return .{
-        .dir = std.fs.cwd(),
+        .dir = std.Io.Dir.cwd(),
         .skills_rel = root_path,
         .owns_dir = false,
     };
 }
 
-pub fn openDirectoryPath(path: []const u8) !std.fs.Dir {
+pub fn openDirectoryPath(path: []const u8) !std.Io.Dir {
     if (std.fs.path.isAbsolute(path)) {
-        return std.fs.openDirAbsolute(path, .{ .iterate = true });
+        return std.Io.Dir.openDirAbsolute(app_io.io(), path, .{ .iterate = true });
     }
-    return std.fs.cwd().openDir(path, .{ .iterate = true });
+    return std.Io.Dir.cwd().openDir(app_io.io(), path, .{ .iterate = true });
 }
 
 pub fn defaultSkillRootPaths(allocator: std.mem.Allocator) ![][]const u8 {
@@ -191,7 +192,7 @@ pub fn defaultSkillRootPaths(allocator: std.mem.Allocator) ![][]const u8 {
     try appendSkillRootPath(allocator, &roots, "skills");
     try appendSkillRootPath(allocator, &roots, "plugins/skills");
 
-    if (std.fs.selfExeDirPathAlloc(allocator)) |exe_dir| {
+    if (std.process.executableDirPathAlloc(app_io.io(), allocator)) |exe_dir| {
         defer allocator.free(exe_dir);
         const exe_skills = try std.fs.path.join(allocator, &.{ exe_dir, "skills" });
         try appendOwnedSkillRootPath(allocator, &roots, exe_skills);
@@ -245,16 +246,16 @@ pub fn saveDistilledCandidate(
 
     const root = try defaultWritableSkillRootPath(allocator);
     defer allocator.free(root);
-    try std.fs.cwd().makePath(root);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), root);
 
     const skill_dir = try std.fs.path.join(allocator, &.{ root, candidate.name });
     defer allocator.free(skill_dir);
-    std.fs.cwd().makeDir(skill_dir) catch |err| switch (err) {
+    std.Io.Dir.cwd().createDir(app_io.io(), skill_dir, .default_dir) catch |err| switch (err) {
         error.PathAlreadyExists => return error.SkillAlreadyExists,
         else => |e| return e,
     };
     var created_skill_dir = true;
-    errdefer if (created_skill_dir) std.fs.cwd().deleteTree(skill_dir) catch {};
+    errdefer if (created_skill_dir) std.Io.Dir.cwd().deleteTree(app_io.io(), skill_dir) catch {};
 
     const markdown = try ai_skill_distill.renderSkillMarkdown(allocator, candidate);
     defer allocator.free(markdown);
@@ -262,12 +263,13 @@ pub fn saveDistilledCandidate(
     if (ai_skill_distill.containsSensitiveMaterial(markdown)) return error.SensitiveCandidate;
 
     var dir = try openDirectoryPath(skill_dir);
-    defer dir.close();
-    var write_buffer: [0]u8 = .{};
-    var atomic = try dir.atomicFile("SKILL.md", .{ .write_buffer = &write_buffer });
-    defer atomic.deinit();
-    try atomic.file_writer.file.writeAll(markdown);
-    try atomic.finish();
+    defer dir.close(app_io.io());
+    var atomic = try dir.createFileAtomic(app_io.io(), "SKILL.md", .{
+        .replace = true,
+    });
+    defer atomic.deinit(app_io.io());
+    try atomic.file.writeStreamingAll(app_io.io(), markdown);
+    try atomic.replace(app_io.io());
     created_skill_dir = false;
 
     const skill_name = try allocator.dupe(u8, candidate.name);
@@ -371,13 +373,13 @@ test "isBuiltinCommandName recognizes built-in slash commands only" {
 test "session loads custom commands from a commands directory" {
     const a = std.testing.allocator;
     const root = ".zig-cache/tmp/cmdtest";
-    std.fs.cwd().deleteTree(root) catch {};
-    try std.fs.cwd().makePath(root ++ "/commands");
-    defer std.fs.cwd().deleteTree(root) catch {};
-    try std.fs.cwd().writeFile(.{ .sub_path = root ++ "/commands/review.md", .data = "---\nname: review\ndescription: review diff\n---\nReview the diff." });
+    std.Io.Dir.cwd().deleteTree(app_io.io(), root) catch {};
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), root ++ "/commands");
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), root) catch {};
+    try std.Io.Dir.cwd().writeFile(app_io.io(), .{ .sub_path = root ++ "/commands/review.md", .data = "---\nname: review\ndescription: review diff\n---\nReview the diff." });
 
-    var dir = try std.fs.cwd().openDir(root, .{});
-    defer dir.close();
+    var dir = try std.Io.Dir.cwd().openDir(app_io.io(), root, .{});
+    defer dir.close(app_io.io());
     const cmds = try command_registry.listCommands(a, dir, "commands");
     defer command_registry.freeCommandList(a, cmds);
     try std.testing.expectEqual(@as(usize, 1), cmds.len);
@@ -387,11 +389,11 @@ test "session loads custom commands from a commands directory" {
 test "ai chat lists skills from explicit root paths" {
     const allocator = std.testing.allocator;
     const root = ".zig-cache/skill-root-list-test";
-    std.fs.cwd().deleteTree(root) catch {};
-    defer std.fs.cwd().deleteTree(root) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), root) catch {};
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), root) catch {};
 
-    try std.fs.cwd().makePath(root ++ "/exe/skills/pdf");
-    try std.fs.cwd().writeFile(.{
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), root ++ "/exe/skills/pdf");
+    try std.Io.Dir.cwd().writeFile(app_io.io(), .{
         .sub_path = root ++ "/exe/skills/pdf/SKILL.md",
         .data = "---\nname: pdf\ndescription: Work with PDF files.\n---\n# PDF\n",
     });
@@ -410,7 +412,7 @@ test "skillsDigest lists skills or returns null when none" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const tmp_root = try tmp.dir.realpathAlloc(a, ".");
+    const tmp_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(tmp_root);
     const root = try std.fs.path.join(a, &.{ tmp_root, "skills" });
     defer a.free(root);
@@ -418,10 +420,10 @@ test "skillsDigest lists skills or returns null when none" {
 
     try std.testing.expect(try skillsDigestFromRoots(a, roots[0..]) == null);
 
-    try tmp.dir.makePath("skills/pdf-tools");
-    var f = try tmp.dir.createFile("skills/pdf-tools/SKILL.md", .{});
-    defer f.close();
-    try f.writeAll("---\nname: pdf-tools\ndescription: Extract and convert PDF files\n---\nbody\n");
+    try tmp.dir.createDirPath(app_io.io(), "skills/pdf-tools");
+    var f = try tmp.dir.createFile(app_io.io(), "skills/pdf-tools/SKILL.md", .{});
+    defer f.close(app_io.io());
+    try f.writeStreamingAll(app_io.io(), "---\nname: pdf-tools\ndescription: Extract and convert PDF files\n---\nbody\n");
 
     const digest = (try skillsDigestFromRoots(a, roots[0..])).?;
     defer a.free(digest);
@@ -447,9 +449,9 @@ test "ai chat default skill roots include plugin skills directory" {
 test "distilled skills save only to user config skills root and refuse overwrite" {
     const allocator = std.testing.allocator;
     const root = ".zig-cache/tmp/distilled-skill-save-test";
-    std.fs.cwd().deleteTree(root) catch {};
-    defer std.fs.cwd().deleteTree(root) catch {};
-    try std.fs.cwd().makePath(root);
+    std.Io.Dir.cwd().deleteTree(app_io.io(), root) catch {};
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), root) catch {};
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), root);
 
     platform_dirs.setTestConfigDirForCurrentThread(root);
     defer platform_dirs.clearTestConfigDirForCurrentThread();
@@ -474,7 +476,7 @@ test "distilled skills save only to user config skills root and refuse overwrite
     defer allocator.free(expected_skill_path);
     try std.testing.expectEqualStrings(expected_skill_path, saved.skill_path);
 
-    const markdown = try std.fs.cwd().readFileAlloc(allocator, root ++ "/skills/ssh-transfer/SKILL.md", skill_registry.MAX_SKILL_MD_BYTES);
+    const markdown = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), root ++ "/skills/ssh-transfer/SKILL.md", allocator, .limited(skill_registry.MAX_SKILL_MD_BYTES));
     defer allocator.free(markdown);
     try std.testing.expect(std.mem.containsAtLeast(u8, markdown, 1, "name: ssh-transfer"));
     try std.testing.expect(std.mem.containsAtLeast(u8, markdown, 1, "description: Diagnose SSH transfer failures."));

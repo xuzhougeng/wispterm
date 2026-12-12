@@ -3,6 +3,7 @@
 //! window loop iteration, reloads what a sync rewrote and toasts results.
 //! AppWindow hands in what it owns (history store + lock, geometry, draw
 //! callbacks); nothing here imports AppWindow.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const agent_history = @import("../agent/history.zig");
 const agent_history_store = @import("../agent/history_store.zig");
@@ -23,7 +24,7 @@ const window_backend = @import("../platform/window_backend.zig");
 /// The process-wide agent-history store as AppWindow owns it.
 pub const HistoryHost = struct {
     store: *?*agent_history_store.MetaStore,
-    mutex: *std.Thread.Mutex,
+    mutex: *app_io.Mutex,
     /// Called with `mutex` held after a change: schedules the flush and
     /// bumps the rows revision so history lists refresh.
     mark_dirty: *const fn () void,
@@ -110,7 +111,7 @@ pub fn render(draw: sync_renderer.DrawContext, frame: Frame) void {
     const view: sync_renderer.View = .{
         .status = sync_service.snapshot(),
         .passphrase_pending = sync_service.passphrasePending(),
-        .now_ms = std.time.milliTimestamp(),
+        .now_ms = app_io.milliTimestamp(),
     };
     sync_renderer.render(draw, sync_page.state(), view, frame.geometry(), frame.window_height);
 }

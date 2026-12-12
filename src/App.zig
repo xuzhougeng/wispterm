@@ -4,6 +4,7 @@
 //! Each window runs on its own thread with an independent native message pump,
 //! OpenGL context, fonts, and terminal state.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const Config = @import("config.zig");
@@ -154,7 +155,7 @@ whats_new_on_update: bool,
 copilot_hint: bool,
 window_show_toolbar: Config.WindowShowToolbar,
 file_explorer_position: Config.FileExplorerPosition,
-update_mutex: std.Thread.Mutex,
+update_mutex: app_io.Mutex,
 update_result: update_check.CheckResult,
 update_latest_version_buf: [32]u8,
 update_release_url_buf: [256]u8,
@@ -180,7 +181,7 @@ startup_update_check_started: bool,
 
 // Window management
 windows: std.ArrayListUnmanaged(*AppWindow),
-mutex: std.Thread.Mutex,
+mutex: app_io.Mutex,
 window_threads: std.ArrayListUnmanaged(std.Thread),
 /// Spawned window threads that have not yet returned from `windowThreadMain`.
 /// Counted independently of `window_threads` so a failed `append` that detaches
@@ -197,7 +198,7 @@ next_window_cwd_len: usize = 0,
 
 // Recipe file path for next spawned window (named-workspace restore). When
 // set, the new window restores this recipe instead of opening a default tab.
-next_window_recipe_path: [std.fs.max_path_bytes]u8 = undefined,
+next_window_recipe_path: [std.Io.Dir.max_path_bytes]u8 = undefined,
 next_window_recipe_path_len: usize = 0,
 
 // ============================================================================
@@ -483,7 +484,7 @@ pub fn startFeishu(self: *App, cfg: *const Config) void {
 
     const configured_app_id = cfg.@"feishu-app-id" orelse "";
     const env_app_id: ?[]u8 = if (configured_app_id.len == 0)
-        std.process.getEnvVarOwned(self.allocator, "FEISHU_APP_ID") catch null
+        app_io.environ().getAlloc(self.allocator, "FEISHU_APP_ID") catch null
     else
         null;
     defer if (env_app_id) |v| self.allocator.free(v);
@@ -491,7 +492,7 @@ pub fn startFeishu(self: *App, cfg: *const Config) void {
 
     const configured_app_secret = cfg.@"feishu-app-secret" orelse "";
     const env_app_secret: ?[]u8 = if (configured_app_secret.len == 0)
-        std.process.getEnvVarOwned(self.allocator, "FEISHU_APP_SECRET") catch null
+        app_io.environ().getAlloc(self.allocator, "FEISHU_APP_SECRET") catch null
     else
         null;
     defer if (env_app_secret) |v| self.allocator.free(v);
@@ -526,7 +527,7 @@ pub fn startAgentControl(self: *App, cfg: *const Config) void {
     if (!cfg.@"agent-control-enabled") return;
 
     var token_bytes: [16]u8 = undefined;
-    std.crypto.random.bytes(&token_bytes);
+    app_io.io().random(&token_bytes);
     const token_hex = std.fmt.bytesToHex(token_bytes, .lower); // [32]u8
 
     const server = ctl_server.Server.create(self.allocator, AppWindow.agentControl(), &token_hex, cfg.@"agent-control-port") catch |err| {
@@ -613,7 +614,7 @@ pub fn takeInitialCwd(self: *App, out_buf: *platform_pty_command.CwdBuffer) usiz
 /// Take the recipe path staged for the next spawned window (copies into the
 /// provided buffer, clears source). Returns the path length, or 0 when no
 /// recipe was staged.
-pub fn takeInitialRecipePath(self: *App, out_buf: *[std.fs.max_path_bytes]u8) usize {
+pub fn takeInitialRecipePath(self: *App, out_buf: *[std.Io.Dir.max_path_bytes]u8) usize {
     self.mutex.lock();
     defer self.mutex.unlock();
 
@@ -1048,7 +1049,7 @@ pub fn requestUpdateInstall(self: *App) bool {
     const dmg_path = update_install.downloadDestPath(self.allocator, asset_buf[0..asset_len]) catch return false;
     defer self.allocator.free(dmg_path);
 
-    const exe_path = std.fs.selfExePathAlloc(self.allocator) catch return false;
+    const exe_path = std.process.executablePathAlloc(app_io.io(), self.allocator) catch return false;
     defer self.allocator.free(exe_path);
 
     update_apply.applyUpdate(self.allocator, dmg_path, exe_path) catch |err| {
@@ -1198,7 +1199,7 @@ fn macIdleUntilQuit(self: *App) void {
         // wait keeps the main run loop alive, which is what drains the GCD
         // main queue used by wispterm_macos_run_on_main(). Without it, worker
         // threads calling setContentSize/setFrame/etc would deadlock waiting
-        // for the main thread to come back from std.Thread.sleep().
+        // for the main thread to come back from app_io.sleep().
         window_backend.pumpAppEvents(0.25);
 
         if (window_backend.consumeQuitRequest()) return;
@@ -1506,7 +1507,7 @@ test "app: working-directory seeds initial cwd once" {
 
     var cwd_buf: platform_pty_command.CwdBuffer = undefined;
     const len = app.takeInitialCwd(&cwd_buf);
-    var utf8: [std.fs.max_path_bytes]u8 = undefined;
+    var utf8: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const cwd = platform_pty_command.cwdToUtf8(&utf8, platform_pty_command.cwdFromBuffer(&cwd_buf, len)).?;
     try testing.expectEqualStrings("/tmp/wispterm-project", cwd);
     try testing.expectEqual(@as(usize, 0), app.takeInitialCwd(&cwd_buf));
@@ -1519,14 +1520,14 @@ test "app: WeChat direct can start while remote client is active" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const tmp_root = try tmp.dir.realpathAlloc(allocator, ".");
+    const tmp_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(tmp_root);
     const config_dir = try std.fs.path.join(allocator, &.{ tmp_root, "config" });
     defer allocator.free(config_dir);
 
     platform_dirs.setTestConfigDirForCurrentThread(config_dir);
     defer platform_dirs.clearTestConfigDirForCurrentThread();
-    try tmp.dir.makePath("config");
+    try tmp.dir.createDirPath(app_io.io(), "config");
 
     const cfg = Config{
         .@"remote-enabled" = true,
@@ -1699,7 +1700,7 @@ test "app: download_completed is durable across consumeUpdateResult" {
     app.update_mutex.lock();
     try testing.expect(app.copyPendingDownloadUpdateLocked() == false); // nothing set yet
     // Manually seed pending_download_update so storeDownloadComplete has something to store
-    _ = std.fmt.bufPrint(&app.download_asset_name_buf, "test-update.zip", .{}) catch unreachable;
+    _ = std.mem.print(&app.download_asset_name_buf, "test-update.zip", .{}) catch unreachable;
     app.pending_download_update.asset_name = app.download_asset_name_buf[0..15];
     app.download_worker_running = true;
     app.update_mutex.unlock();

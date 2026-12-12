@@ -28,6 +28,7 @@
 //!
 //! ponytail: macOS only (ImageIO JPEG + dns_sd). Windows/Linux need a JPEG
 //! encoder and an mDNS responder before `supported` can flip on there.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const transport = @import("ctl/transport.zig");
@@ -97,7 +98,7 @@ pub const Options = struct {
 pub const Server = struct {
     allocator: std.mem.Allocator,
     key_hash: [32]u8,
-    listener: std.net.Server,
+    listener: std.Io.net.Server,
     port: u16,
     hub: ?*remote_hub.Hub,
     source: Source,
@@ -110,16 +111,16 @@ pub const Server = struct {
     viewers: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     last_capture_ms: std.atomic.Value(i64) = std.atomic.Value(i64).init(0),
 
-    mutex: std.Thread.Mutex = .{},
-    cond: std.Thread.Condition = .{},
+    mutex: app_io.Mutex = .{},
+    cond: app_io.Condition = .{},
     frame: ?[]u8 = null,
     seq: u64 = 0,
 
-    conns_mutex: std.Thread.Mutex = .{},
+    conns_mutex: app_io.Mutex = .{},
     conns: std.ArrayListUnmanaged(*Conn) = .empty,
 
     /// ScreenCaptureKit session (`.display` only); exists while viewers > 0.
-    display_mutex: std.Thread.Mutex = .{},
+    display_mutex: app_io.Mutex = .{},
     display_handle: ?*anyopaque = null,
     /// Set once display capture failed (permission, API error): the stream
     /// then serves the window instead until restart.
@@ -129,22 +130,22 @@ pub const Server = struct {
     pub fn create(allocator: std.mem.Allocator, options: Options) !*Server {
         if (comptime !supported) return error.LanStreamUnsupported;
         if (options.key.len == 0) return error.LanStreamMissingKey;
-        const address = try std.net.Address.parseIp4("0.0.0.0", 0);
-        var listener = try address.listen(.{ .reuse_address = true });
-        errdefer listener.deinit();
+        const address = try std.Io.net.IpAddress.parseIp4("0.0.0.0", 0);
+        var listener = try address.listen(app_io.io(), .{ .reuse_address = true });
+        errdefer listener.deinit(app_io.io());
         const self = try allocator.create(Server);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
             .key_hash = hashKey(options.key),
             .listener = listener,
-            .port = listener.listen_address.getPort(),
+            .port = listener.socket.address.getPort(),
             .hub = options.hub,
             .source = options.source,
             .display_index = options.display_index,
             .frame_interval_ms = frameIntervalMs(options.fps),
         };
-        const name_z = try allocator.dupeZ(u8, options.name);
+        const name_z = try allocator.dupeSentinel(u8, options.name, 0);
         defer allocator.free(name_z);
         const txt = txtRecord(options.hub != null);
         self.mdns = wispterm_lan_mdns_register(name_z.ptr, self.port, txt.ptr, @intCast(txt.len));
@@ -165,8 +166,8 @@ pub const Server = struct {
         if (self.thread) |thread| {
             // Unblock accept() with a throwaway self-connection, and any viewer
             // loop waiting for a frame.
-            if (std.net.Address.parseIp4("127.0.0.1", self.port)) |addr| {
-                if (std.net.tcpConnectToAddress(addr)) |s| s.close() else |_| {}
+            if (std.Io.net.IpAddress.parseIp4("127.0.0.1", self.port)) |addr| {
+                if (addr.connect(app_io.io(), .{ .mode = .stream })) |s| s.close(app_io.io()) else |_| {}
             } else |_| {}
             self.cond.broadcast();
             thread.join();
@@ -174,7 +175,7 @@ pub const Server = struct {
         self.reapConns(true);
         self.stopDisplayCapture();
         if (comptime supported) wispterm_lan_mdns_unregister(self.mdns);
-        self.listener.deinit();
+        self.listener.deinit(app_io.io());
         if (self.frame) |f| self.allocator.free(f);
         self.conns.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -259,23 +260,23 @@ pub const Server = struct {
 
     fn acceptLoop(self: *Server) void {
         while (!self.stop_flag.load(.acquire)) {
-            const conn = self.listener.accept() catch {
+            const conn = self.listener.accept(app_io.io()) catch {
                 if (self.stop_flag.load(.acquire)) return;
-                std.Thread.sleep(10 * std.time.ns_per_ms);
+                app_io.sleep(10 * std.time.ns_per_ms);
                 continue;
             };
             if (self.stop_flag.load(.acquire)) {
-                conn.stream.close();
+                conn.close(app_io.io());
                 return;
             }
             self.reapConns(false);
-            self.spawnConn(conn.stream) catch {
-                conn.stream.close();
+            self.spawnConn(conn) catch {
+                conn.close(app_io.io());
             };
         }
     }
 
-    fn spawnConn(self: *Server, stream: std.net.Stream) !void {
+    fn spawnConn(self: *Server, stream: std.Io.net.Stream) !void {
         const conn = try self.allocator.create(Conn);
         errdefer self.allocator.destroy(conn);
         conn.* = .{ .server = self, .stream = stream };
@@ -312,7 +313,7 @@ pub const Server = struct {
             } orelse return;
             if (all) conn.shutdown();
             if (conn.thread) |t| t.join();
-            conn.stream.close();
+            conn.stream.close(app_io.io());
             self.allocator.destroy(conn);
         }
     }
@@ -336,15 +337,15 @@ pub const Server = struct {
 /// loop or the message loop on its own thread.
 const Conn = struct {
     server: *Server,
-    stream: std.net.Stream,
+    stream: std.Io.net.Stream,
     thread: ?std.Thread = null,
     done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     // WISP2 state. `closed` stops both the writer and the reader; the queue
     // holds relay-format JSON lines (without the trailing newline).
     closed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    mutex: std.Thread.Mutex = .{},
-    cond: std.Thread.Condition = .{},
+    mutex: app_io.Mutex = .{},
+    cond: app_io.Condition = .{},
     queue: std.ArrayListUnmanaged([]u8) = .empty,
     queued_bytes: usize = 0,
     overflow: bool = false,
@@ -359,19 +360,19 @@ const Conn = struct {
     fn shutdown(self: *Conn) void {
         self.closed.store(true, .release);
         self.cond.broadcast();
-        std.posix.shutdown(self.stream.handle, .both) catch {};
+        self.stream.shutdown(app_io.io(), .both) catch {};
     }
 
     fn serve(self: *Conn) !void {
         const server = self.server;
         const stream = self.stream;
-        setTimeout(stream.handle, std.posix.SO.RCVTIMEO, HELLO_TIMEOUT_MS);
-        setTimeout(stream.handle, std.posix.SO.SNDTIMEO, SEND_TIMEOUT_MS);
+        setTimeout(stream.socket.handle, std.posix.SO.RCVTIMEO, HELLO_TIMEOUT_MS);
+        setTimeout(stream.socket.handle, std.posix.SO.SNDTIMEO, SEND_TIMEOUT_MS);
         var hello: [MAX_HELLO_BYTES]u8 = undefined;
         var len: usize = 0;
         while (std.mem.indexOfScalar(u8, hello[0..len], '\n') == null) {
             if (len == hello.len or server.stop_flag.load(.acquire)) return;
-            const n = try transport.recv(stream.handle, hello[len..]);
+            const n = try transport.recv(stream.socket.handle, hello[len..]);
             if (n == 0) return;
             len += n;
         }
@@ -407,8 +408,8 @@ const Conn = struct {
             defer server.allocator.free(frame);
             var header: [4]u8 = undefined;
             std.mem.writeInt(u32, &header, @intCast(frame.len), .big);
-            try transport.sendAll(self.stream.handle, &header);
-            try transport.sendAll(self.stream.handle, frame);
+            try transport.sendAll(self.stream.socket.handle, &header);
+            try transport.sendAll(self.stream.socket.handle, frame);
         }
     }
 
@@ -423,8 +424,8 @@ const Conn = struct {
         std.debug.print("lan-stream: message client connected\n", .{});
         defer std.debug.print("lan-stream: message client left\n", .{});
 
-        self.last_recv_ms.store(std.time.milliTimestamp(), .release);
-        setTimeout(self.stream.handle, std.posix.SO.RCVTIMEO, RECV_POLL_MS);
+        self.last_recv_ms.store(app_io.milliTimestamp(), .release);
+        setTimeout(self.stream.socket.handle, std.posix.SO.RCVTIMEO, RECV_POLL_MS);
         // Runs last: only after the hub and the reader can no longer enqueue.
         defer self.drainQueue();
 
@@ -437,7 +438,7 @@ const Conn = struct {
         };
         defer {
             self.closed.store(true, .release);
-            std.posix.shutdown(self.stream.handle, .both) catch {};
+            self.stream.shutdown(app_io.io(), .both) catch {};
             if (self.reader) |t| t.join();
         }
 
@@ -445,24 +446,24 @@ const Conn = struct {
         defer hub.removeTransport(self);
         if (hub.lastLayoutAlloc(server.allocator)) |layout| self.enqueueOwned(layout);
 
-        var last_send_ms = std.time.milliTimestamp();
+        var last_send_ms = app_io.milliTimestamp();
         while (!server.stop_flag.load(.acquire) and !self.closed.load(.acquire)) {
             const message = self.popMessage() orelse {
-                const now = std.time.milliTimestamp();
+                const now = app_io.milliTimestamp();
                 if (now - self.last_recv_ms.load(.acquire) > PEER_TIMEOUT_MS) {
                     std.debug.print("lan-stream: message client timed out\n", .{});
                     return;
                 }
                 if (now - last_send_ms >= HEARTBEAT_INTERVAL_MS) {
-                    try transport.sendAll(self.stream.handle, PING_LINE);
+                    try transport.sendAll(self.stream.socket.handle, PING_LINE);
                     last_send_ms = now;
                 }
                 continue;
             };
             defer server.allocator.free(message);
-            try transport.sendAll(self.stream.handle, message);
-            try transport.sendAll(self.stream.handle, "\n");
-            last_send_ms = std.time.milliTimestamp();
+            try transport.sendAll(self.stream.socket.handle, message);
+            try transport.sendAll(self.stream.socket.handle, "\n");
+            last_send_ms = app_io.milliTimestamp();
         }
     }
 
@@ -536,11 +537,11 @@ const Conn = struct {
 
         var buf: [16 * 1024]u8 = undefined;
         while (!self.closed.load(.acquire) and !self.server.stop_flag.load(.acquire)) {
-            switch (recvPoll(self.stream.handle, &buf)) {
+            switch (recvPoll(self.stream.socket.handle, &buf)) {
                 .timeout => continue,
                 .closed => return,
                 .data => |n| {
-                    self.last_recv_ms.store(std.time.milliTimestamp(), .release);
+                    self.last_recv_ms.store(app_io.milliTimestamp(), .release);
                     self.feedLines(&line, buf[0..n], &too_long) catch return;
                 },
             }
@@ -589,16 +590,17 @@ const RecvResult = union(enum) { data: usize, timeout, closed };
 
 /// recv() honouring SO_RCVTIMEO: a timeout is reported separately so the
 /// reader can re-check its stop flags instead of treating it as a hang-up.
-fn recvPoll(handle: std.net.Stream.Handle, buf: []u8) RecvResult {
+fn recvPoll(handle: std.Io.net.Socket.Handle, buf: []u8) RecvResult {
     if (builtin.os.tag == .windows) {
         const n = transport.recv(handle, buf) catch return .closed;
         return if (n == 0) .closed else .{ .data = n };
     }
-    const n = std.posix.recv(handle, buf, 0) catch |err| switch (err) {
-        error.WouldBlock => return .timeout,
-        else => return .closed,
+    const n = std.c.recv(handle, buf.ptr, buf.len, 0);
+    if (n < 0) return switch (std.posix.errno(n)) {
+        .AGAIN, .INTR => .timeout,
+        else => .closed,
     };
-    return if (n == 0) .closed else .{ .data = n };
+    return if (n == 0) .closed else .{ .data = @intCast(n) };
 }
 
 /// Render thread: true when a viewer is connected, frames come from the
@@ -674,7 +676,7 @@ fn keyMatches(expected: [32]u8, key: []const u8) bool {
     return std.crypto.timing_safe.eql([32]u8, expected, hashKey(key));
 }
 
-fn setTimeout(handle: std.net.Stream.Handle, which: u32, ms: u32) void {
+fn setTimeout(handle: std.Io.net.Socket.Handle, which: u32, ms: u32) void {
     if (builtin.os.tag == .windows) return;
     const tv = std.posix.timeval{
         .sec = @intCast(ms / 1000),

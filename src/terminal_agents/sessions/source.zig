@@ -44,7 +44,7 @@ pub fn defaultRoot(provider: types.ProviderId, home: []const u8, out: []u8) ?[]c
         .opencode => ".local/share/opencode",
         .pi => ".pi/agent/sessions",
     };
-    return std.fmt.bufPrint(out, "{s}/{s}", .{ home, suffix }) catch null;
+    return std.mem.print(out, "{s}/{s}", .{ home, suffix }) catch null;
 }
 
 test "ai_history_source: default provider roots use target home" {

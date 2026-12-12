@@ -25,9 +25,9 @@ test "platform session lock exposes reservation API" {
     try std.testing.expect(@hasDecl(@This(), "Reservation"));
 
     const reserve_info = @typeInfo(@TypeOf(reserveSessionKey)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), reserve_info.params.len);
-    try std.testing.expect(reserve_info.params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(reserve_info.params[1].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 2), reserve_info.param_types.len);
+    try std.testing.expect(reserve_info.param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(reserve_info.param_types[1].? == []const u8);
 
     if (@import("builtin").os.tag != .windows) {
         var reservation = (try reserveSessionKey(std.testing.allocator, "dev-session")).?;

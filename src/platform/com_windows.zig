@@ -1,3 +1,4 @@
+const winapi = @import("winapi.zig");
 const std = @import("std");
 
 pub const Apartment = struct {
@@ -7,7 +8,7 @@ pub const Apartment = struct {
     pub fn deinit(self: Apartment) void {
         if (self.initialized) {
             if (self.ole32) |h| {
-                if (std.os.windows.kernel32.GetProcAddress(h, "CoUninitialize")) |f| {
+                if (winapi.GetProcAddress(h, "CoUninitialize")) |f| {
                     const coUninitFn: *const fn () callconv(.winapi) void = @ptrCast(f);
                     coUninitFn();
                 }
@@ -17,9 +18,9 @@ pub const Apartment = struct {
 };
 
 pub fn initUiThread() Apartment {
-    const ole32 = std.os.windows.kernel32.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("ole32.dll"));
+    const ole32 = winapi.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("ole32.dll"));
     if (ole32) |h| {
-        if (std.os.windows.kernel32.GetProcAddress(h, "CoInitializeEx")) |f| {
+        if (winapi.GetProcAddress(h, "CoInitializeEx")) |f| {
             const coInitFn: *const fn (?*anyopaque, u32) callconv(.winapi) i32 = @ptrCast(f);
             const coinit_apartmentthreaded: u32 = 0x2;
             const hr = coInitFn(null, coinit_apartmentthreaded);

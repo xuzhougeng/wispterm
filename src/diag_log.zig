@@ -5,6 +5,7 @@
 //! written to <config-dir>/wispterm-debug.log with a single size-based rollover
 //! to wispterm-debug.log.1; crash reports go to <config-dir>/crash-<ts>.txt.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -20,7 +21,7 @@ pub fn formatLine(
     scope: []const u8,
     message: []const u8,
 ) []const u8 {
-    return std.fmt.bufPrint(buf, "[+{d}ms] {s}({s}) {s}", .{ elapsed_ms, level, scope, message }) catch blk: {
+    return std.mem.print(buf, "[+{d}ms] {s}({s}) {s}", .{ elapsed_ms, level, scope, message }) catch blk: {
         // Buffer too small for the full line: emit as much of the prefix as fits.
         const head = "[+? ] ";
         const n = @min(buf.len, head.len);
@@ -42,8 +43,8 @@ const build_options = @import("build_options");
 const LOG_BASENAME = "wispterm-debug.log";
 const LOG_BASENAME_PREV = "wispterm-debug.log.1";
 
-var g_mutex: std.Thread.Mutex = .{};
-var g_file: ?std.fs.File = null;
+var g_mutex: app_io.Mutex = .{};
+var g_file: ?std.Io.File = null;
 var g_written: usize = 0;
 var g_start_ms: i64 = 0;
 /// Config dir cached at first open so crash handlers (which may run mid-panic)
@@ -62,7 +63,7 @@ pub fn close() void {
     g_mutex.lock();
     defer g_mutex.unlock();
     if (g_file) |f| {
-        f.close();
+        f.close(app_io.io());
         g_file = null;
     }
 }
@@ -81,9 +82,9 @@ pub fn logFn(
     defer g_mutex.unlock();
 
     var msg_buf: [4000]u8 = undefined;
-    const message = std.fmt.bufPrint(&msg_buf, format, args) catch msg_buf[0..msg_buf.len];
+    const message = std.mem.print(&msg_buf, format, args) catch msg_buf[0..msg_buf.len];
 
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const elapsed = if (g_start_ms == 0) 0 else now - g_start_ms;
     var line_buf: [4200]u8 = undefined;
     const line = formatLine(&line_buf, elapsed, level.asText(), @tagName(scope), message);
@@ -94,31 +95,31 @@ pub fn logFn(
     appendLocked(file, "\n");
 }
 
-fn appendLocked(file: std.fs.File, bytes: []const u8) void {
-    file.writeAll(bytes) catch return;
+fn appendLocked(file: std.Io.File, bytes: []const u8) void {
+    file.writeStreamingAll(app_io.io(), bytes) catch return;
     g_written += bytes.len;
 }
 
 /// Caller holds g_mutex. Opens (creating/truncating) the current log file.
-fn openLocked() !std.fs.File {
+fn openLocked() !std.Io.File {
     if (g_file) |f| return f;
     const a = std.heap.page_allocator;
     const dir = try platform_dirs.configDir(a);
     defer a.free(dir);
     if (g_dir == null) g_dir = a.dupe(u8, dir) catch null;
-    std.fs.cwd().makePath(dir) catch {};
+    std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch {};
     const path = try std.fs.path.join(a, &.{ dir, LOG_BASENAME });
     defer a.free(path);
-    const f = try std.fs.createFileAbsolute(path, .{ .truncate = true });
+    const f = try std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true });
     g_file = f;
     g_written = 0;
     // Stamp the session epoch once. A rollover reopen keeps the original start so
     // the [+Nms] elapsed clock stays monotonic across the whole session — timing
     // matters when this log is used to diagnose the ctrl+click freeze.
-    if (g_start_ms == 0) g_start_ms = std.time.milliTimestamp();
+    if (g_start_ms == 0) g_start_ms = app_io.milliTimestamp();
     var hdr: [256]u8 = undefined;
-    const head = std.fmt.bufPrint(&hdr, "WispTerm debug log started ts_ms={d} version={s}\n", .{ g_start_ms, build_options.app_version }) catch "";
-    f.writeAll(head) catch {};
+    const head = std.mem.print(&hdr, "WispTerm debug log started ts_ms={d} version={s}\n", .{ g_start_ms, build_options.app_version }) catch "";
+    f.writeStreamingAll(app_io.io(), head) catch {};
     g_written += head.len;
     return f;
 }
@@ -128,7 +129,7 @@ fn openLocked() !std.fs.File {
 fn rolloverLocked() void {
     const a = std.heap.page_allocator;
     if (g_file) |f| {
-        f.close();
+        f.close(app_io.io());
         g_file = null;
     }
     const dir = g_dir orelse return;
@@ -136,8 +137,8 @@ fn rolloverLocked() void {
     defer a.free(cur);
     const prev = std.fs.path.join(a, &.{ dir, LOG_BASENAME_PREV }) catch return;
     defer a.free(prev);
-    std.fs.cwd().deleteFile(prev) catch {};
-    std.fs.cwd().rename(cur, prev) catch {};
+    std.Io.Dir.cwd().deleteFile(app_io.io(), prev) catch {};
+    std.Io.Dir.cwd().rename(cur, .cwd(), prev, app_io.io()) catch {};
     g_written = 0;
 }
 
@@ -162,15 +163,15 @@ pub fn writeCrashReport(msg: []const u8, first_trace_addr: ?usize) void {
     // If g_dir was set, it's owned by the module; only free a fresh resolution.
     const owned_dir = g_dir == null;
     defer if (owned_dir) a.free(dir);
-    std.fs.cwd().makePath(dir) catch {};
+    std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch {};
 
     var name_buf: [64]u8 = undefined;
-    const name = std.fmt.bufPrint(&name_buf, "crash-{d}.txt", .{std.time.milliTimestamp()}) catch return;
+    const name = std.mem.print(&name_buf, "crash-{d}.txt", .{app_io.milliTimestamp()}) catch return;
     const path = std.fs.path.join(a, &.{ dir, name }) catch return;
     defer a.free(path);
 
-    const file = std.fs.createFileAbsolute(path, .{}) catch return;
-    defer file.close();
+    const file = std.Io.Dir.createFileAbsolute(app_io.io(), path, .{}) catch return;
+    defer file.close(app_io.io());
     var wbuf: [4096]u8 = undefined;
     var w = file.writerStreaming(&wbuf);
     w.interface.print(
@@ -200,7 +201,7 @@ extern "kernel32" fn SetUnhandledExceptionFilter(
 fn winExceptionFilter(info: *win.EXCEPTION_POINTERS) callconv(.winapi) c_long {
     var msg_buf: [64]u8 = undefined;
     const code = info.ExceptionRecord.ExceptionCode;
-    const msg = std.fmt.bufPrint(&msg_buf, "native exception 0x{x}", .{code}) catch "native exception";
+    const msg = std.mem.print(&msg_buf, "native exception 0x{x}", .{code}) catch "native exception";
     writeCrashReport(msg, null);
     return win.EXCEPTION_CONTINUE_SEARCH; // let the OS crash normally
 }

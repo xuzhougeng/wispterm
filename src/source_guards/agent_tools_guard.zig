@@ -2,6 +2,7 @@
 //! was removed without a compatibility wrapper; keep it gone and keep
 //! `agent_tools/**` as a leaf that does not import AppWindow.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 fn containsOldRuntimePath(source: []const u8) bool {
@@ -41,36 +42,39 @@ test "agent tools guard detects public reexports and AppWindow imports" {
 
 test "active sources do not recreate old agent tool runtime paths" {
     const gpa = std.testing.allocator;
-    var dir = std.fs.cwd().openDir("src", .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), "src", .{ .iterate = true }) catch return;
+    defer dir.close(app_io.io());
 
     var offenders = std.ArrayList(u8).empty;
     defer offenders.deinit(gpa);
 
     var walker = try dir.walk(gpa);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(app_io.io())) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;
         if (std.mem.eql(u8, entry.basename, "agent_tools_guard.zig")) continue;
 
-        const source = try dir.readFileAlloc(gpa, entry.path, 16 * 1024 * 1024);
+        const source = try dir.readFileAlloc(app_io.io(), entry.path, gpa, .limited(16 * 1024 * 1024));
         defer gpa.free(source);
 
         if (containsOldRuntimePath(source)) {
-            try offenders.writer(gpa).print(
+            try offenders.print(
+                gpa,
                 "  src/{s}: imports or references removed ai_chat_tools runtime path\n",
                 .{entry.path},
             );
         }
         if (containsPublicAgentToolsReexport(source)) {
-            try offenders.writer(gpa).print(
+            try offenders.print(
+                gpa,
                 "  src/{s}: reexports agent_tools through a public alias; import the real owner directly\n",
                 .{entry.path},
             );
         }
         if (agentToolImportsAppWindow(entry.path, source)) {
-            try offenders.writer(gpa).print(
+            try offenders.print(
+                gpa,
                 "  src/{s}: agent_tools must not import AppWindow.zig\n",
                 .{entry.path},
             );

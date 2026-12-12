@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_input = @import("input_events.zig");
 const platform_window = @import("window.zig");
@@ -327,8 +328,8 @@ pub const Window = struct {
             self.mouse_x = button.x;
             self.mouse_y = button.y;
             self.mouse_button_events.push(.{
-                .button = @enumFromInt(button.button),
-                .action = @enumFromInt(button.action),
+                .button = @fromBackingInt(@intCast(button.button)),
+                .action = @fromBackingInt(@intCast(button.action)),
                 .x = button.x,
                 .y = button.y,
                 .ctrl = button.ctrl,
@@ -688,7 +689,7 @@ test "macOS text committed outside a key event wakes the main-thread pump" {
     var quiet = false;
     var attempts: usize = 0;
     while (!quiet and attempts < 20) : (attempts += 1) {
-        var settle = try std.time.Timer.start();
+        const settle = app_io.Timer.start();
         platform_window.pumpAppEvents(0.2);
         quiet = settle.read() >= 150 * std.time.ns_per_ms;
     }
@@ -696,7 +697,7 @@ test "macOS text committed outside a key event wakes the main-thread pump" {
     // Dictation inserts from a run-loop source, not an NSEvent: without a
     // posted wakeup this pump would sleep out its full timeout.
     wispterm_macos_window_test_insert_text(window.hwnd, "x");
-    var timer = try std.time.Timer.start();
+    const timer = app_io.Timer.start();
     platform_window.pumpAppEvents(5.0);
     try std.testing.expect(timer.read() < 3 * std.time.ns_per_s);
     _ = window.pollEvents();
@@ -773,7 +774,7 @@ test "macOS backend sendMessage runs the handler on the event-loop thread and re
     var spins: usize = 0;
     while (!probe.finished.load(.acquire) and spins < 2000) : (spins += 1) {
         _ = window.pollEvents();
-        std.Thread.sleep(std.time.ns_per_ms);
+        app_io.sleep(std.time.ns_per_ms);
     }
 
     try std.testing.expect(probe.finished.load(.acquire));
@@ -831,7 +832,7 @@ test "macOS message queue survives concurrent push and pop" {
     var duplicates: usize = 0;
     var corrupt: usize = 0;
     var popped: usize = 0;
-    var timer = try std.time.Timer.start();
+    const timer = app_io.Timer.start();
     const timeout_ns: u64 = 30 * std.time.ns_per_s;
 
     while (received < total) {
@@ -903,7 +904,7 @@ test "macOS input queue survives concurrent push and pop" {
     var duplicates: usize = 0;
     var corrupt: usize = 0;
     var popped: usize = 0;
-    var timer = try std.time.Timer.start();
+    const timer = app_io.Timer.start();
     const timeout_ns: u64 = 30 * std.time.ns_per_s;
 
     while (received < total) {
@@ -972,7 +973,7 @@ const WorkerPumpProbe = struct {
         // events) so the timed pump below measures only the test's wakeup.
         platform_window.pumpAppEvents(0.001);
         self.ready.store(true, .release);
-        var timer = std.time.Timer.start() catch unreachable;
+        const timer = app_io.Timer.start();
         platform_window.pumpAppEvents(5.0);
         self.elapsed_ms.store(@intCast(timer.read() / std.time.ns_per_ms), .release);
     }

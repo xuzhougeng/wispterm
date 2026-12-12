@@ -10,6 +10,7 @@
 //! in the poller backlog; the UI control surface below exposes terminal writes
 //! and AI transcript snapshots for that layer.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Surface = @import("../Surface.zig");
 const ai_chat = @import("../assistant/conversation/session.zig");
@@ -31,7 +32,7 @@ pub const Host = struct {
 
 var g_chatops_ui_handle = std.atomic.Value(usize).init(0);
 var g_chatops_ctx: u8 = 0;
-var g_chatops_transcript_mutex: std.Thread.Mutex = .{};
+var g_chatops_transcript_mutex: app_io.Mutex = .{};
 var g_chatops_transcript_owned: []u8 = &.{};
 /// The AI conversation the chatops channel is pinned to (independent of the on-screen active
 /// tab). UI-thread-only - read/written exclusively inside handleControlRequest,
@@ -42,7 +43,7 @@ var g_chatops_pinned_session: ?*ai_chat.Session = null;
 pub const ChatopsRequest = struct {
     op: enum { find_ai, find_term, open_ai, open_ai_profile, model_profiles, switch_ai_profile, send_input, latest_transcript, ai_approval_pending, resolve_ai_approval, ai_question_option_count, resolve_ai_question, inbound_file_dir, list_conversations, pin_by_index },
     // operation inputs (valid for the duration of the synchronous call):
-    surface_id: [16]u8 = [_]u8{0} ** 16, // send_input
+    surface_id: [16]u8 = @splat(0), // send_input
     bytes: []const u8 = "", // send_input
     reply_context: ?weixin_types.ReplyContext = null, // send_input
     profile_name: []const u8 = "", // open_ai_profile / switch_ai_profile
@@ -55,7 +56,7 @@ pub const ChatopsRequest = struct {
     conv_one_out: ?*weixin_control.Conversation = null, // pin_by_index output
     // outputs filled by the UI-thread handler:
     found: bool = false,
-    out_surface_id: [16]u8 = [_]u8{0} ** 16,
+    out_surface_id: [16]u8 = @splat(0),
     open_result: weixin_control.OpenResult = .failed,
     switch_result: weixin_control.SwitchModelResult = .failed,
     sent: bool = false,

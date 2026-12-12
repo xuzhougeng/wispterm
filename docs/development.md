@@ -18,13 +18,13 @@ versions for a desktop-only release.
 
 ```powershell
 zig build                         # Debug build for development
-zig build -Doptimize=ReleaseFast  # ReleaseFast build for distribution
+zig build -Doptimize=fast  # Optimized build for distribution
 Remove-Item -Recurse -Force .\zig-out, .\.zig-cache -ErrorAction SilentlyContinue
 ```
 
 The `Makefile` may still exist as a convenience wrapper, but normal Windows
 development should use PowerShell and direct `zig` commands. Always use
-`zig build` for development; only use `zig build -Doptimize=ReleaseFast` for
+`zig build` for development; only use `zig build -Doptimize=fast` for
 final/shipping builds.
 
 ### macOS
@@ -35,7 +35,7 @@ zig build macos-app -Dtarget=x86_64-macos    # Intel .app bundle
 open zig-out/bin/WispTerm.app                 # launch the built app
 ```
 
-Requires macOS 13+ and Zig 0.15.2. The build produces a `.app` bundle at
+Requires macOS 13+ and Zig 0.17.1. The build produces a `.app` bundle at
 `zig-out/bin/WispTerm.app`. For distribution, run the packaging script
 (`packaging/macos/package.sh`) which signs and creates a `.dmg`.
 
@@ -57,21 +57,17 @@ check, so give the receiver its concrete type.
 
 ### Zig Toolchain
 
-Use Zig 0.15.2 and make sure `zig` (or `zig.exe` on Windows) is available on
+Use Zig 0.17.1 and make sure `zig` (or `zig.exe` on Windows) is available on
 `PATH`. Check the active version:
 
 ```bash
 zig version
 ```
 
-When the checkout and Zig's global package cache are on different Windows drives,
-set `ZIG_GLOBAL_CACHE_DIR` to a cache directory on the checkout drive before
-running `zig build test-full`. Zig 0.15.2 dependency build steps can otherwise
-pass an absolute cross-drive child path to `convertPathArg`. For an E: checkout:
-
-```powershell
-$env:ZIG_GLOBAL_CACHE_DIR = "$(Get-Location)\.zig-global-cache"
-```
+Zig stores project dependencies in `zig-pkg/`. The command `zig build --fetch`
+downloads the initial dependencies. Before working offline, run the actual
+build and test commands for each target once while online. They may download
+additional libraries on demand. Keep separate compiler caches per toolchain.
 
 On Windows, `build.zig` defaults to `x86_64-windows-gnu`, so a normal
 development build does not need an explicit `-Dtarget`. On macOS, pass
@@ -95,7 +91,10 @@ zig build check-sizes  # the file-size backstop on its own
 
 `zig build test` is sub-second when cached and does not recompile the heavy app
 binary; `zig build test-full` is the gate to run before finishing a change and
-now also runs the fast suite.
+now also runs the fast suite. On macOS, run `zig build test-full -Dtarget=native`
+to execute the app tests locally. The default Windows target compiles those
+test binaries on macOS and skips execution unless you supply
+`-Drun-foreign-tests=true` and a compatible runner.
 
 Architecture is enforced by source-scan ratchet tests under `src/source_guards/`
 (file size, top-level `g_*` globals, `AppWindow` import-hub re-exports, and
@@ -159,12 +158,12 @@ so the number is directly comparable across branches and machines. Build and
 run it with:
 
 ```powershell
-zig build -Demit-bench -Doptimize=ReleaseFast
+zig build -Demit-bench -Doptimize=fast
 .\zig-out\bin\wispterm-bench.exe --list
 .\zig-out\bin\wispterm-bench.exe --case terminal-stream --duration 1000
 ```
 
-Always pass `-Doptimize=ReleaseFast` for benchmarks — a debug build is not
+Always pass `-Doptimize=fast` for benchmarks — a debug build is not
 representative of real performance. Use `--duration <ms>` to set the per-case
 window (default 1000ms) and `--case <name>` to run a single case.
 
@@ -191,9 +190,9 @@ fixed at build time (`-Dgpu-backend`), so a D3D11-vs-OpenGL comparison is two
 builds of the same machine:
 
 ```powershell
-zig build -Dgpu-backend=opengl -Doptimize=ReleaseFast
+zig build -Dgpu-backend=opengl -Doptimize=fast
 .\zig-out\bin\wispterm.exe --benchmark
-zig build -Dgpu-backend=d3d11  -Doptimize=ReleaseFast
+zig build -Dgpu-backend=d3d11  -Doptimize=fast
 .\zig-out\bin\wispterm.exe --benchmark
 ```
 

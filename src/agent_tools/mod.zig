@@ -2,6 +2,7 @@
 //! focused adapters under `agent_tools/`. Leaf module — depends on ai_chat_types
 //! (ToolContext seam) and ai_chat_protocol/skills, never on session.zig or
 //! Session.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const types = @import("../assistant/conversation/types.zig");
@@ -54,10 +55,10 @@ pub fn executeToolCall(ctx: *ToolContext, call: ToolCall) ![]u8 {
         break :blk surface.is_ssh or surface.is_wsl;
     };
     if (ctx.copilot and (first_party_tools.isSidebarRestricted(call.name) or remote_sidebar_local_command)) {
-        return std.fmt.allocPrint(ctx.allocator, "Tool is unavailable in Side Copilot because it is restricted to the bound tab: {s}", .{call.name});
+        return ctx.allocator.print("Tool is unavailable in Side Copilot because it is restricted to the bound tab: {s}", .{call.name});
     }
     if (first_party_tools.isKnown(call.name) and first_party_tools.isDisabledName(ctx.settings.disabled_first_party_tools, call.name)) {
-        return std.fmt.allocPrint(ctx.allocator, "Tool is disabled: {s}", .{call.name});
+        return ctx.allocator.print("Tool is disabled: {s}", .{call.name});
     }
     if (std.mem.eql(u8, call.name, "terminal_list")) {
         const args = tool_args.parse(ctx.allocator, call.arguments);
@@ -356,7 +357,7 @@ pub fn executeToolCall(ctx: *ToolContext, call: ToolCall) ![]u8 {
         // MCP tool arguments are server-defined; forward the raw JSON as-is.
         return agent_mcp.run(ctx, tool, call.arguments);
     }
-    return std.fmt.allocPrint(ctx.allocator, "Unknown tool: {s}", .{call.name});
+    return ctx.allocator.print("Unknown tool: {s}", .{call.name});
 }
 
 /// Extract the `options` array of an ask_user call into `buf`. Each item needs a
@@ -398,11 +399,11 @@ fn askUserTool(ctx: *ToolContext, question: []const u8, options: []const types.Q
             // it duped exactly these options, so options[i] is safe.
             const opt = options[i];
             if (opt.description.len != 0) {
-                break :blk std.fmt.allocPrint(ctx.allocator, "User selected option {d}: \"{s}\" — {s}", .{ i + 1, opt.label, opt.description });
+                break :blk ctx.allocator.print("User selected option {d}: \"{s}\" — {s}", .{ i + 1, opt.label, opt.description });
             }
-            break :blk std.fmt.allocPrint(ctx.allocator, "User selected option {d}: \"{s}\"", .{ i + 1, opt.label });
+            break :blk ctx.allocator.print("User selected option {d}: \"{s}\"", .{ i + 1, opt.label });
         },
-        .custom => |text| std.fmt.allocPrint(ctx.allocator, "User answered (custom): \"{s}\"", .{text}),
+        .custom => |text| ctx.allocator.print("User answered (custom): \"{s}\"", .{text}),
         .cancelled => ctx.allocator.dupe(u8, "User did not answer (request cancelled)."),
     };
 }
@@ -1238,8 +1239,8 @@ test "copy_file copies a local artifact into wispterm-files by default" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "source.bin", .data = "artifact-bytes" });
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source.bin", .data = "artifact-bytes" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
 
     var dummy: u8 = 0;
@@ -1259,7 +1260,7 @@ test "copy_file copies a local artifact into wispterm-files by default" {
     });
     defer a.free(out);
 
-    const copied = try tmp.dir.readFileAlloc(a, "wispterm-files/copied.bin", 1024);
+    const copied = try tmp.dir.readFileAlloc(app_io.io(), "wispterm-files/copied.bin", a, .limited(1024));
     defer a.free(copied);
     try std.testing.expectEqualStrings("artifact-bytes", copied);
     try std.testing.expect(std.mem.indexOf(u8, out, "local_path=") != null);
@@ -1270,7 +1271,7 @@ test "executeToolCall handles memory_save and memory_recall" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const dirs_mod = @import("../platform/dirs.zig");
     dirs_mod.setTestConfigDirForCurrentThread(root);

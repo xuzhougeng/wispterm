@@ -48,21 +48,21 @@ pub fn cwdQueryId(self: *const Command) ?i32 {
 
 test "Command delegates lifecycle API to platform implementation" {
     const start_info = @typeInfo(@TypeOf(start)).@"fn";
-    try std.testing.expectEqual(@as(usize, 5), start_info.params.len);
-    try std.testing.expect(start_info.params[1].type.? == *Pty);
-    try std.testing.expect(start_info.params[2].type.? == platform_command.CommandLine);
-    try std.testing.expect(start_info.params[3].type.? == platform_command.Cwd);
-    try std.testing.expect(start_info.params[4].type.? == bool);
+    try std.testing.expectEqual(@as(usize, 5), start_info.param_types.len);
+    try std.testing.expect(start_info.param_types[1].? == *Pty);
+    try std.testing.expect(start_info.param_types[2].? == platform_command.CommandLine);
+    try std.testing.expect(start_info.param_types[3].? == platform_command.Cwd);
+    try std.testing.expect(start_info.param_types[4].? == bool);
 
     const wait_info = @typeInfo(@TypeOf(wait)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), wait_info.params.len);
-    try std.testing.expect(wait_info.params[0].type.? == *Command);
+    try std.testing.expectEqual(@as(usize, 2), wait_info.param_types.len);
+    try std.testing.expect(wait_info.param_types[0].? == *Command);
 
     const reap_info = @typeInfo(@TypeOf(waitUntilReaped)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), reap_info.params.len);
-    try std.testing.expect(reap_info.params[0].type.? == *Command);
+    try std.testing.expectEqual(@as(usize, 2), reap_info.param_types.len);
+    try std.testing.expect(reap_info.param_types[0].? == *Command);
 
     const deinit_info = @typeInfo(@TypeOf(deinit)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), deinit_info.params.len);
-    try std.testing.expect(deinit_info.params[0].type.? == *Command);
+    try std.testing.expectEqual(@as(usize, 1), deinit_info.param_types.len);
+    try std.testing.expect(deinit_info.param_types[0].? == *Command);
 }

@@ -80,7 +80,7 @@ pub const USAGE =
     \\  --help, -h          Show this help
     \\
     \\Build with:
-    \\  zig build -Demit-bench -Doptimize=ReleaseFast
+    \\  zig build -Demit-bench -Doptimize=fast
     \\
     \\Compare branches with hyperfine; keep inputs/flags identical across runs.
     \\

@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
@@ -90,19 +91,19 @@ pub fn readSiblingSkillMd(allocator: std.mem.Allocator, binary_path: []const u8)
     const skill_path = std.fs.path.join(allocator, &.{ parent, "SKILL.md" }) catch return null;
     defer allocator.free(skill_path);
     var file = openFileAny(skill_path) catch return null;
-    defer file.close();
-    return file.readToEndAlloc(allocator, tool_registry.MAX_SKILL_MD_BYTES) catch null;
+    defer file.close(app_io.io());
+    return app_io.readToEndAlloc(file, allocator, tool_registry.MAX_SKILL_MD_BYTES) catch null;
 }
 
 pub fn sha256FileHex(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     var file = try openFileAny(path);
-    defer file.close();
+    defer file.close(app_io.io());
     const hex = try allocator.alloc(u8, 64);
     errdefer allocator.free(hex);
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     var buf: [8192]u8 = undefined;
     while (true) {
-        const n = try file.read(&buf);
+        const n = try app_io.read(file, &buf);
         if (n == 0) break;
         hasher.update(buf[0..n]);
     }
@@ -133,12 +134,12 @@ pub fn installToolPackageWithSource(
     errdefer allocator.free(target);
     if (pathExists(target)) return error.ToolAlreadyExists;
 
-    const staging_name = try std.fmt.allocPrint(allocator, ".staging-{s}", .{function_name});
+    const staging_name = try allocator.print(".staging-{s}", .{function_name});
     defer allocator.free(staging_name);
     const staging = try std.fs.path.join(allocator, &.{ tools_root, staging_name });
     defer allocator.free(staging);
-    std.fs.deleteTreeAbsolute(staging) catch {};
-    errdefer std.fs.deleteTreeAbsolute(staging) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), staging) catch {};
+    errdefer std.Io.Dir.cwd().deleteTree(app_io.io(), staging) catch {};
 
     const bin_dir = try std.fs.path.join(allocator, &.{ staging, "bin" });
     defer allocator.free(bin_dir);
@@ -152,7 +153,7 @@ pub fn installToolPackageWithSource(
     defer allocator.free(skill_path);
     try writeFileAbsolute(skill_path, skill_md);
 
-    const executable_rel = try std.fmt.allocPrint(allocator, "bin/{s}", .{basename});
+    const executable_rel = try allocator.print("bin/{s}", .{basename});
     defer allocator.free(executable_rel);
     const sha256 = try sha256FileHex(allocator, source_binary_path);
     defer allocator.free(sha256);
@@ -164,7 +165,7 @@ pub fn installToolPackageWithSource(
         .executable = executable_rel,
         .source_path = manifest_source_path,
         .sha256 = sha256,
-        .imported_at_ms = std.time.milliTimestamp(),
+        .imported_at_ms = app_io.milliTimestamp(),
         .description = description,
     });
     defer allocator.free(manifest_json);
@@ -174,7 +175,7 @@ pub fn installToolPackageWithSource(
     try writeFileAbsolute(manifest_path, manifest_json);
 
     platform_atomic_file.renameAbsoluteRetryingAccessDenied(staging, target) catch |err| switch (err) {
-        error.PathAlreadyExists => return error.ToolAlreadyExists,
+        error.DirNotEmpty => return error.ToolAlreadyExists,
         else => return err,
     };
     return target;
@@ -182,7 +183,7 @@ pub fn installToolPackageWithSource(
 
 pub fn cleanupStagedBinaryPath(staged_binary_path: []const u8) void {
     const stage_root = stageRootFromStagedBinaryPath(staged_binary_path) orelse return;
-    std.fs.deleteTreeAbsolute(stage_root) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), stage_root) catch {};
 }
 
 /// Probe a tool binary for `--help` / `--skill` output. Migrated onto the
@@ -200,7 +201,7 @@ fn runArgvProbe(allocator: std.mem.Allocator, argv: []const []const u8) ![]u8 {
         .max_stdout_bytes = PROBE_OUTPUT_LIMIT,
         .max_stderr_bytes = PROBE_OUTPUT_LIMIT,
     }) catch |err| switch (err) {
-        error.SpawnFailed => return error.ProbeSpawnFailed,
+        error.SpawnFailed, error.CaptureFailed => return error.ProbeSpawnFailed,
         error.OutOfMemory => return error.OutOfMemory,
     };
     // `result` owns two heap slices; free whichever we do not hand back.
@@ -271,20 +272,20 @@ fn validatePackageName(name: []const u8) !void {
 
 fn pathExists(path: []const u8) bool {
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
         return true;
     }
-    std.fs.cwd().access(path, .{}) catch return false;
+    std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch return false;
     return true;
 }
 
 pub fn ensureDirAbsolute(path: []const u8) !void {
-    std.fs.makeDirAbsolute(path) catch |err| switch (err) {
+    std.Io.Dir.createDirAbsolute(app_io.io(), path, .default_dir) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         error.FileNotFound => {
             const parent = std.fs.path.dirname(path) orelse return err;
             try ensureDirAbsolute(parent);
-            std.fs.makeDirAbsolute(path) catch |err2| switch (err2) {
+            std.Io.Dir.createDirAbsolute(app_io.io(), path, .default_dir) catch |err2| switch (err2) {
                 error.PathAlreadyExists => {},
                 else => return err2,
             };
@@ -293,43 +294,43 @@ pub fn ensureDirAbsolute(path: []const u8) !void {
     };
 }
 
-fn openFileAny(path: []const u8) !std.fs.File {
-    if (std.fs.path.isAbsolute(path)) return std.fs.openFileAbsolute(path, .{});
-    return std.fs.cwd().openFile(path, .{});
+fn openFileAny(path: []const u8) !std.Io.File {
+    if (std.fs.path.isAbsolute(path)) return std.Io.Dir.openFileAbsolute(app_io.io(), path, .{});
+    return std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
 }
 
 fn validateLaunchableBinaryPath(path: []const u8) !void {
     var file = openFileAny(path) catch return error.ProbeSpawnFailed;
-    defer file.close();
-    const stat = file.stat() catch return error.ProbeSpawnFailed;
+    defer file.close(app_io.io());
+    const stat = file.stat(app_io.io()) catch return error.ProbeSpawnFailed;
     if (stat.kind != .file) return error.ProbeSpawnFailed;
-    if (builtin.os.tag != .windows and (stat.mode & 0o111) == 0) return error.ProbeSpawnFailed;
+    if (builtin.os.tag != .windows and (stat.permissions.toMode() & 0o111) == 0) return error.ProbeSpawnFailed;
 }
 
-fn createFileAbsolute(path: []const u8, mode: std.fs.File.Mode) !std.fs.File {
-    return std.fs.createFileAbsolute(path, .{ .truncate = true, .mode = mode });
+fn createFileAbsolute(path: []const u8, mode: u32) !std.Io.File {
+    return std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true, .permissions = app_io.permissions(mode) });
 }
 
 fn writeFileAbsolute(path: []const u8, data: []const u8) !void {
-    var file = try createFileAbsolute(path, std.fs.File.default_mode);
-    defer file.close();
-    try file.writeAll(data);
+    var file = try createFileAbsolute(path, 0o666);
+    defer file.close(app_io.io());
+    try file.writeStreamingAll(app_io.io(), data);
 }
 
 pub fn copyFilePreserveMode(src_path: []const u8, dst_path: []const u8) !void {
     var src = try openFileAny(src_path);
-    defer src.close();
-    const src_mode = if (builtin.os.tag == .windows) std.fs.File.default_mode else (try src.stat()).mode & 0o7777;
+    defer src.close(app_io.io());
+    const src_mode = if (builtin.os.tag == .windows) 0o666 else (try src.stat(app_io.io())).permissions.toMode() & 0o7777;
     var dst = try createFileAbsolute(dst_path, src_mode);
-    defer dst.close();
+    defer dst.close(app_io.io());
 
     var buf: [8192]u8 = undefined;
     while (true) {
-        const n = try src.read(&buf);
+        const n = try app_io.read(src, &buf);
         if (n == 0) break;
-        try dst.writeAll(buf[0..n]);
+        try dst.writeStreamingAll(app_io.io(), buf[0..n]);
     }
-    if (builtin.os.tag != .windows) try dst.chmod(src_mode);
+    if (builtin.os.tag != .windows) try dst.setPermissions(app_io.io(), app_io.permissions(src_mode));
 }
 
 fn stageRootFromStagedBinaryPath(staged_binary_path: []const u8) ?[]const u8 {
@@ -407,8 +408,8 @@ test "tool_import: sha256FileHex streams lowercase digest" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "payload.bin", .data = "abc" });
-    const path = try tmp.dir.realpathAlloc(a, "payload.bin");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "payload.bin", .data = "abc" });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "payload.bin", a);
     defer a.free(path);
 
     const hex = try sha256FileHex(a, path);
@@ -420,9 +421,9 @@ test "tool_import: readSiblingSkillMd reads SKILL.md beside binary" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "tool", .data = "bin" });
-    try tmp.dir.writeFile(.{ .sub_path = "SKILL.md", .data = "---\nname: tool\n---\nSibling docs.\n" });
-    const binary_path = try tmp.dir.realpathAlloc(a, "tool");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tool", .data = "bin" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "SKILL.md", .data = "---\nname: tool\n---\nSibling docs.\n" });
+    const binary_path = try tmp.dir.realPathFileAlloc(app_io.io(), "tool", a);
     defer a.free(binary_path);
 
     const skill = readSiblingSkillMd(a, binary_path) orelse return error.ExpectedSiblingSkill;
@@ -434,12 +435,12 @@ test "tool_import: installToolPackage stages package with manifest and binary" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("src");
-    try tmp.dir.makePath("tools");
-    try tmp.dir.writeFile(.{ .sub_path = "src/docx", .data = "binary bytes" });
-    const source_path = try tmp.dir.realpathAlloc(a, "src/docx");
+    try tmp.dir.createDirPath(app_io.io(), "src");
+    try tmp.dir.createDirPath(app_io.io(), "tools");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "src/docx", .data = "binary bytes" });
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "src/docx", a);
     defer a.free(source_path);
-    const tools_root = try tmp.dir.realpathAlloc(a, "tools");
+    const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), "tools", a);
     defer a.free(tools_root);
 
     const installed = try installToolPackageWithSource(
@@ -458,13 +459,13 @@ test "tool_import: installToolPackage stages package with manifest and binary" {
 
     const copied_path = try std.fs.path.join(a, &.{ installed, "bin", "docx" });
     defer a.free(copied_path);
-    const copied = try std.fs.cwd().readFileAlloc(a, copied_path, 1024);
+    const copied = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), copied_path, a, .limited(1024));
     defer a.free(copied);
     try std.testing.expectEqualStrings("binary bytes", copied);
 
     const manifest_path = try std.fs.path.join(a, &.{ installed, "manifest.json" });
     defer a.free(manifest_path);
-    const manifest_json = try std.fs.cwd().readFileAlloc(a, manifest_path, 16 * 1024);
+    const manifest_json = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), manifest_path, a, .limited(16 * 1024));
     defer a.free(manifest_json);
     var manifest = try tool_registry.parseManifestJson(a, manifest_json);
     defer manifest.deinit(a);
@@ -489,16 +490,16 @@ test "tool_import: installToolPackageWithSource keeps original source metadata w
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("src");
-    try tmp.dir.makePath("stage/bin");
-    try tmp.dir.makePath("tools");
-    try tmp.dir.writeFile(.{ .sub_path = "src/docx", .data = "original bytes" });
-    try tmp.dir.writeFile(.{ .sub_path = "stage/bin/docx", .data = "staged bytes" });
-    const original_path = try tmp.dir.realpathAlloc(a, "src/docx");
+    try tmp.dir.createDirPath(app_io.io(), "src");
+    try tmp.dir.createDirPath(app_io.io(), "stage/bin");
+    try tmp.dir.createDirPath(app_io.io(), "tools");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "src/docx", .data = "original bytes" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "stage/bin/docx", .data = "staged bytes" });
+    const original_path = try tmp.dir.realPathFileAlloc(app_io.io(), "src/docx", a);
     defer a.free(original_path);
-    const staged_path = try tmp.dir.realpathAlloc(a, "stage/bin/docx");
+    const staged_path = try tmp.dir.realPathFileAlloc(app_io.io(), "stage/bin/docx", a);
     defer a.free(staged_path);
-    const tools_root = try tmp.dir.realpathAlloc(a, "tools");
+    const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), "tools", a);
     defer a.free(tools_root);
 
     const installed = try installToolPackageWithSource(
@@ -514,13 +515,13 @@ test "tool_import: installToolPackageWithSource keeps original source metadata w
 
     const copied_path = try std.fs.path.join(a, &.{ installed, "bin", "docx" });
     defer a.free(copied_path);
-    const copied = try std.fs.cwd().readFileAlloc(a, copied_path, 1024);
+    const copied = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), copied_path, a, .limited(1024));
     defer a.free(copied);
     try std.testing.expectEqualStrings("staged bytes", copied);
 
     const manifest_path = try std.fs.path.join(a, &.{ installed, "manifest.json" });
     defer a.free(manifest_path);
-    const manifest_json = try std.fs.cwd().readFileAlloc(a, manifest_path, 16 * 1024);
+    const manifest_json = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), manifest_path, a, .limited(16 * 1024));
     defer a.free(manifest_json);
     var manifest = try tool_registry.parseManifestJson(a, manifest_json);
     defer manifest.deinit(a);
@@ -545,17 +546,17 @@ test "tool_import: runArgvProbe is bounded when child leaves inherited pipes ope
         "  exit 0\n" ++
         "fi\n" ++
         "exit 1\n";
-    try tmp.dir.writeFile(.{ .sub_path = "probe.sh", .data = script });
-    var file = try tmp.dir.openFile("probe.sh", .{});
-    defer file.close();
-    try file.chmod(0o755);
-    const script_path = try tmp.dir.realpathAlloc(a, "probe.sh");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "probe.sh", .data = script });
+    var file = try tmp.dir.openFile(app_io.io(), "probe.sh", .{});
+    defer file.close(app_io.io());
+    try file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const script_path = try tmp.dir.realPathFileAlloc(app_io.io(), "probe.sh", a);
     defer a.free(script_path);
 
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const output = try runArgvProbe(a, &.{ script_path, "--help" });
     defer a.free(output);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
 
     try std.testing.expectEqualStrings("help text\n", output);
     try std.testing.expect(elapsed < 1000);
@@ -584,11 +585,11 @@ test "tool_import: runArgvProbe maps a nonzero exit to empty output" {
         "#!/bin/sh\n" ++
         "printf 'noise\\n'\n" ++
         "exit 7\n";
-    try tmp.dir.writeFile(.{ .sub_path = "probe-fail.sh", .data = script });
-    var file = try tmp.dir.openFile("probe-fail.sh", .{});
-    defer file.close();
-    try file.chmod(0o755);
-    const script_path = try tmp.dir.realpathAlloc(a, "probe-fail.sh");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "probe-fail.sh", .data = script });
+    var file = try tmp.dir.openFile(app_io.io(), "probe-fail.sh", .{});
+    defer file.close(app_io.io());
+    try file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const script_path = try tmp.dir.realPathFileAlloc(app_io.io(), "probe-fail.sh", a);
     defer a.free(script_path);
 
     const output = try runArgvProbe(a, &.{ script_path, "--help" });
@@ -606,11 +607,11 @@ test "tool_import: runArgvProbe falls back to stderr when stdout is empty" {
         "#!/bin/sh\n" ++
         "printf 'help via stderr\\n' 1>&2\n" ++
         "exit 0\n";
-    try tmp.dir.writeFile(.{ .sub_path = "probe-stderr.sh", .data = script });
-    var file = try tmp.dir.openFile("probe-stderr.sh", .{});
-    defer file.close();
-    try file.chmod(0o755);
-    const script_path = try tmp.dir.realpathAlloc(a, "probe-stderr.sh");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "probe-stderr.sh", .data = script });
+    var file = try tmp.dir.openFile(app_io.io(), "probe-stderr.sh", .{});
+    defer file.close(app_io.io());
+    try file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const script_path = try tmp.dir.realPathFileAlloc(app_io.io(), "probe-stderr.sh", a);
     defer a.free(script_path);
 
     const output = try runArgvProbe(a, &.{ script_path, "--help" });
@@ -632,11 +633,11 @@ test "tool_import: probeBinary treats capped nonzero help output as empty" {
         "  exit 7\n" ++
         "fi\n" ++
         "exit 1\n";
-    try tmp.dir.writeFile(.{ .sub_path = "probe-big.sh", .data = script });
-    var file = try tmp.dir.openFile("probe-big.sh", .{});
-    defer file.close();
-    try file.chmod(0o755);
-    const script_path = try tmp.dir.realpathAlloc(a, "probe-big.sh");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "probe-big.sh", .data = script });
+    var file = try tmp.dir.openFile(app_io.io(), "probe-big.sh", .{});
+    defer file.close(app_io.io());
+    try file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const script_path = try tmp.dir.realPathFileAlloc(app_io.io(), "probe-big.sh", a);
     defer a.free(script_path);
 
     var probe = try probeBinary(a, script_path);
@@ -653,15 +654,15 @@ test "tool_import: installToolPackage rejects reserved built-in function names" 
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("src");
-    try tmp.dir.makePath("tools");
-    try tmp.dir.writeFile(.{ .sub_path = "src/read-file", .data = "#!/bin/sh\nexit 0\n" });
-    var source_file = try tmp.dir.openFile("src/read-file", .{});
-    defer source_file.close();
-    if (builtin.os.tag != .windows) try source_file.chmod(0o755);
-    const source_path = try tmp.dir.realpathAlloc(a, "src/read-file");
+    try tmp.dir.createDirPath(app_io.io(), "src");
+    try tmp.dir.createDirPath(app_io.io(), "tools");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "src/read-file", .data = "#!/bin/sh\nexit 0\n" });
+    var source_file = try tmp.dir.openFile(app_io.io(), "src/read-file", .{});
+    defer source_file.close(app_io.io());
+    if (builtin.os.tag != .windows) try source_file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "src/read-file", a);
     defer a.free(source_path);
-    const tools_root = try tmp.dir.realpathAlloc(a, "tools");
+    const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), "tools", a);
     defer a.free(tools_root);
 
     try std.testing.expectError(error.ReservedToolName, installToolPackageWithSource(
@@ -681,15 +682,15 @@ test "tool_import: installToolPackage preserves executable bits through restrict
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("src");
-    try tmp.dir.makePath("tools");
-    try tmp.dir.writeFile(.{ .sub_path = "src/runme", .data = "#!/bin/sh\nexit 0\n" });
-    var source_file = try tmp.dir.openFile("src/runme", .{});
-    defer source_file.close();
-    try source_file.chmod(0o755);
-    const source_path = try tmp.dir.realpathAlloc(a, "src/runme");
+    try tmp.dir.createDirPath(app_io.io(), "src");
+    try tmp.dir.createDirPath(app_io.io(), "tools");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "src/runme", .data = "#!/bin/sh\nexit 0\n" });
+    var source_file = try tmp.dir.openFile(app_io.io(), "src/runme", .{});
+    defer source_file.close(app_io.io());
+    try source_file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "src/runme", a);
     defer a.free(source_path);
-    const tools_root = try tmp.dir.realpathAlloc(a, "tools");
+    const tools_root = try tmp.dir.realPathFileAlloc(app_io.io(), "tools", a);
     defer a.free(tools_root);
 
     const old_umask = setProcessUmask(0o077);
@@ -707,8 +708,8 @@ test "tool_import: installToolPackage preserves executable bits through restrict
 
     const copied_path = try std.fs.path.join(a, &.{ installed, "bin", "runme" });
     defer a.free(copied_path);
-    var copied = try std.fs.openFileAbsolute(copied_path, .{});
-    defer copied.close();
-    const mode = (try copied.stat()).mode;
-    try std.testing.expectEqual(@as(std.fs.File.Mode, 0o755), mode & 0o777);
+    var copied = try std.Io.Dir.openFileAbsolute(app_io.io(), copied_path, .{});
+    defer copied.close(app_io.io());
+    const mode = (try copied.stat(app_io.io())).permissions.toMode();
+    try std.testing.expectEqual(@as(u32, 0o755), mode & 0o777);
 }

@@ -31,14 +31,14 @@ fn socks5(stream: anytype, host: []const u8, port: u16) !void {
     var request: [262]u8 = undefined;
     @memcpy(request[0..3], &[_]u8{ 5, 1, 0 });
     var n: usize = 4;
-    if (std.net.Address.parseIp(host, 0)) |address| {
-        if (address.any.family == std.posix.AF.INET) {
+    if (std.Io.net.IpAddress.parse(host, 0)) |address| {
+        if (address == .ip4) {
             request[3] = 1;
-            @memcpy(request[n..][0..4], std.mem.asBytes(&address.in.sa.addr));
+            @memcpy(request[n..][0..4], &address.ip4.bytes);
             n += 4;
         } else {
             request[3] = 4;
-            @memcpy(request[n..][0..16], &address.in6.sa.addr);
+            @memcpy(request[n..][0..16], &address.ip6.bytes);
             n += 16;
         }
     } else |_| {
@@ -71,11 +71,11 @@ fn socks5(stream: anytype, host: []const u8, port: u16) !void {
 fn httpConnect(stream: anytype, host: []const u8, port: u16) !void {
     var authority_buf: [280]u8 = undefined;
     const ipv6 = std.mem.indexOfScalar(u8, host, ':') != null;
-    const authority = try std.fmt.bufPrint(&authority_buf, "{s}{s}{s}:{d}", .{
+    const authority = try std.mem.print(&authority_buf, "{s}{s}{s}:{d}", .{
         if (ipv6) "[" else "", host, if (ipv6) "]" else "", port,
     });
     var request: [768]u8 = undefined;
-    const text = try std.fmt.bufPrint(&request, "CONNECT {s} HTTP/1.1\r\nHost: {s}\r\n\r\n", .{ authority, authority });
+    const text = try std.mem.print(&request, "CONNECT {s} HTTP/1.1\r\nHost: {s}\r\n\r\n", .{ authority, authority });
     try stream.writeAll(text);
     var header: [16384]u8 = undefined;
     var n: usize = 0;
@@ -146,7 +146,7 @@ test "SOCKS5 encodes IPv4 and IPv6 targets without local DNS" {
     var ipv4 = FakeStream{ .reply = "\x05\x00\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00" };
     try handshake(&ipv4, .socks5, "192.0.2.9", 2222);
     try std.testing.expectEqualSlices(u8, &.{ 5, 1, 0, 1, 192, 0, 2, 9, 8, 174 }, ipv4.sent[3..ipv4.sent_len]);
-    var ipv6 = FakeStream{ .reply = "\x05\x00\x05\x00\x00\x04" ++ "\x00" ** 18 };
+    var ipv6 = FakeStream{ .reply = "\x05\x00\x05\x00\x00\x04" ++ @import("../test_data.zig").repeat("\x00", 18) };
     try handshake(&ipv6, .socks5, "[2001:db8::1]", 22);
     try std.testing.expectEqual(@as(u8, 4), ipv6.sent[6]);
     try std.testing.expectEqual(@as(usize, 25), ipv6.sent_len);

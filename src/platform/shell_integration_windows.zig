@@ -1,8 +1,9 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const windows = std.os.windows;
 const Entry = @import("shell_integration.zig").Entry;
 
-const HRESULT = windows.HRESULT;
+const HRESULT = i32;
 const GUID = windows.GUID;
 const MAX_PATH = 260;
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
@@ -51,7 +52,7 @@ const IPersistFile = extern struct {
         GetClassID: *const anyopaque,
         IsDirty: *const anyopaque,
         Load: *const anyopaque,
-        Save: *const fn (*IPersistFile, [*:0]const u16, windows.BOOL) callconv(.winapi) HRESULT,
+        Save: *const fn (*IPersistFile, [*:0]const u16, i32) callconv(.winapi) HRESULT,
         SaveCompleted: *const anyopaque,
         GetCurFile: *const anyopaque,
     };
@@ -63,7 +64,7 @@ extern "ole32" fn CoCreateInstance(*const GUID, ?*anyopaque, u32, *const GUID, *
 extern "shell32" fn SHGetFolderPathW(?windows.HWND, c_int, ?windows.HANDLE, u32, [*]u16) callconv(.winapi) HRESULT;
 
 fn shortcutPath(allocator: std.mem.Allocator, entry: Entry) ![]u8 {
-    var folder: [MAX_PATH]u16 = [_]u16{0} ** MAX_PATH;
+    var folder: [MAX_PATH]u16 = @splat(0);
     const csidl = switch (entry) {
         .start_menu => CSIDL_PROGRAMS,
         .startup => CSIDL_STARTUP,
@@ -78,7 +79,7 @@ fn shortcutPath(allocator: std.mem.Allocator, entry: Entry) ![]u8 {
 pub fn isEnabled(allocator: std.mem.Allocator, entry: Entry) bool {
     const path = shortcutPath(allocator, entry) catch return false;
     defer allocator.free(path);
-    std.fs.accessAbsolute(path, .{}) catch return false;
+    std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
     return true;
 }
 
@@ -86,11 +87,11 @@ pub fn setEnabled(allocator: std.mem.Allocator, entry: Entry, enabled: bool) !vo
     const path = try shortcutPath(allocator, entry);
     defer allocator.free(path);
     if (!enabled) {
-        std.fs.deleteFileAbsolute(path) catch |err| if (err != error.FileNotFound) return err;
+        std.Io.Dir.deleteFileAbsolute(app_io.io(), path) catch |err| if (err != error.FileNotFound) return err;
         return;
     }
 
-    const exe = try std.fs.selfExePathAlloc(allocator);
+    const exe = try std.process.executablePathAlloc(app_io.io(), allocator);
     defer allocator.free(exe);
     const dir = std.fs.path.dirname(exe) orelse return error.InvalidExecutablePath;
     const exe_w = try std.unicode.utf8ToUtf16LeAllocZ(allocator, exe);

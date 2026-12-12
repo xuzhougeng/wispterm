@@ -3,7 +3,7 @@ const c = @import("../apprt/sdl.zig").c;
 
 // One cached SDL_Cursor per SDL_SystemCursor value (SDL_SYSTEM_CURSOR_COUNT = 19).
 const N = 19;
-var g_cursors: [N]?*c.SDL_Cursor = .{null} ** N;
+var g_cursors: [N]?*c.SDL_Cursor = @splat(null);
 
 pub fn set(shape: anytype) void {
     const sys: c.SDL_SystemCursor = switch (shape) {

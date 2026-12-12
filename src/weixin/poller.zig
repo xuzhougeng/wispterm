@@ -1,5 +1,6 @@
 //! WeChat poll loop. processUpdates is the pure, tested core; Poller wraps it in
 //! a background thread with stop/staleness handling (port of poller.ts).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 const binding = @import("binding.zig");
@@ -230,8 +231,8 @@ pub const Poller = struct {
     bootstrap_skip_pending: bool = false,
     stop_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     thread: ?std.Thread = null,
-    transcript_mutex: std.Thread.Mutex = .{},
-    followup_mutex: std.Thread.Mutex = .{},
+    transcript_mutex: app_io.Mutex = .{},
+    followup_mutex: app_io.Mutex = .{},
     followup_generation: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
     followup_thread: ?std.Thread = null,
 
@@ -275,7 +276,7 @@ pub const Poller = struct {
         while (!self.stop_requested.load(.acquire)) {
             self.tickOnce() catch |err| {
                 log.warn("poll failed: {}; retrying in {d}ms", .{ err, POLL_ERROR_BACKOFF_MS });
-                std.Thread.sleep(POLL_ERROR_BACKOFF_MS * std.time.ns_per_ms);
+                app_io.sleep(POLL_ERROR_BACKOFF_MS * std.time.ns_per_ms);
             };
         }
     }
@@ -416,7 +417,7 @@ pub const Poller = struct {
             break :blk try allocator.dupe(u8, "weixin_inbound");
         };
         defer allocator.free(save_dir);
-        std.fs.cwd().makePath(save_dir) catch |err| {
+        std.Io.Dir.cwd().createDirPath(app_io.io(), save_dir) catch |err| {
             std.debug.print("weixin media: makePath failed dir_len={d} err={}\n", .{ save_dir.len, err });
             try receipt.appendSlice(allocator, "收到文件，但无法创建保存目录，已忽略。");
             return .{ .handled = true, .any_saved = false };
@@ -629,7 +630,7 @@ pub const Poller = struct {
             self.followup_generation.load(.acquire) == generation and
             elapsed_ms < AI_REPLY_DEADLINE_MS)
         {
-            std.Thread.sleep(AI_REPLY_POLL_MS * std.time.ns_per_ms);
+            app_io.sleep(AI_REPLY_POLL_MS * std.time.ns_per_ms);
             elapsed_ms += AI_REPLY_POLL_MS;
 
             const progress = self.allocProgressText(job.baseline_transcript) catch continue;
@@ -713,8 +714,7 @@ pub const Poller = struct {
             else
                 progress_value.approval_tool;
             const clipped = clipUtf8(subject, 400);
-            const text = try std.fmt.allocPrint(
-                self.allocator,
+            const text = try self.allocator.print(
                 "⚠️ 副驾需要你确认是否执行：\n{s}\n\n回复 Y 同意 / N 拒绝。",
                 .{clipped},
             );
@@ -724,8 +724,7 @@ pub const Poller = struct {
             // The snapshot's Question section already lists the numbered options;
             // wrap it with the Chinese instruction the WeChat user reads.
             const clipped = clipUtf8(progress_value.question_text, 1200);
-            const text = try std.fmt.allocPrint(
-                self.allocator,
+            const text = try self.allocator.print(
                 "❓ 副驾想请你选择：\n{s}\n\n回复序号，或直接输入你的答案。",
                 .{clipped},
             );
@@ -758,11 +757,11 @@ fn appendFailureLine(allocator: std.mem.Allocator, receipt: *std.ArrayListUnmana
 
 fn writeFileAbsolute(path: []const u8, bytes: []const u8) !void {
     var file = if (std.fs.path.isAbsolute(path))
-        try std.fs.createFileAbsolute(path, .{})
+        try std.Io.Dir.createFileAbsolute(app_io.io(), path, .{})
     else
-        try std.fs.cwd().createFile(path, .{});
-    defer file.close();
-    try file.writeAll(bytes);
+        try std.Io.Dir.cwd().createFile(app_io.io(), path, .{});
+    defer file.close(app_io.io());
+    try file.writeStreamingAll(app_io.io(), bytes);
 }
 
 fn debugHash(bytes: []const u8) u64 {
@@ -771,7 +770,7 @@ fn debugHash(bytes: []const u8) u64 {
 }
 
 fn debugNowMs() i64 {
-    return std.time.milliTimestamp();
+    return app_io.milliTimestamp();
 }
 
 /// Decides when an AI follow-up should ping progress: a fixed, increasingly
@@ -1538,7 +1537,7 @@ const TmpDirControl = struct {
 test "pollerMediaAdapter downloads, saves under weixin_inbound, and builds receipt + prompt" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(t.allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", t.allocator);
     defer t.allocator.free(root);
 
     var client = DownloadFakeClient{ .plaintext = "PDF-CONTENT" };
@@ -1577,7 +1576,7 @@ test "pollerMediaAdapter downloads, saves under weixin_inbound, and builds recei
     // File written under <root>/weixin_inbound/report.pdf with decrypted content.
     const saved_path = try std.fs.path.join(t.allocator, &.{ root, "weixin_inbound", "report.pdf" });
     defer t.allocator.free(saved_path);
-    const data = try std.fs.cwd().readFileAlloc(t.allocator, saved_path, 1 << 20);
+    const data = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), saved_path, t.allocator, .limited(1 << 20));
     defer t.allocator.free(data);
     try t.expectEqualStrings("PDF-CONTENT", data);
     // Receipt and visible prompt name the file; model-only context has the path.

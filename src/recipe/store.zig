@@ -5,6 +5,7 @@
 //! `<config-dir>/recipes/<name>.json`. This module owns the pure logic and
 //! filesystem I/O: name sanitizing, listing, save/load, import. UI state lives
 //! in ui_state.zig / form_state.zig; restore lives in appwindow/tab.zig.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const session_persist = @import("../session_persist.zig");
 
@@ -64,7 +65,7 @@ pub fn recipePathForName(
     dir_path: []const u8,
     name: []const u8,
 ) ![]u8 {
-    const file_name = try std.fmt.allocPrint(allocator, "{s}.json", .{name});
+    const file_name = try allocator.print("{s}.json", .{name});
     defer allocator.free(file_name);
     return std.fs.path.join(allocator, &.{ dir_path, file_name });
 }
@@ -73,11 +74,11 @@ pub fn recipePathForName(
 /// sorted ascending by name. A missing directory yields an empty list.
 /// Caller frees with freeRecipeList.
 pub fn listRecipes(allocator: std.mem.Allocator, dir_path: []const u8) ![]RecipeInfo {
-    var dir = std.fs.cwd().openDir(dir_path, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), dir_path, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => return try allocator.alloc(RecipeInfo, 0),
         else => return err,
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
 
     var items: std.ArrayListUnmanaged(RecipeInfo) = .empty;
     errdefer {
@@ -89,7 +90,7 @@ pub fn listRecipes(allocator: std.mem.Allocator, dir_path: []const u8) ![]Recipe
     }
 
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .file) continue;
         if (entry.name.len == 0 or entry.name[0] == '.') continue; // hidden files (incl. ".json")
         if (!std.ascii.endsWithIgnoreCase(entry.name, ".json")) continue;
@@ -143,7 +144,7 @@ pub fn loadRecipe(
     allocator: std.mem.Allocator,
     path: []const u8,
 ) !std.json.Parsed(session_persist.Session) {
-    const bytes = try std.fs.cwd().readFileAlloc(allocator, path, MAX_RECIPE_BYTES);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_RECIPE_BYTES));
     defer allocator.free(bytes);
     var parsed = try session_persist.loadSessionFromString(allocator, bytes);
     session_persist.normalize(&parsed.value);
@@ -169,7 +170,7 @@ pub fn importRecipeBytes(
     const clean = sanitizeName(&buf, std.fs.path.stem(file_name)) orelse return error.InvalidName;
     const path = try recipePathForName(allocator, dir_path, clean);
     defer allocator.free(path);
-    std.fs.cwd().access(path, .{}) catch {
+    std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch {
         // Not there — good, import must not clobber an existing recipe.
         try session_persist.dumpSession(allocator, path, parsed.value);
         return try allocator.dupe(u8, clean);
@@ -183,7 +184,7 @@ pub fn deleteRecipe(allocator: std.mem.Allocator, dir_path: []const u8, name: []
     const clean = sanitizeName(&buf, name) orelse return error.InvalidName;
     const path = try recipePathForName(allocator, dir_path, clean);
     defer allocator.free(path);
-    try std.fs.cwd().deleteFile(path);
+    try std.Io.Dir.cwd().deleteFile(app_io.io(), path);
 }
 
 /// Restore-side degradation for recipes: a saved cwd may not exist on the
@@ -222,8 +223,8 @@ fn dropMissingLocalCwdsInNode(node: *session_persist.NodeSnap, dropped: *usize) 
 }
 
 fn dirExists(path: []const u8) bool {
-    var dir = std.fs.cwd().openDir(path, .{}) catch return false;
-    dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), path, .{}) catch return false;
+    dir.close(app_io.io());
     return true;
 }
 
@@ -249,7 +250,7 @@ test "sanitizeName rejects empty, long, dotted and control-char names" {
     try std.testing.expect(sanitizeName(&buf, ".") == null);
     try std.testing.expect(sanitizeName(&buf, "..") == null);
     try std.testing.expect(sanitizeName(&buf, "trail.") == null);
-    try std.testing.expect(sanitizeName(&buf, "a" ** (NAME_MAX + 1)) == null);
+    try std.testing.expect(sanitizeName(&buf, @import("../test_data.zig").repeat("a", NAME_MAX + 1)) == null);
     try std.testing.expect(sanitizeName(&buf, "bad\x07name") == null);
 }
 
@@ -275,7 +276,7 @@ test "saveRecipe then loadRecipe round-trips a session" {
     const allocator = std.testing.allocator;
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
-    const dir_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir_path);
 
     const leaf = session_persist.NodeSnap{ .leaf = .{ .surface = .{ .local_shell = .{
@@ -299,7 +300,7 @@ test "saveRecipe rejects an invalid name" {
     const allocator = std.testing.allocator;
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
-    const dir_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir_path);
 
     var tabs = [_]session_persist.TabSnap{.{ .tree = .{ .leaf = .{} } }};
@@ -311,13 +312,13 @@ test "listRecipes returns stems sorted, ignoring non-json files" {
     const allocator = std.testing.allocator;
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
-    const dir_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir_path);
 
-    try tmpdir.dir.writeFile(.{ .sub_path = "beta.json", .data = "{}" });
-    try tmpdir.dir.writeFile(.{ .sub_path = "alpha.json", .data = "{}" });
-    try tmpdir.dir.writeFile(.{ .sub_path = "notes.txt", .data = "not a recipe" });
-    try tmpdir.dir.writeFile(.{ .sub_path = ".json", .data = "{}" }); // hidden — skipped
+    try tmpdir.dir.writeFile(app_io.io(), .{ .sub_path = "beta.json", .data = "{}" });
+    try tmpdir.dir.writeFile(app_io.io(), .{ .sub_path = "alpha.json", .data = "{}" });
+    try tmpdir.dir.writeFile(app_io.io(), .{ .sub_path = "notes.txt", .data = "not a recipe" });
+    try tmpdir.dir.writeFile(app_io.io(), .{ .sub_path = ".json", .data = "{}" }); // hidden — skipped
 
     const items = try listRecipes(allocator, dir_path);
     defer freeRecipeList(allocator, items);
@@ -338,22 +339,22 @@ test "loadRecipe tolerates corrupt JSON with an error, not a .bak rename" {
     const allocator = std.testing.allocator;
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
-    const dir_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir_path);
-    try tmpdir.dir.writeFile(.{ .sub_path = "broken.json", .data = "{ not json" });
+    try tmpdir.dir.writeFile(app_io.io(), .{ .sub_path = "broken.json", .data = "{ not json" });
 
     const path = try std.fs.path.join(allocator, &.{ dir_path, "broken.json" });
     defer allocator.free(path);
     try std.testing.expectError(error.SyntaxError, loadRecipe(allocator, path));
     // The file must still be there under its original name.
-    try std.fs.cwd().access(path, .{});
+    try std.Io.Dir.cwd().access(app_io.io(), path, .{});
 }
 
 test "importRecipeBytes stores valid bytes and rejects duplicates and junk" {
     const allocator = std.testing.allocator;
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
-    const dir_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir_path);
 
     const doc =
@@ -382,7 +383,7 @@ test "dropMissingLocalCwds nulls nonexistent directories only" {
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
     const allocator = std.testing.allocator;
-    const existing = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const existing = try tmpdir.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(existing);
 
     var tabs = [_]session_persist.TabSnap{

@@ -1,14 +1,15 @@
 //! wispterm-filetool — tiny remote-side helper for WispTerm SSH file edits.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const remote_filetool = @import("agent/remote_filetool.zig");
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(context: std.process.Init) !void {
+    app_io.init(context);
+    const allocator = context.gpa;
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    var args_arena = std.heap.ArenaAllocator.init(allocator);
+    defer args_arena.deinit();
+    const args = try app_io.args().toSlice(args_arena.allocator());
 
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
         try stdoutAll(USAGE);
@@ -19,8 +20,8 @@ pub fn main() !void {
         std.process.exit(2);
     };
 
-    var stdin = std.fs.File.stdin();
-    const request = stdin.readToEndAlloc(allocator, remote_filetool.max_request_bytes) catch {
+    const stdin = std.Io.File.stdin();
+    const request = app_io.readToEndAlloc(stdin, allocator, remote_filetool.max_request_bytes) catch {
         try stdoutAll("error BadRequest\n");
         std.process.exit(1);
     };
@@ -54,11 +55,11 @@ fn parseArgs(args: []const []const u8) ?ParsedArgs {
 }
 
 fn stdoutAll(s: []const u8) !void {
-    try std.fs.File.stdout().deprecatedWriter().writeAll(s);
+    try std.Io.File.stdout().writeStreamingAll(app_io.io(), s);
 }
 
 fn stderrAll(s: []const u8) !void {
-    try std.fs.File.stderr().deprecatedWriter().writeAll(s);
+    try std.Io.File.stderr().writeStreamingAll(app_io.io(), s);
 }
 
 const USAGE =

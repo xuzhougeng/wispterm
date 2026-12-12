@@ -8,7 +8,7 @@ pub fn truncateOwned(allocator: std.mem.Allocator, settings: AgentSettings, text
     const limit = settings.output_limit;
     if (text.len <= limit) return text;
     errdefer allocator.free(text); // owned: must not leak when allocPrint fails
-    const truncated = try std.fmt.allocPrint(allocator, "{s}\n...[truncated to {d} bytes]", .{ text[0..limit], limit });
+    const truncated = try allocator.print("{s}\n...[truncated to {d} bytes]", .{ text[0..limit], limit });
     allocator.free(text);
     return truncated;
 }
@@ -22,13 +22,13 @@ pub fn truncateTailOwned(allocator: std.mem.Allocator, settings: AgentSettings, 
     if (text.len <= limit) return text;
     errdefer allocator.free(text); // owned: must not leak when allocPrint fails
     const tail = text[text.len - limit ..];
-    const truncated = try std.fmt.allocPrint(allocator, "...[older output truncated to {d} bytes]\n{s}", .{ limit, tail });
+    const truncated = try allocator.print("...[older output truncated to {d} bytes]\n{s}", .{ limit, tail });
     allocator.free(text);
     return truncated;
 }
 
 pub fn deniedResult(allocator: std.mem.Allocator, command: []const u8, reason: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "DENIED by operator (reason: {s})\ncommand: {s}", .{ reason, command });
+    return allocator.print("DENIED by operator (reason: {s})\ncommand: {s}", .{ reason, command });
 }
 
 test "truncateTailOwned keeps the tail and marks the dropped head" {

@@ -6,6 +6,7 @@
 //! self-throttles to a real check every 60s. All state here is module-level
 //! and owned by this file alone (not part of session.zig's g_* guarded
 //! group) since nothing else touches it.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const atomic_file = @import("../platform/atomic_file.zig");
 const ai_types = @import("../terminal_agents/sessions/types.zig");
@@ -36,7 +37,7 @@ fn startupDelayMs() i64 {
     return v;
 }
 fn readStartupDelayOverride() i64 {
-    const env = std.process.getEnvVarOwned(std.heap.page_allocator, "WISPTERM_MEMORY_DIGEST_STARTUP_DELAY_MS") catch return STARTUP_DELAY_MS;
+    const env = app_io.environ().getAlloc(std.heap.page_allocator, "WISPTERM_MEMORY_DIGEST_STARTUP_DELAY_MS") catch return STARTUP_DELAY_MS;
     defer std.heap.page_allocator.free(env);
     return std.fmt.parseInt(i64, env, 10) catch STARTUP_DELAY_MS;
 }
@@ -79,7 +80,7 @@ pub const ProgressSnapshot = struct {
     prompt_tokens: u64 = 0,
     completion_tokens: u64 = 0,
     detail_len: usize = 0,
-    detail_buf: [UI_DETAIL_MAX]u8 = [_]u8{0} ** UI_DETAIL_MAX,
+    detail_buf: [UI_DETAIL_MAX]u8 = @splat(0),
 
     pub fn detail(self: *const ProgressSnapshot) []const u8 {
         return self.detail_buf[0..self.detail_len];
@@ -90,13 +91,13 @@ pub const ProgressSnapshot = struct {
 
 var g_settings_arena: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(std.heap.page_allocator);
 var g_settings: Settings = .{};
-var g_state_mutex: std.Thread.Mutex = .{};
+var g_state_mutex: app_io.Mutex = .{};
 var g_thread: ?std.Thread = null;
 var g_in_flight: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 var g_last_tick_check_ms: i64 = 0;
 var g_app_started_ms: ?i64 = null;
 var g_shutting_down: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
-var g_progress_mutex: std.Thread.Mutex = .{};
+var g_progress_mutex: app_io.Mutex = .{};
 var g_progress: ProgressSnapshot = .{};
 var g_progress_ctx: u8 = 0;
 
@@ -137,7 +138,7 @@ pub fn tick(gpa: std.mem.Allocator) void {
     g_state_mutex.lock();
     defer g_state_mutex.unlock();
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     if (g_app_started_ms == null) g_app_started_ms = now_ms;
 
     if (!g_settings.enabled) return;
@@ -186,7 +187,7 @@ pub fn runNow(gpa: std.mem.Allocator) void {
         g_thread = null;
     }
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     const tz_offset_seconds = time_mod.localOffsetSeconds();
     spawnRun(gpa, now_ms, tz_offset_seconds, true);
 }
@@ -285,7 +286,7 @@ pub fn shouldRun(now_ms: i64, tz_offset_seconds: i32, run_after_minutes: u16, la
 }
 
 pub fn loadLastRun(gpa: std.mem.Allocator, path: []const u8) LastRun {
-    const bytes = std.fs.cwd().readFileAlloc(gpa, path, MAX_LAST_RUN_BYTES) catch return .{};
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, gpa, .limited(MAX_LAST_RUN_BYTES)) catch return .{};
     defer gpa.free(bytes);
     const parsed = std.json.parseFromSlice(LastRun, gpa, bytes, .{
         .ignore_unknown_fields = true,
@@ -525,7 +526,7 @@ fn markRanToday(gpa: std.mem.Allocator, now_ms: i64, tz_offset_seconds: i32) voi
     defer gpa.free(memory_root);
     const state_dir = std.fs.path.join(gpa, &.{ memory_root, "state" }) catch return;
     defer gpa.free(state_dir);
-    std.fs.cwd().makePath(state_dir) catch {};
+    std.Io.Dir.cwd().createDirPath(app_io.io(), state_dir) catch {};
     const path = std.fs.path.join(gpa, &.{ state_dir, "last_run.json" }) catch return;
     defer gpa.free(path);
 
@@ -625,7 +626,7 @@ test "memory_digest_scheduler: LastRun save/load roundtrip and corrupt-file fall
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir_path);
     const path = try std.fs.path.join(allocator, &.{ dir_path, "last_run.json" });
     defer allocator.free(path);
@@ -640,7 +641,7 @@ test "memory_digest_scheduler: LastRun save/load roundtrip and corrupt-file fall
     try std.testing.expectEqual(@as(u32, 20260601), loaded.date_key);
 
     // Corrupt file -> empty default, not an error.
-    try tmp.dir.writeFile(.{ .sub_path = "last_run.json", .data = "{\"schema_version\":1,\"date_k" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "last_run.json", .data = "{\"schema_version\":1,\"date_k" });
     const corrupt = loadLastRun(allocator, path);
     try std.testing.expectEqual(@as(u32, 0), corrupt.date_key);
 }

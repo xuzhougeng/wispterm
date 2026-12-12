@@ -5,6 +5,7 @@
 //! adding another mutable field to AppWindow while still making the expensive
 //! phases independently measurable.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const render_diagnostics = @import("../render_diagnostics.zig");
 
@@ -65,12 +66,12 @@ pub fn beginFrame() void {
 }
 
 pub fn beginStage() i128 {
-    return if (g_current != null) std.time.nanoTimestamp() else 0;
+    return if (g_current != null) std.Io.Timestamp.now(app_io.io(), .real).toNanoseconds() else 0;
 }
 
 pub fn endStage(stage: Stage, started_ns: i128) void {
     if (started_ns == 0) return;
-    const elapsed = std.time.nanoTimestamp() - started_ns;
+    const elapsed = std.Io.Timestamp.now(app_io.io(), .real).toNanoseconds() - started_ns;
     const elapsed_ns: u64 = if (elapsed > 0) @intCast(elapsed) else 0;
     const sample = if (g_current) |*value| value else return;
     switch (stage) {
@@ -88,7 +89,7 @@ pub fn finishFrame() void {
     g_current = null;
     g_aggregate.add(sample);
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     if (g_last_report_ms == 0) g_last_report_ms = now_ms;
     if (now_ms - g_last_report_ms < 1000) return;
 

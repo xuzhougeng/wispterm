@@ -66,8 +66,8 @@ pub const Scope = enum {
     skill_center,
 
     pub fn parse(value: []const u8) ?Scope {
-        inline for (std.meta.fields(Scope)) |field| {
-            if (nameEql(value, field.name)) return @enumFromInt(field.value);
+        inline for (@typeInfo(Scope).@"enum".field_names) |field_name| {
+            if (nameEql(value, field_name)) return @field(Scope, field_name);
         }
         return null;
     }
@@ -162,8 +162,8 @@ pub const Action = enum {
     skill_center_select_all,
 
     pub fn parse(value: []const u8) ?Action {
-        inline for (std.meta.fields(Action)) |field| {
-            if (nameEql(value, field.name)) return @enumFromInt(field.value);
+        inline for (@typeInfo(Action).@"enum".field_names) |field_name| {
+            if (nameEql(value, field_name)) return @field(Action, field_name);
         }
         return null;
     }
@@ -363,8 +363,8 @@ pub fn parseTrigger(value: []const u8) !Trigger {
 }
 
 pub fn formatTrigger(trigger: Trigger, buf: []u8) ![]const u8 {
-    var stream = std.io.fixedBufferStream(buf);
-    const writer = stream.writer();
+    var stream = std.Io.Writer.fixed(buf);
+    const writer = &stream;
 
     if (trigger.mods.ctrl) try writer.writeAll("Ctrl+");
     if (trigger.mods.shift) try writer.writeAll("Shift+");
@@ -372,7 +372,7 @@ pub fn formatTrigger(trigger: Trigger, buf: []u8) ![]const u8 {
     if (trigger.mods.win) try writer.writeAll(if (builtin.target.os.tag == .macos) "Cmd+" else "Win+");
     try writeKeyLabel(writer, trigger.key_code);
 
-    return stream.getWritten();
+    return stream.buffered();
 }
 
 pub fn formatActionShortcut(set: *const Set, action: Action, buf: []u8) ?[]const u8 {

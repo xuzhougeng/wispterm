@@ -6,6 +6,7 @@
 //! TLS connect (std.http.Client.connect + ca_bundle.rescan) is the CALLER's job
 //! (M2.7 longconn). This module only does handshake + framing on an already-connected
 //! *std.http.Client.Connection.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 // ===================== Public URL helpers =====================
@@ -51,7 +52,7 @@ pub fn stripQuery(url: []const u8) []const u8 {
 /// (auth is in the URL query string).
 pub fn handshake(conn: *std.http.Client.Connection, host: []const u8, path_query: []const u8) !void {
     var key_bytes: [16]u8 = undefined;
-    std.crypto.random.bytes(&key_bytes);
+    app_io.io().random(&key_bytes);
     var key_b64: [24]u8 = undefined;
     _ = std.base64.standard.Encoder.encode(&key_b64, &key_bytes);
 
@@ -113,7 +114,7 @@ pub const Conn = struct {
     /// writer concurrently; without this lock their frames interleave on the
     /// wire and rng has a data race. The chokepoint lives here so every write
     /// path is covered — callers need no external lock.
-    send_mu: std.Thread.Mutex = .{},
+    send_mu: app_io.Mutex = .{},
 
     /// Write one masked binary frame (client->server frames MUST be masked).
     pub fn writeBinary(self: *Conn, payload: []const u8) !void {

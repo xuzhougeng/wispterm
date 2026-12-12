@@ -2,6 +2,7 @@
 ///
 /// The app layer resolves WispTerm's config path. The platform layer owns the
 /// OS-specific directory notification backend.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const Config = @import("config.zig");
 const platform_config_watcher = @import("platform/config_watcher.zig");
@@ -73,7 +74,7 @@ pub fn initForPath(allocator: std.mem.Allocator, config_path: []const u8) ?Confi
 /// picked up at once).
 pub fn hasChanged(self: *ConfigWatcher) bool {
     const dir_event = self.watcher.hasChanged();
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (!shouldStat(dir_event, now, self.last_stat_ms, self.stat_interval_ms)) return false;
     self.last_stat_ms = now;
     const next_mtime = configMtime(self.config_path);
@@ -88,8 +89,8 @@ pub fn deinit(self: *ConfigWatcher) void {
 }
 
 fn configMtime(path: []const u8) ?i128 {
-    const stat = std.fs.cwd().statFile(path) catch return null;
-    return stat.mtime;
+    const stat = std.Io.Dir.cwd().statFile(app_io.io(), path, .{}) catch return null;
+    return stat.mtime.toNanoseconds();
 }
 
 /// Pure decision for `hasChanged`: stat on a directory event, or once the
@@ -134,12 +135,12 @@ test "config watcher detects in-place rewrite of existing config file" {
     defer tmp.cleanup();
 
     {
-        const f = try tmp.dir.createFile("config", .{});
-        try f.writeAll("font-size = 16\n");
-        f.close();
+        const f = try tmp.dir.createFile(app_io.io(), "config", .{});
+        try f.writeStreamingAll(app_io.io(), "font-size = 16\n");
+        f.close(app_io.io());
     }
 
-    const dir_path = try tmp.dir.realpathAlloc(testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", testing.allocator);
     defer testing.allocator.free(dir_path);
     // initForPath takes ownership of this slice (frees it on failure or in deinit).
     const file_path = try std.fs.path.join(testing.allocator, &.{ dir_path, "config" });
@@ -155,11 +156,11 @@ test "config watcher detects in-place rewrite of existing config file" {
     try testing.expect(!watcher.hasChanged());
 
     // Advance mtime, then truncate-rewrite the SAME file in place.
-    std.Thread.sleep(20 * std.time.ns_per_ms);
+    app_io.sleep(20 * std.time.ns_per_ms);
     {
-        const f = try tmp.dir.createFile("config", .{ .truncate = true });
-        try f.writeAll("font-size = 24\n");
-        f.close();
+        const f = try tmp.dir.createFile(app_io.io(), "config", .{ .truncate = true });
+        try f.writeStreamingAll(app_io.io(), "font-size = 24\n");
+        f.close(app_io.io());
     }
 
     try testing.expect(watcher.hasChanged());

@@ -130,7 +130,7 @@ test "State: append, key, backspace, reset" {
 
 test "State: append truncates at KEY_FIELD_MAX without overflow" {
     var s = State{};
-    const big = "x" ** (KEY_FIELD_MAX + 40);
+    const big = @import("../../test_data.zig").repeat("x", KEY_FIELD_MAX + 40);
     s.append(big);
     try std.testing.expectEqual(KEY_FIELD_MAX, s.key().len);
 }

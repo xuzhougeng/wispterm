@@ -6,6 +6,7 @@
 //! The config-parse + schema-extract helpers below are std-only; `discover`
 //! additionally pulls the MCP client + tool-spec types, so the whole module is
 //! exercised via the fast suite (`zig build test`).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const mcp_client = @import("../agent_tools/mcp_client.zig");
@@ -127,21 +128,21 @@ pub fn writeServersConfig(allocator: std.mem.Allocator, servers: []const ServerC
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var root = std.json.ObjectMap.init(aa);
-    var servers_obj = std.json.ObjectMap.init(aa);
+    var root: std.json.ObjectMap = .empty;
+    var servers_obj: std.json.ObjectMap = .empty;
     for (servers) |s| {
-        var entry = std.json.ObjectMap.init(aa);
-        try entry.put("command", .{ .string = s.command });
+        var entry: std.json.ObjectMap = .empty;
+        try entry.put(aa, "command", .{ .string = s.command });
         var arr = std.json.Array.init(aa);
         for (s.args) |arg| try arr.append(.{ .string = arg });
-        try entry.put("args", .{ .array = arr });
-        if (!s.enabled) try entry.put("enabled", .{ .bool = false });
-        try servers_obj.put(s.name, .{ .object = entry });
+        try entry.put(aa, "args", .{ .array = arr });
+        if (!s.enabled) try entry.put(aa, "enabled", .{ .bool = false });
+        try servers_obj.put(aa, s.name, .{ .object = entry });
     }
-    try root.put("mcpServers", .{ .object = servers_obj });
+    try root.put(aa, "mcpServers", .{ .object = servers_obj });
 
     const body = try std.json.Stringify.valueAlloc(aa, std.json.Value{ .object = root }, .{});
-    return std.fmt.allocPrint(allocator, "{s}\n", .{body});
+    return allocator.print("{s}\n", .{body});
 }
 
 test "parseServersConfig returns empty for a missing key or malformed json" {
@@ -191,7 +192,7 @@ test "writeServersConfig with no servers is an empty mcpServers object" {
 pub fn loadConfigFile(allocator: std.mem.Allocator) ![]ServerConfig {
     const path = try platform_dirs.pathInConfigDir(allocator, "mcp.json");
     defer allocator.free(path);
-    const bytes = std.fs.cwd().readFileAlloc(allocator, path, MAX_MCP_CONFIG_BYTES) catch
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_MCP_CONFIG_BYTES)) catch
         return allocator.alloc(ServerConfig, 0);
     defer allocator.free(bytes);
     return parseServersConfig(allocator, bytes);
@@ -231,12 +232,12 @@ const CONFIG_TEMPLATE =
 pub fn ensureConfigFile(allocator: std.mem.Allocator) !void {
     const path = try configPath(allocator);
     defer allocator.free(path);
-    if (std.fs.cwd().access(path, .{})) |_| {
+    if (std.Io.Dir.cwd().access(app_io.io(), path, .{})) |_| {
         return; // already there — never clobber the user's file
     } else |_| {}
     const dir = try platform_dirs.configDir(allocator);
     defer allocator.free(dir);
-    std.fs.cwd().makePath(dir) catch {};
+    std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch {};
     try atomic_file.writeFileReplaceSafe(path, CONFIG_TEMPLATE);
 }
 
@@ -244,7 +245,7 @@ test "saveConfigFile then loadConfigFile round-trips via the config dir" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -264,7 +265,7 @@ test "ensureConfigFile writes a valid template only when absent" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -289,7 +290,7 @@ test "loadConfigFile returns empty when the file is absent" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -585,9 +586,9 @@ pub fn deinitCache(allocator: std.mem.Allocator) void {
 
 const MAX_ACTIVATED = 32;
 const MAX_ACT_NAME = 64;
-var g_act_mutex: std.Thread.Mutex = .{};
+var g_act_mutex: app_io.Mutex = .{};
 var g_act_names: [MAX_ACTIVATED][MAX_ACT_NAME]u8 = undefined;
-var g_act_lens: [MAX_ACTIVATED]usize = [_]usize{0} ** MAX_ACTIVATED;
+var g_act_lens: [MAX_ACTIVATED]usize = @splat(0);
 var g_act_count: usize = 0;
 
 /// Mark a server's tools as advertised. Idempotent. False when the slot table
@@ -860,7 +861,7 @@ test "reloadCache builds specs from the disk catalog without spawning" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -906,7 +907,7 @@ test "reloadCache treats a hash-mismatched catalog entry as undiscovered" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -926,7 +927,7 @@ test "ensureCacheFresh reloads after a generation bump" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -948,7 +949,7 @@ test "activation filters cloneActivatedSpecs and inactiveDigest" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);
@@ -1007,7 +1008,7 @@ test "inactiveDigest marks an undiscovered server" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     platform_dirs.setTestConfigDirOverride(dir_path);
     defer platform_dirs.setTestConfigDirOverride(null);

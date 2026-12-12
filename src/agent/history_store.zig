@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const agent_history = @import("history.zig");
 const platform_dirs = @import("../platform/dirs.zig");
@@ -15,10 +16,10 @@ pub const MetaStore = struct {
     pub fn open(allocator: std.mem.Allocator, dir_in: []const u8) !MetaStore {
         var self = MetaStore{ .allocator = allocator, .dir = try allocator.dupe(u8, dir_in) };
         errdefer self.deinit();
-        try std.fs.cwd().makePath(self.dir);
+        try std.Io.Dir.cwd().createDirPath(app_io.io(), self.dir);
         const sessions = try self.sessionsDirPath(allocator);
         defer allocator.free(sessions);
-        try std.fs.cwd().makePath(sessions);
+        try std.Io.Dir.cwd().createDirPath(app_io.io(), sessions);
         if (try self.loadIndexFromDisk()) return self;
 
         // Complete (or start) migration before trusting on-disk session files: a
@@ -116,7 +117,7 @@ pub const MetaStore = struct {
         }
         const path = try self.sessionFilePath(allocator, session_id);
         defer allocator.free(path);
-        const bytes = std.fs.cwd().readFileAlloc(allocator, path, MAX_INDEX_BYTES) catch |err| switch (err) {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_INDEX_BYTES)) catch |err| switch (err) {
             error.FileNotFound => return null,
             else => return null,
         };
@@ -157,7 +158,7 @@ pub const MetaStore = struct {
     fn loadIndexFromDisk(self: *MetaStore) !bool {
         const path = try self.indexPath(self.allocator);
         defer self.allocator.free(path);
-        const bytes = std.fs.cwd().readFileAlloc(self.allocator, path, MAX_INDEX_BYTES) catch |err| switch (err) {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, self.allocator, .limited(MAX_INDEX_BYTES)) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => return false,
         };
@@ -180,7 +181,7 @@ pub const MetaStore = struct {
         const idx = self.entryIndex(session_id) orelse return false;
         if (self.sessionFilePath(self.allocator, session_id)) |path| {
             defer self.allocator.free(path);
-            std.fs.cwd().deleteFile(path) catch {};
+            std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
         } else |_| {}
         var removed = self.entries.orderedRemove(idx);
         agent_history.freeOwnedIndexEntry(self.allocator, &removed);
@@ -195,16 +196,16 @@ pub const MetaStore = struct {
     fn rebuildIndexFromSessions(self: *MetaStore) !void {
         const sessions = try self.sessionsDirPath(self.allocator);
         defer self.allocator.free(sessions);
-        var dir = std.fs.cwd().openDir(sessions, .{ .iterate = true }) catch |err| switch (err) {
+        var dir = std.Io.Dir.cwd().openDir(app_io.io(), sessions, .{ .iterate = true }) catch |err| switch (err) {
             error.FileNotFound => return,
             else => return err,
         };
-        defer dir.close();
+        defer dir.close(app_io.io());
         var it = dir.iterate();
-        while (try it.next()) |ent| {
+        while (try it.next(app_io.io())) |ent| {
             if (ent.kind != .file) continue;
             if (!std.mem.endsWith(u8, ent.name, ".json")) continue;
-            const bytes = dir.readFileAlloc(self.allocator, ent.name, agent_history.MAX_SESSION_BYTES) catch continue;
+            const bytes = dir.readFileAlloc(app_io.io(), ent.name, self.allocator, .limited(agent_history.MAX_SESSION_BYTES)) catch continue;
             defer self.allocator.free(bytes);
             var rec = agent_history.recordFromJson(self.allocator, bytes) catch continue;
             defer agent_history.freeOwnedRecord(self.allocator, &rec);
@@ -220,7 +221,7 @@ pub const MetaStore = struct {
     fn migrateLegacy(self: *MetaStore) !bool {
         const legacy = try agent_history.defaultPath(self.allocator);
         defer self.allocator.free(legacy);
-        const bytes = std.fs.cwd().readFileAlloc(self.allocator, legacy, MIGRATION_MAX_BYTES) catch |err| switch (err) {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), legacy, self.allocator, .limited(MIGRATION_MAX_BYTES)) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => return err,
         };
@@ -238,9 +239,9 @@ pub const MetaStore = struct {
         }
         self.index_dirty = true;
         try self.flush();
-        const bak = try std.fmt.allocPrint(self.allocator, "{s}.bak", .{legacy});
+        const bak = try self.allocator.print("{s}.bak", .{legacy});
         defer self.allocator.free(bak);
-        std.fs.cwd().rename(legacy, bak) catch |err| {
+        std.Io.Dir.cwd().rename(legacy, .cwd(), bak, app_io.io()) catch |err| {
             std.log.scoped(.agent_history).warn("legacy history rename to .bak failed: {}", .{err});
         };
         return true;
@@ -251,7 +252,7 @@ test "MetaStore: open empty dir yields no rows" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     var store = try MetaStore.open(allocator, root);
     defer store.deinit();
@@ -264,7 +265,7 @@ test "MetaStore: upsert is visible via rows and clone before flush (pending)" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     var store = try MetaStore.open(allocator, root);
     defer store.deinit();
@@ -297,7 +298,7 @@ test "MetaStore: flush writes files and index, reopen reads cold from disk" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     {
         var store = try MetaStore.open(allocator, root);
@@ -334,7 +335,7 @@ test "MetaStore: delete removes entry, pending and on-disk file" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     var store = try MetaStore.open(allocator, root);
     defer store.deinit();
@@ -369,7 +370,7 @@ test "MetaStore: rebuilds index from session files when index missing/corrupt; s
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     {
         var store = try MetaStore.open(allocator, root);
@@ -393,8 +394,8 @@ test "MetaStore: rebuilds index from session files when index missing/corrupt; s
         }
         try store.flush();
     }
-    try tmp.dir.deleteFile("index.json");
-    try tmp.dir.writeFile(.{ .sub_path = "sessions/broken.json", .data = "{ not json" });
+    try tmp.dir.deleteFile(app_io.io(), "index.json");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "sessions/broken.json", .data = "{ not json" });
     var rebuilt = try MetaStore.open(allocator, root);
     defer rebuilt.deinit();
     const rows = try rebuilt.buildRows(allocator);
@@ -406,7 +407,7 @@ test "MetaStore: completes an interrupted migration when legacy file still prese
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
     defer platform_dirs.clearTestConfigDirForCurrentThread();
@@ -437,7 +438,7 @@ test "MetaStore: completes an interrupted migration when legacy file still prese
 
     // Simulate a crashed migration: a partial sessions/ dir (only old-1 written),
     // NO index.json, legacy file still present.
-    try tmp.dir.makePath("agent-history/sessions");
+    try tmp.dir.createDirPath(app_io.io(), "agent-history/sessions");
     {
         var one = agent_history.Store.init(allocator);
         defer one.deinit();
@@ -458,7 +459,7 @@ test "MetaStore: completes an interrupted migration when legacy file still prese
         });
         const json = try agent_history.recordToJson(allocator, one.records.items[0]);
         defer allocator.free(json);
-        try tmp.dir.writeFile(.{ .sub_path = "agent-history/sessions/old-1.json", .data = json });
+        try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "agent-history/sessions/old-1.json", .data = json });
     }
 
     const dir = try platform_dirs.agentHistoryDir(allocator);
@@ -473,7 +474,7 @@ test "MetaStore: completes an interrupted migration when legacy file still prese
     // Legacy file renamed to .bak (migration finished).
     const legacy_path = try agent_history.defaultPath(allocator);
     defer allocator.free(legacy_path);
-    const legacy_exists = if (std.fs.cwd().access(legacy_path, .{})) |_| true else |_| false;
+    const legacy_exists = if (std.Io.Dir.cwd().access(app_io.io(), legacy_path, .{})) |_| true else |_| false;
     try std.testing.expect(!legacy_exists);
 }
 
@@ -481,7 +482,7 @@ test "MetaStore: migrates legacy single file to dir layout, idempotently, keeps 
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
     defer platform_dirs.clearTestConfigDirForCurrentThread();
@@ -530,11 +531,11 @@ test "MetaStore: migrates legacy single file to dir layout, idempotently, keeps 
     try std.testing.expectEqual(@as(usize, 2), rows.len);
     const legacy_path = try agent_history.defaultPath(allocator);
     defer allocator.free(legacy_path);
-    const legacy_exists = if (std.fs.cwd().access(legacy_path, .{})) |_| true else |_| false;
+    const legacy_exists = if (std.Io.Dir.cwd().access(app_io.io(), legacy_path, .{})) |_| true else |_| false;
     try std.testing.expect(!legacy_exists);
-    const bak_path = try std.fmt.allocPrint(allocator, "{s}.bak", .{legacy_path});
+    const bak_path = try allocator.print("{s}.bak", .{legacy_path});
     defer allocator.free(bak_path);
-    const bak_exists = if (std.fs.cwd().access(bak_path, .{})) |_| true else |_| false;
+    const bak_exists = if (std.Io.Dir.cwd().access(app_io.io(), bak_path, .{})) |_| true else |_| false;
     try std.testing.expect(bak_exists);
     var rec = (try store.cloneRecordBySessionId(allocator, "old-1")) orelse return error.Missing;
     defer agent_history.freeOwnedRecord(allocator, &rec);

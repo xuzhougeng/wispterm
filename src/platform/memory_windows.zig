@@ -2,7 +2,7 @@ const std = @import("std");
 
 const windows = std.os.windows;
 const DWORD = windows.DWORD;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 const HANDLE = windows.HANDLE;
 
 const PROCESS_MEMORY_COUNTERS_EX = extern struct {

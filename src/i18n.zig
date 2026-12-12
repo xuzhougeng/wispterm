@@ -1,5 +1,6 @@
 //! UI 文案国际化（i18n）核心：扁平字段目录 + 当前语言。
 //! 设计见 docs/superpowers/specs/2026-06-01-i18n-infrastructure-design.md
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const command_center_state = @import("command/center_state.zig");
@@ -1082,7 +1083,7 @@ extern "kernel32" fn GetUserDefaultUILanguage() callconv(.winapi) u16;
 pub fn detectSystemLang(allocator: std.mem.Allocator) Lang {
     const vars = [_][]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" };
     for (vars) |name| {
-        const val = std.process.getEnvVarOwned(allocator, name) catch |err| switch (err) {
+        const val = app_io.environ().getAlloc(allocator, name) catch |err| switch (err) {
             error.OutOfMemory => return .en, // allocator exhausted; safe fallback
             else => continue, // missing var / invalid encoding → try next
         };

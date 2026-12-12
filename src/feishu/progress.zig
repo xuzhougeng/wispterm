@@ -18,6 +18,7 @@
 //! Security: SendSink is called with chat_id only — no token/secret is logged
 //! or stored here.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const reply_progress = @import("../chatops/reply_progress.zig");
 const controller = @import("controller.zig");
@@ -179,7 +180,7 @@ pub const ProgressWorker = struct {
     stop_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     thread: ?std.Thread = null,
 
-    mu: std.Thread.Mutex = .{},
+    mu: app_io.Mutex = .{},
     episode: Episode = .{},
     // Serializes ALL latestTranscript() callers in this channel. latestTranscript
     // returns a single process-global buffer (chatops_bridge
@@ -190,7 +191,7 @@ pub const ProgressWorker = struct {
     // SAME mutex — otherwise a route-path latestTranscript on the longconn thread
     // would free the buffer the worker is reading. (Mirrors weixin transcript_mutex,
     // which wraps both its baseline and followup-poll call sites.)
-    transcript_mu: std.Thread.Mutex = .{},
+    transcript_mu: app_io.Mutex = .{},
 
     /// Start the single worker thread. Safe to call once; idempotent if
     /// already running.
@@ -241,7 +242,7 @@ pub const ProgressWorker = struct {
         const baseline_owned = try self.allocator.dupe(u8, baseline);
         errdefer self.allocator.free(baseline_owned);
 
-        const deadline = std.time.milliTimestamp() + @as(i64, EPISODE_DEADLINE_MS);
+        const deadline = app_io.milliTimestamp() + @as(i64, EPISODE_DEADLINE_MS);
 
         self.mu.lock();
         defer self.mu.unlock();
@@ -288,7 +289,7 @@ pub const ProgressWorker = struct {
         // Wait until an episode becomes active.
         // Short sleep to avoid spinning.
         if (!self.hasActiveEpisode()) {
-            std.Thread.sleep(STEP_MS * std.time.ns_per_ms);
+            app_io.sleep(STEP_MS * std.time.ns_per_ms);
             return;
         }
 
@@ -332,7 +333,7 @@ pub const ProgressWorker = struct {
         };
 
         while (!self.stop_requested.load(.acquire)) {
-            std.Thread.sleep(STEP_MS * std.time.ns_per_ms);
+            app_io.sleep(STEP_MS * std.time.ns_per_ms);
             steps_since_poll += 1;
 
             // Check for cancellation (new episode or stop_followup).
@@ -363,7 +364,7 @@ pub const ProgressWorker = struct {
             }
 
             // Check deadline.
-            if (std.time.milliTimestamp() > snap.deadline_ms) {
+            if (app_io.milliTimestamp() > snap.deadline_ms) {
                 log.debug("progress: episode deadline gen={d}", .{gen});
                 self.allocator.free(snap.chat_id);
                 self.allocator.free(snap.baseline);
@@ -456,7 +457,7 @@ pub const ProgressWorker = struct {
                             const labels: ?[]const []const u8 = blk: {
                                 var l = std.ArrayListUnmanaged([]const u8).initCapacity(a, count) catch break :blk null;
                                 for (0..count) |i| {
-                                    const label = std.fmt.allocPrint(a, "{d}", .{i + 1}) catch break :blk null;
+                                    const label = a.print("{d}", .{i + 1}) catch break :blk null;
                                     l.append(a, label) catch break :blk null;
                                 }
                                 break :blk l.items;
@@ -588,8 +589,7 @@ pub const ProgressWorker = struct {
             .send_approval_prompt => {
                 const subject = if (p.approval_command.len != 0) p.approval_command else p.approval_tool;
                 const clipped = clipUtf8(subject, 400);
-                const text = try std.fmt.allocPrint(
-                    self.allocator,
+                const text = try self.allocator.print(
                     "⚠️ 副驾需要你确认是否执行：\n{s}\n\n回复 Y 同意 / N 拒绝。",
                     .{clipped},
                 );
@@ -597,8 +597,7 @@ pub const ProgressWorker = struct {
             },
             .send_question_prompt => |q| {
                 const clipped = clipUtf8(q, 1200);
-                const text = try std.fmt.allocPrint(
-                    self.allocator,
+                const text = try self.allocator.print(
                     "❓ 副驾想请你选择：\n{s}\n\n回复序号，或直接输入你的答案。",
                     .{clipped},
                 );
@@ -1157,7 +1156,7 @@ test "send_card: question prompt count=3 → card with 3 act:question buttons" {
                 const count = fc.iface().aiQuestionOptionCount();
                 var labels = try std.ArrayListUnmanaged([]const u8).initCapacity(a, count);
                 for (0..count) |i| {
-                    const label = try std.fmt.allocPrint(a, "{d}", .{i + 1});
+                    const label = try a.print("{d}", .{i + 1});
                     try labels.append(a, label);
                 }
                 const cj = @import("card.zig").buildQuestionCard(a, owned_text, labels.items) catch null;

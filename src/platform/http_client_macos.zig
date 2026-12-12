@@ -27,9 +27,9 @@ extern fn wispterm_macos_http_fetch(
 extern fn wispterm_macos_http_free(ptr: ?*anyopaque) void;
 
 pub fn fetch(allocator: std.mem.Allocator, request: http_client.Request) !http_client.Response {
-    const method_z = try allocator.dupeZ(u8, http_client.methodName(request.method));
+    const method_z = try allocator.dupeSentinel(u8, http_client.methodName(request.method), 0);
     defer allocator.free(method_z);
-    const url_z = try allocator.dupeZ(u8, request.url);
+    const url_z = try allocator.dupeSentinel(u8, request.url, 0);
     defer allocator.free(url_z);
 
     var names = try allocator.alloc(?[:0]u8, request.headers.len);
@@ -41,8 +41,8 @@ pub fn fetch(allocator: std.mem.Allocator, request: http_client.Request) !http_c
     var c_headers = try allocator.alloc(CHeader, request.headers.len);
     defer allocator.free(c_headers);
     for (request.headers, 0..) |header, i| {
-        names[i] = try allocator.dupeZ(u8, header.name);
-        values[i] = try allocator.dupeZ(u8, header.value);
+        names[i] = try allocator.dupeSentinel(u8, header.name, 0);
+        values[i] = try allocator.dupeSentinel(u8, header.value, 0);
         c_headers[i] = .{ .name = names[i].?.ptr, .value = values[i].?.ptr };
     }
     defer {

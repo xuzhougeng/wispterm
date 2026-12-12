@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -101,7 +102,7 @@ pub fn configFilePath(allocator: std.mem.Allocator) ![]const u8 {
 }
 
 pub fn portableConfigFilePath(allocator: std.mem.Allocator) !?[]const u8 {
-    const exe_path = std.fs.selfExePathAlloc(allocator) catch return null;
+    const exe_path = std.process.executablePathAlloc(app_io.io(), allocator) catch return null;
     defer allocator.free(exe_path);
     return try portableConfigFilePathFromExePath(allocator, exe_path);
 }
@@ -408,7 +409,7 @@ fn configDirFromXdgOrHome(allocator: std.mem.Allocator, env: Env) ![]const u8 {
 }
 
 fn envVarOwned(allocator: std.mem.Allocator, name: []const u8) ?[]u8 {
-    return std.process.getEnvVarOwned(allocator, name) catch null;
+    return app_io.environ().getAlloc(allocator, name) catch null;
 }
 
 fn nonEmpty(value: ?[]const u8) ?[]const u8 {

@@ -1,7 +1,7 @@
 name: Build macOS Diagnostic
 
 # Manually-triggered diagnostic build. Produces an UNSIGNED, ad-hoc-signed
-# macOS .app built with runtime safety checks on (ReleaseSafe / Debug) so that
+# macOS .app built with runtime safety checks on (safe / Debug) so that
 # integer overflow and out-of-bounds access panic at their real location with
 # a stack trace, instead of silently corrupting memory and crashing later
 # somewhere unrelated (see issue #90). Not for release — for handing to a user
@@ -18,12 +18,12 @@ on:
           - x86_64
           - aarch64
       optimize:
-        description: Optimize mode (ReleaseSafe keeps safety checks; Debug adds richer traces)
+        description: Optimize mode (safe keeps safety checks; Debug adds richer traces)
         type: choice
-        default: ReleaseSafe
+        default: safe
         options:
-          - ReleaseSafe
-          - Debug
+          - safe
+          - debug
 
 permissions:
   contents: read
@@ -42,17 +42,17 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Cache Zig packages
         uses: actions/cache@v4
         with:
           path: |
-            .zig-cache/p
+            zig-pkg
             .zig-global-cache
-          key: ${{ runner.os }}-${{ github.event.inputs.arch }}-zig-0.15.2-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
+          key: ${{ runner.os }}-${{ github.event.inputs.arch }}-zig-0.17.1-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.event.inputs.arch }}-zig-0.15.2-
+            ${{ runner.os }}-${{ github.event.inputs.arch }}-zig-0.17.1-
 
       - name: Fetch dependencies and build diagnostic .app
         shell: bash

@@ -176,8 +176,8 @@ pub const Detection = struct {
     /// Pack into one word so a Detection can be mirrored through an atomic
     /// for readers on other threads (ctl server, Copilot tool worker).
     pub fn pack(self: Detection) u32 {
-        return (@as(u32, @intFromEnum(self.app)) << 16) |
-            (@as(u32, @intFromEnum(self.state)) << 8) |
+        return (@as(u32, @backingInt(self.app)) << 16) |
+            (@as(u32, @backingInt(self.state)) << 8) |
             @as(u32, self.confidence);
     }
 
@@ -185,8 +185,8 @@ pub const Detection = struct {
         const app_raw: u8 = @truncate(word >> 16);
         const state_raw: u8 = @truncate(word >> 8);
         return .{
-            .app = std.meta.intToEnum(App, app_raw) catch .none,
-            .state = std.meta.intToEnum(State, state_raw) catch .none,
+            .app = std.enums.fromInt(App, app_raw) orelse .none,
+            .state = std.enums.fromInt(State, state_raw) orelse .none,
             .confidence = @truncate(word),
         };
     }
@@ -344,8 +344,8 @@ pub fn appFromLabel(s: []const u8) ?App {
     if (std.mem.eql(u8, s, "none")) return .none;
     if (std.mem.eql(u8, s, "assistant")) return .assistant;
     if (std.mem.eql(u8, s, "claude_code")) return .claude_code;
-    inline for (std.meta.fields(App)) |field| {
-        const app: App = @enumFromInt(field.value);
+    inline for (@typeInfo(App).@"enum".field_names) |field_name| {
+        const app: App = @field(App, field_name);
         if (app != .none and app != .assistant and std.mem.eql(u8, s, app.label())) return app;
     }
     if (std.mem.eql(u8, s, "claude")) return .claude_code;
@@ -608,8 +608,8 @@ test "appFromProcessName accepts herdr aliases, Windows launchers, and paths" {
 }
 
 test "App labels round-trip for every terminal agent" {
-    inline for (std.meta.fields(App)) |field| {
-        const app: App = @enumFromInt(field.value);
+    inline for (@typeInfo(App).@"enum".field_names) |field_name| {
+        const app: App = @field(App, field_name);
         try std.testing.expectEqual(app, appFromLabel(app.label()).?);
         try std.testing.expect(app.displayName().len > 0);
     }
@@ -636,8 +636,8 @@ test "App.executable names the interactive launcher" {
     try std.testing.expectEqualStrings("codex", App.codex.executable());
     try std.testing.expectEqualStrings("", App.none.executable());
     // Every launcher name maps back to its agent.
-    inline for (std.meta.fields(App)) |field| {
-        const app: App = @enumFromInt(field.value);
+    inline for (@typeInfo(App).@"enum".field_names) |field_name| {
+        const app: App = @field(App, field_name);
         if (app.isTerminalAgent()) try std.testing.expectEqual(app, appFromProcessName(app.executable()));
     }
 }

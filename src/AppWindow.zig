@@ -4,6 +4,7 @@
 //! per-window state. Currently uses module-level globals for state, which
 //! will be converted to struct fields in a future refactoring step.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const ghostty_vt = @import("ghostty-vt");
 const freetype = @import("freetype");
@@ -182,7 +183,7 @@ force_close_requested: std.atomic.Value(bool) = .init(false),
 pi_shutdown: pi_shutdown_state.Coordinator = .{},
 // Recipe staged for this window by App.requestNewWindowWithRecipe; consumed
 // once by the startup branch in runMainLoop.
-initial_recipe_path: [std.fs.max_path_bytes]u8 = undefined,
+initial_recipe_path: [std.Io.Dir.max_path_bytes]u8 = undefined,
 initial_recipe_path_len: usize = 0,
 
 /// Initialize an AppWindow with the given App.
@@ -352,7 +353,7 @@ pub fn init(allocator: std.mem.Allocator, app: *App) !AppWindow {
     tab.g_forced_title = app.title;
 
     // Get initial CWD for this window (if any) - copy into thread-local buffer
-    g_initial_cwd_len = app.takeInitialCwd(&g_initial_cwd_buf);
+    g_appwindow_state.initial_cwd_len = app.takeInitialCwd(&g_appwindow_state.initial_cwd_buf);
 
     var window = AppWindow{
         .allocator = allocator,
@@ -480,21 +481,21 @@ test "AppWindow: forced close request is consumed once" {
 
 test "AppWindow: current backend window handle is exposed through platform facade" {
     const window_handle_info = @typeInfo(@TypeOf(AppWindow.getNativeHandle)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), window_handle_info.params.len);
+    try std.testing.expectEqual(@as(usize, 1), window_handle_info.param_types.len);
     try std.testing.expect(window_handle_info.return_type.? == ?window_backend.NativeHandle);
 
     const from_bits_info = @typeInfo(@TypeOf(window_backend.nativeHandleFromBits)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), from_bits_info.params.len);
-    try std.testing.expect(from_bits_info.params[0].type.? == usize);
+    try std.testing.expectEqual(@as(usize, 1), from_bits_info.param_types.len);
+    try std.testing.expect(from_bits_info.param_types[0].? == usize);
     try std.testing.expect(from_bits_info.return_type.? == ?window_backend.NativeHandle);
     try std.testing.expect(window_backend.nativeHandleFromBits(0) == null);
 
     const native_handle_info = @typeInfo(@TypeOf(currentNativeHandle)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), native_handle_info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), native_handle_info.param_types.len);
     try std.testing.expect(native_handle_info.return_type.? == ?window_backend.NativeHandle);
 
     const native_bits_info = @typeInfo(@TypeOf(currentNativeHandleBits)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), native_bits_info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), native_bits_info.param_types.len);
     try std.testing.expect(native_bits_info.return_type.? == ?usize);
 }
 
@@ -516,16 +517,16 @@ test "AppWindow: deinit tears down tmux controllers so restored sessions don't l
 
 test "AppWindow: platform window callbacks use backend-neutral names" {
     const resize_info = @typeInfo(@TypeOf(onPlatformResize)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), resize_info.params.len);
-    try std.testing.expect(resize_info.params[0].type.? == i32);
-    try std.testing.expect(resize_info.params[1].type.? == i32);
+    try std.testing.expectEqual(@as(usize, 2), resize_info.param_types.len);
+    try std.testing.expect(resize_info.param_types[0].? == i32);
+    try std.testing.expect(resize_info.param_types[1].? == i32);
     try std.testing.expect(resize_info.return_type.? == void);
 
     const message_info = @typeInfo(@TypeOf(onPlatformMessage)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), message_info.params.len);
-    try std.testing.expect(message_info.params[0].type.? == window_backend.MessageId);
-    try std.testing.expect(message_info.params[1].type.? == window_backend.WordParam);
-    try std.testing.expect(message_info.params[2].type.? == window_backend.LongParam);
+    try std.testing.expectEqual(@as(usize, 3), message_info.param_types.len);
+    try std.testing.expect(message_info.param_types[0].? == window_backend.MessageId);
+    try std.testing.expect(message_info.param_types[1].? == window_backend.WordParam);
+    try std.testing.expect(message_info.param_types[2].? == window_backend.LongParam);
     try std.testing.expect(message_info.return_type.? == ?window_backend.MessageResult);
 }
 
@@ -738,7 +739,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
     }
 
     g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -826,7 +827,7 @@ test "AppWindow: skill center tool toggle failure uses toggle status" {
     }
 
     g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -888,24 +889,24 @@ test "AppWindow: failed tool import preserves preview overlay and sets status" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("tools/docx");
-    try tmp.dir.makePath("tools/.import-stage-docx/bin");
-    try tmp.dir.makePath("source");
-    try tmp.dir.writeFile(.{ .sub_path = "tools/.import-stage-docx/bin/docx", .data = "staged bytes" });
-    try tmp.dir.writeFile(.{ .sub_path = "source/docx", .data = "original bytes" });
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    try tmp.dir.createDirPath(app_io.io(), "tools/docx");
+    try tmp.dir.createDirPath(app_io.io(), "tools/.import-stage-docx/bin");
+    try tmp.dir.createDirPath(app_io.io(), "source");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/.import-stage-docx/bin/docx", .data = "staged bytes" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/docx", .data = "original bytes" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
 
-    const staged_path = try tmp.dir.realpathAlloc(allocator, "tools/.import-stage-docx/bin/docx");
+    const staged_path = try tmp.dir.realPathFileAlloc(app_io.io(), "tools/.import-stage-docx/bin/docx", allocator);
     defer allocator.free(staged_path);
-    const stage_root = try tmp.dir.realpathAlloc(allocator, "tools/.import-stage-docx");
+    const stage_root = try tmp.dir.realPathFileAlloc(app_io.io(), "tools/.import-stage-docx", allocator);
     defer allocator.free(stage_root);
-    const source_path = try tmp.dir.realpathAlloc(allocator, "source/docx");
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "source/docx", allocator);
     defer allocator.free(source_path);
 
     g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -940,18 +941,18 @@ test "AppWindow: failed tool import preserves preview overlay and sets status" {
     try std.testing.expect(session.model.overlay == .tool_import_preview);
     try std.testing.expect(std.mem.indexOf(u8, session.status, "Tool import failed:") != null);
     try std.testing.expectEqualStrings(staged_path, session.model.overlay.tool_import_preview.staged_binary_path);
-    try std.fs.accessAbsolute(stage_root, .{});
+    try std.Io.Dir.accessAbsolute(app_io.io(), stage_root, .{});
 }
 
 fn countMatchingToolDirs(tools_root: []const u8, prefix: []const u8) !usize {
-    var dir = std.fs.openDirAbsolute(tools_root, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), tools_root, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return 0,
         else => return err,
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
     var it = dir.iterate();
     var count: usize = 0;
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .directory) continue;
         if (std.mem.startsWith(u8, entry.name, prefix)) count += 1;
     }
@@ -976,11 +977,11 @@ test "AppWindow: skill center tool import stages file behind explicit confirmati
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("source");
-    try tmp.dir.writeFile(.{ .sub_path = "source/docx", .data = "plain bytes" });
-    const source_path = try tmp.dir.realpathAlloc(allocator, "source/docx");
+    try tmp.dir.createDirPath(app_io.io(), "source");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/docx", .data = "plain bytes" });
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "source/docx", allocator);
     defer allocator.free(source_path);
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
     const tools_root = try platform_dirs.toolsDir(allocator);
@@ -995,7 +996,7 @@ test "AppWindow: skill center tool import stages file behind explicit confirmati
     };
     open_file.path = source_path;
     g_skill_center_open_file_override = open_file.open;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1040,7 +1041,7 @@ test "AppWindow: skill center tool import confirmation opens preview for launcha
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("source");
+    try tmp.dir.createDirPath(app_io.io(), "source");
     const script =
         "#!/bin/sh\n" ++
         "if [ \"$1\" = \"--skill\" ]; then\n" ++
@@ -1052,13 +1053,13 @@ test "AppWindow: skill center tool import confirmation opens preview for launcha
         "  exit 0\n" ++
         "fi\n" ++
         "exit 0\n";
-    try tmp.dir.writeFile(.{ .sub_path = "source/docx-tool", .data = script });
-    var file = try tmp.dir.openFile("source/docx-tool", .{});
-    defer file.close();
-    try file.chmod(0o755);
-    const source_path = try tmp.dir.realpathAlloc(allocator, "source/docx-tool");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/docx-tool", .data = script });
+    var file = try tmp.dir.openFile(app_io.io(), "source/docx-tool", .{});
+    defer file.close(app_io.io());
+    try file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "source/docx-tool", allocator);
     defer allocator.free(source_path);
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
     const tools_root = try platform_dirs.toolsDir(allocator);
@@ -1073,7 +1074,7 @@ test "AppWindow: skill center tool import confirmation opens preview for launcha
     };
     open_file.path = source_path;
     g_skill_center_open_file_override = open_file.open;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1103,7 +1104,7 @@ test "AppWindow: skill center tool import confirmation opens preview for launcha
     const preview = session.model.overlay.tool_import_preview;
     try std.testing.expectEqualStrings("docx_tool", preview.function_name);
     try std.testing.expect(std.mem.indexOf(u8, preview.skill_md, "Use docx files.") != null);
-    try std.fs.accessAbsolute(preview.staged_binary_path, .{});
+    try std.Io.Dir.accessAbsolute(app_io.io(), preview.staged_binary_path, .{});
 }
 
 test "AppWindow: skill center tool import probe spawn failure aborts without fallback docs" {
@@ -1124,12 +1125,12 @@ test "AppWindow: skill center tool import probe spawn failure aborts without fal
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("source");
-    try tmp.dir.writeFile(.{ .sub_path = "source/docx", .data = "plain bytes" });
-    try tmp.dir.writeFile(.{ .sub_path = "source/SKILL.md", .data = "---\nname: docx\n---\nSibling docs.\n" });
-    const source_path = try tmp.dir.realpathAlloc(allocator, "source/docx");
+    try tmp.dir.createDirPath(app_io.io(), "source");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/docx", .data = "plain bytes" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/SKILL.md", .data = "---\nname: docx\n---\nSibling docs.\n" });
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "source/docx", allocator);
     defer allocator.free(source_path);
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
     const tools_root = try platform_dirs.toolsDir(allocator);
@@ -1144,7 +1145,7 @@ test "AppWindow: skill center tool import probe spawn failure aborts without fal
     };
     open_file.path = source_path;
     g_skill_center_open_file_override = open_file.open;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1192,7 +1193,7 @@ test "AppWindow: skill center tool import rejects reserved built-in function nam
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("source");
+    try tmp.dir.createDirPath(app_io.io(), "source");
     const script =
         "#!/bin/sh\n" ++
         "if [ \"$1\" = \"--skill\" ]; then\n" ++
@@ -1204,13 +1205,13 @@ test "AppWindow: skill center tool import rejects reserved built-in function nam
         "  exit 0\n" ++
         "fi\n" ++
         "exit 0\n";
-    try tmp.dir.writeFile(.{ .sub_path = "source/read-file", .data = script });
-    var file = try tmp.dir.openFile("source/read-file", .{});
-    defer file.close();
-    try file.chmod(0o755);
-    const source_path = try tmp.dir.realpathAlloc(allocator, "source/read-file");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/read-file", .data = script });
+    var file = try tmp.dir.openFile(app_io.io(), "source/read-file", .{});
+    defer file.close(app_io.io());
+    try file.setPermissions(app_io.io(), app_io.permissions(0o755));
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "source/read-file", allocator);
     defer allocator.free(source_path);
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
     const tools_root = try platform_dirs.toolsDir(allocator);
@@ -1225,7 +1226,7 @@ test "AppWindow: skill center tool import rejects reserved built-in function nam
     };
     open_file.path = source_path;
     g_skill_center_open_file_override = open_file.open;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1265,7 +1266,7 @@ test "AppWindow: tool import draft failure result keeps view and sets status" {
     }
 
     g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1309,13 +1310,13 @@ test "AppWindow: open AI chat tabs are persisted to agent history before session
         active_tab_state.g_active_tab = previous_active;
     }
 
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const hist_root = try tmp.dir.realpathAlloc(allocator, ".");
+    const hist_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(hist_root);
     var store = try agent_history_store.MetaStore.open(allocator, hist_root);
     defer store.deinit();
@@ -1376,13 +1377,13 @@ test "AppWindow: terminal tab copilot sessions are persisted to agent history be
         active_tab_state.g_active_tab = previous_active;
     }
 
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const hist_root = try tmp.dir.realpathAlloc(allocator, ".");
+    const hist_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(hist_root);
     var store = try agent_history_store.MetaStore.open(allocator, hist_root);
     defer store.deinit();
@@ -1450,7 +1451,7 @@ test "AppWindow: markdown export target includes visible copilot sidebar" {
         active_tab_state.g_active_tab = previous_active;
     }
 
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
 
@@ -1494,7 +1495,7 @@ test "AppWindow: copilot restore hook rehydrates a copilot session by id" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const hist_root = try tmp.dir.realpathAlloc(allocator, ".");
+    const hist_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(hist_root);
     var store = try agent_history_store.MetaStore.open(allocator, hist_root);
     defer store.deinit();
@@ -1531,7 +1532,7 @@ test "AppWindow: copilot restore hook rehydrates a copilot session by id" {
 
 // App pointer for requestNewWindow
 pub threadlocal var g_app: ?*App = null;
-var g_agent_history_mutex: std.Thread.Mutex = .{};
+var g_agent_history_mutex: app_io.Mutex = .{};
 pub var g_agent_history: ?*agent_history_store.MetaStore = null;
 var g_flush_scheduler: flush_scheduler.FlushScheduler = .{};
 var g_agent_history_revision: u64 = 0;
@@ -1559,8 +1560,6 @@ fn loopInjector(session_id: []const u8, prompt: []const u8) ai_loop_store.Inject
 }
 
 // Initial CWD for this window (used when spawning the first tab)
-threadlocal var g_initial_cwd_buf: platform_pty_command.CwdBuffer = undefined;
-threadlocal var g_initial_cwd_len: usize = 0;
 
 // Tracks whether session restore has been attempted this process. We only
 // try to restore tabs from session.json once — for the first window. New
@@ -1606,7 +1605,7 @@ fn toggleSshLatency() void {
         return;
     }
     applyUiEffect(monitor.toggle());
-    applyUiEffect(monitor.tick(target, std.time.milliTimestamp(), window_backend.postWakeup));
+    applyUiEffect(monitor.tick(target, app_io.milliTimestamp(), window_backend.postWakeup));
     if (monitor.enabled and target != null and target.?.via_jump) {
         overlays.showStatusToast(i18n.s().toast_ssh_latency_jump_unsupported);
     }
@@ -2101,7 +2100,7 @@ fn renderConversationCenterFrame(active_tab: *TabState, fb_width: c_int, fb_heig
         conversation_center_renderer.render(
             draw,
             session,
-            std.time.milliTimestamp(),
+            app_io.milliTimestamp(),
             @floatFromInt(fb_width),
             @floatFromInt(fb_height),
             titlebar_offset,
@@ -2407,7 +2406,7 @@ fn scInstallPickItemAt(ctx: *anyopaque, i: usize) skill_center_renderer.ListItem
     const checked = i < p.checked.len and p.checked[i];
     const box = if (checked) "[x] " else "[ ] ";
     const slot = &g_sc_pick_label_buf[i % g_sc_pick_label_buf.len];
-    const label = std.fmt.bufPrint(slot, "{s}{s}", .{ box, p.entries[i].name }) catch p.entries[i].name;
+    const label = std.mem.print(slot, "{s}{s}", .{ box, p.entries[i].name }) catch p.entries[i].name;
     return .{ .label = label, .marker = "" };
 }
 var g_sc_pick_label_buf: [64][256]u8 = undefined;
@@ -2640,7 +2639,7 @@ fn readSshHostsContent(allocator: std.mem.Allocator) ?[]u8 {
     if (g_ssh_hosts_content_for_test) |content| return allocator.dupe(u8, content) catch null;
     const path = platform_dirs.sshHostsPath(allocator) catch return null;
     defer allocator.free(path);
-    return std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch null;
+    return std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch null;
 }
 
 pub fn portForwardingOpenEdit() bool {
@@ -3779,11 +3778,11 @@ fn aiHistoryDateDaySlotsForWindow() usize {
 }
 
 fn localHomeForAiHistory(allocator: std.mem.Allocator) ![]u8 {
-    if (std.process.getEnvVarOwned(allocator, "USERPROFILE")) |value| {
+    if (app_io.environ().getAlloc(allocator, "USERPROFILE")) |value| {
         if (value.len > 0) return value;
         allocator.free(value);
     } else |_| {}
-    if (std.process.getEnvVarOwned(allocator, "HOME")) |value| {
+    if (app_io.environ().getAlloc(allocator, "HOME")) |value| {
         if (value.len > 0) return value;
         allocator.free(value);
     } else |_| {}
@@ -3914,8 +3913,7 @@ pub fn aiHistoryAttachSelectedToCopilot() bool {
     defer context.deinit(allocator);
 
     const target = ensureCopilotContextTarget() orelse return true;
-    const title_text = std.fmt.allocPrint(
-        allocator,
+    const title_text = allocator.print(
         "AI History: {s} {s}",
         .{ meta.provider.label(), meta.session_id },
     ) catch |err| {
@@ -3973,7 +3971,7 @@ pub fn sendSelectionToCopilot() bool {
     defer allocator.free(source.?);
 
     const content = if (from_selection)
-        std.mem.trimRight(u8, source.?, "\n")
+        std.mem.trimEnd(u8, source.?, "\n")
     else
         send_to_chat.tailLines(source.?, send_to_chat.recent_output_lines);
     if (std.mem.trim(u8, content, " \t\r\n").len == 0)
@@ -4112,7 +4110,7 @@ fn forkAiChatSession(session: *ai_chat.Session, fork_at_user_point: ?usize) void
         conversation_fork.truncateRecordAtUserPoint(allocator, &record, user_point);
     }
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     const fork_id = conversation_fork.allocForkSessionId(allocator, record.session_id, now_ms, session_identity.next()) catch |err| {
         log.warn("failed to build fork session id: {}", .{err});
         overlays.showStatusToast("Fork failed");
@@ -4455,7 +4453,7 @@ fn chooseAiChatMarkdownExportPath(
 ) !?[]u8 {
     const root = try aiChatExportRoot(allocator);
     defer allocator.free(root);
-    std.fs.cwd().makePath(root) catch |err| {
+    std.Io.Dir.cwd().createDirPath(app_io.io(), root) catch |err| {
         log.warn("failed to create AI chat export directory {s}: {}", .{ root, err });
     };
 
@@ -4463,10 +4461,9 @@ fn chooseAiChatMarkdownExportPath(
         .full => "full",
         .clean => "clean",
     };
-    const filename = try std.fmt.allocPrint(
-        allocator,
+    const filename = try allocator.print(
         "ai-chat-{d}-{s}.md",
-        .{ std.time.milliTimestamp(), suffix },
+        .{ app_io.milliTimestamp(), suffix },
     );
     defer allocator.free(filename);
 
@@ -4479,12 +4476,12 @@ fn chooseAiHistoryMarkdownExportPath(
 ) !?[]u8 {
     const root = try aiChatExportRoot(allocator);
     defer allocator.free(root);
-    std.fs.cwd().makePath(root) catch |err| {
+    std.Io.Dir.cwd().createDirPath(app_io.io(), root) catch |err| {
         log.warn("failed to create AI history export directory {s}: {}", .{ root, err });
     };
     var safe_buf: [180]u8 = undefined;
     const raw = ai_history_markdown.rawDownloadFilename(meta, &safe_buf);
-    const filename = try std.fmt.allocPrint(allocator, "ai-history-{s}.md", .{std.fs.path.stem(raw)});
+    const filename = try allocator.print("ai-history-{s}.md", .{std.fs.path.stem(raw)});
     defer allocator.free(filename);
     return saveMarkdownDialogPathWithTitle(allocator, "Save AI History Markdown", root, filename);
 }
@@ -4589,7 +4586,7 @@ pub fn saveWorkspaceRecipe(allocator: std.mem.Allocator, name: []const u8) bool 
     };
 
     var msg_buf: [recipe_store.NAME_MAX + 24]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "Recipe '{s}' saved", .{name}) catch "Recipe saved";
+    const msg = std.mem.print(&msg_buf, "Recipe '{s}' saved", .{name}) catch "Recipe saved";
     overlays.showStatusToast(msg);
     return true;
 }
@@ -4690,7 +4687,7 @@ pub fn importWorkspaceRecipeFromFile(allocator: std.mem.Allocator) void {
     };
     defer allocator.free(dir_path);
 
-    const bytes = std.fs.cwd().readFileAlloc(allocator, path, recipe_store.MAX_RECIPE_BYTES) catch |err| {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(recipe_store.MAX_RECIPE_BYTES)) catch |err| {
         log.warn("failed to read recipe import {s}: {}", .{ path, err });
         overlays.showStatusToast(i18n.s().toast_recipe_import_failed);
         return;
@@ -4708,17 +4705,17 @@ pub fn importWorkspaceRecipeFromFile(allocator: std.mem.Allocator) void {
     defer allocator.free(stored_name);
 
     var msg_buf: [recipe_store.NAME_MAX + 24]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "Imported recipe '{s}'", .{stored_name}) catch "Recipe imported";
+    const msg = std.mem.print(&msg_buf, "Imported recipe '{s}'", .{stored_name}) catch "Recipe imported";
     overlays.showStatusToast(msg);
 }
 
 fn readLocalAiHistoryRaw(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     if (std.fs.path.isAbsolute(path)) {
-        const file = try std.fs.openFileAbsolute(path, .{});
-        defer file.close();
-        return try file.readToEndAlloc(allocator, ai_history_session.MAX_TRANSCRIPT_FILE_BYTES);
+        const file = try std.Io.Dir.openFileAbsolute(app_io.io(), path, .{});
+        defer file.close(app_io.io());
+        return try app_io.readToEndAlloc(file, allocator, ai_history_session.MAX_TRANSCRIPT_FILE_BYTES);
     }
-    return try std.fs.cwd().readFileAlloc(allocator, path, ai_history_session.MAX_TRANSCRIPT_FILE_BYTES);
+    return try std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(ai_history_session.MAX_TRANSCRIPT_FILE_BYTES));
 }
 
 fn readWslAiHistoryRaw(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -4777,7 +4774,7 @@ fn clearUiStateOnTabChange() void {
     input.g_divider_drag_layout = null;
     overlays.resize.g_resize_overlay_visible = false;
     overlays.resize.g_resize_overlay_opacity = 0;
-    overlays.resize.g_resize_overlay_suppress_until = std.time.milliTimestamp() + 100;
+    overlays.resize.g_resize_overlay_suppress_until = app_io.milliTimestamp() + 100;
     syncVisibleFileExplorerForActiveTab(false);
     syncActiveSurfaceCaches();
     requestImmediateLayoutResize();
@@ -4896,12 +4893,12 @@ fn persistOpenAiChatTabsToHistoryStore(allocator: std.mem.Allocator) void {
 }
 
 fn markAgentHistoryDirtyLocked() void {
-    g_flush_scheduler.markDirty(std.time.milliTimestamp());
+    g_flush_scheduler.markDirty(app_io.milliTimestamp());
     g_agent_history_revision +%= 1;
 }
 
 fn flushAgentHistoryStoreIfDirty(force: bool) void {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     g_agent_history_mutex.lock();
     defer g_agent_history_mutex.unlock();
 
@@ -4912,7 +4909,7 @@ fn flushAgentHistoryStoreIfDirty(force: bool) void {
         // Still dirty here (beginFlush runs only after a successful write), so
         // push the deadline out; otherwise every main-loop iteration retries
         // the synchronous write under g_agent_history_mutex.
-        g_flush_scheduler.deferFlush(std.time.milliTimestamp());
+        g_flush_scheduler.deferFlush(app_io.milliTimestamp());
         return;
     };
     g_flush_scheduler.beginFlush();
@@ -5628,7 +5625,7 @@ pub fn focusPanel(n: usize) bool {
 pub fn equalizeSplits() void {
     const allocator = g_allocator orelse return;
     if (tab.equalizeSplits(allocator)) {
-        overlays.resize.g_split_resize_overlay_until = std.time.milliTimestamp() + overlays.RESIZE_OVERLAY_DURATION_MS;
+        overlays.resize.g_split_resize_overlay_until = app_io.milliTimestamp() + overlays.RESIZE_OVERLAY_DURATION_MS;
         requestImmediateLayoutResize();
         applyUiEffect(.repaint);
     }
@@ -5641,7 +5638,7 @@ pub fn equalizeSplits() void {
 pub fn transposeSplits() bool {
     const allocator = g_allocator orelse return false;
     if (!tab.transposeFocusedSplit(allocator)) return false;
-    overlays.resize.g_split_resize_overlay_until = std.time.milliTimestamp() + overlays.RESIZE_OVERLAY_DURATION_MS;
+    overlays.resize.g_split_resize_overlay_until = app_io.milliTimestamp() + overlays.RESIZE_OVERLAY_DURATION_MS;
     requestImmediateLayoutResize();
     handleActiveSurfaceChangeWithinTab();
     return true;
@@ -5737,7 +5734,7 @@ fn updateCursorBlinkForRenderer(rend: *Renderer) void {
         return;
     }
 
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (now - rend.last_cursor_blink_time >= CURSOR_BLINK_INTERVAL_MS) {
         rend.cursor_blink_visible = !rend.cursor_blink_visible;
         rend.last_cursor_blink_time = now;
@@ -5758,7 +5755,7 @@ threadlocal var g_resize_throttle: resize_throttle.ResizeThrottle = .{};
 
 fn onPlatformResize(width: i32, height: i32) void {
     if (width <= 0 or height <= 0) return;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (!g_resize_throttle.shouldRender(now)) return;
     g_resize_throttle.noteRendered(now);
     renderResizeFrame(width, height);
@@ -6111,7 +6108,7 @@ fn pollSkillCenterOp(session: *skill_center.Session) void {
                 startSkillCenterScan(allocator, session);
             } else if (v.err_summary) |s| {
                 var buf: [200]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, "{s}{s}", .{ i18n.s().sc_toast_sync_failed_prefix, s }) catch i18n.s().sc_toast_sync_failed;
+                const msg = std.mem.print(&buf, "{s}{s}", .{ i18n.s().sc_toast_sync_failed_prefix, s }) catch i18n.s().sc_toast_sync_failed;
                 overlays.showStatusToast(msg);
             } else {
                 overlays.showStatusToast(i18n.s().sc_toast_sync_failed);
@@ -6423,17 +6420,10 @@ fn collectSurfaceMemoryDebug(surface: *Surface) SurfaceMemoryDebug {
         const screen = entry.value.*;
         stats.screen_count += 1;
         stats.terminal_page_bytes += screen.pages.page_size;
-        // page_size excludes the pool's preheated-but-unused pages (committed
-        // via VirtualAlloc at init), while the pool arena's capacity includes
-        // the in-use pooled pages — so take the max instead of summing.
-        // ponytail: undercounts a screen holding both pool surplus and
-        // oversized non-pool pages; fine for a debug metric.
-        stats.terminal_page_committed_bytes += @max(
-            screen.pages.page_size,
-            screen.pages.pool.pages.arena.queryCapacity(),
-        );
-        stats.terminal_page_limit_bytes += screen.pages.explicit_max_size;
-        stats.terminal_min_page_bytes += screen.pages.min_max_size;
+        // Compressed pages retain their mapping but release resident memory.
+        stats.terminal_page_committed_bytes += screen.pages.memoryStats().estimatedResidentBytes();
+        stats.terminal_page_limit_bytes += screen.pages.limits.bytes.explicit;
+        stats.terminal_min_page_bytes += screen.pages.limits.bytes.min;
     }
 
     const rend = &surface.surface_renderer;
@@ -6967,12 +6957,12 @@ fn resolveAgentUiScreenshotCapture(
 }
 
 fn ensureAbsoluteDir(path: []const u8) !void {
-    std.fs.makeDirAbsolute(path) catch |err| switch (err) {
+    std.Io.Dir.createDirAbsolute(app_io.io(), path, .default_dir) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         error.FileNotFound => {
             const parent = std.fs.path.dirname(path) orelse return err;
             try ensureAbsoluteDir(parent);
-            std.fs.makeDirAbsolute(path) catch |err2| switch (err2) {
+            std.Io.Dir.createDirAbsolute(app_io.io(), path, .default_dir) catch |err2| switch (err2) {
                 error.PathAlreadyExists => {},
                 else => return err2,
             };
@@ -6987,17 +6977,17 @@ fn writeUiScreenshotFile(path: []const u8, bytes: []const u8) !void {
             if (std.fs.path.isAbsolute(parent)) {
                 try ensureAbsoluteDir(parent);
             } else {
-                try std.fs.cwd().makePath(parent);
+                try std.Io.Dir.cwd().createDirPath(app_io.io(), parent);
             }
         }
     }
 
     var file = if (std.fs.path.isAbsolute(path))
-        try std.fs.createFileAbsolute(path, .{ .truncate = true })
+        try std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true })
     else
-        try std.fs.cwd().createFile(path, .{ .truncate = true });
-    defer file.close();
-    try file.writeAll(bytes);
+        try std.Io.Dir.cwd().createFile(app_io.io(), path, .{ .truncate = true });
+    defer file.close(app_io.io());
+    try file.writeStreamingAll(app_io.io(), bytes);
 }
 
 fn agentUiScreenshotBaseDir(allocator: std.mem.Allocator, working_dir: ?[]const u8) ![]const u8 {
@@ -7061,7 +7051,7 @@ fn agentRequestCaptureUiScreenshot(
         result_surface_id = try allocator.dupe(u8, id);
     }
 
-    const path = try appwindow_ui_screenshot.outputPath(allocator, output_base, std.time.milliTimestamp());
+    const path = try appwindow_ui_screenshot.outputPath(allocator, output_base, app_io.milliTimestamp());
     errdefer allocator.free(path);
     try writeUiScreenshotFile(path, png);
 
@@ -7078,7 +7068,7 @@ fn agentRequestCaptureUiScreenshot(
 /// Whole-window frame for the LAN stream: same readback as the agent
 /// ui_screenshot, minus the file; lan_stream JPEG-encodes and ships it.
 fn captureLanStreamFrame(allocator: std.mem.Allocator, fb_width: c_int, fb_height: c_int) void {
-    lan_stream.markCapture(std.time.milliTimestamp());
+    lan_stream.markCapture(app_io.milliTimestamp());
     if (fb_width <= 0 or fb_height <= 0) return;
     const w: u32 = @intCast(fb_width);
     const h: u32 = @intCast(fb_height);
@@ -7331,7 +7321,7 @@ fn usToMs(us: i64) f64 {
 fn recordFrameLatencyIfInputDriven() void {
     if (!render_diagnostics.enabled()) return;
     if (input.g_pending_input_us != 0) {
-        const lat_us = std.time.microTimestamp() - input.g_pending_input_us;
+        const lat_us = std.Io.Timestamp.now(app_io.io(), .real).toMicroseconds() - input.g_pending_input_us;
         if (input.g_pending_input_iter == g_loop_iter) {
             // Painted in the same iteration that processed the input: real feel.
             g_frame_latency.record(lat_us);
@@ -7348,7 +7338,7 @@ fn recordFrameLatencyIfInputDriven() void {
         input.g_pending_input_us = 0;
     }
     if (g_frame_latency.isEmpty()) return;
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     if (now_ms - g_frame_latency_last_flush_ms < 1000) return;
     g_frame_latency_last_flush_ms = now_ms;
     const s = g_frame_latency.summary();
@@ -7621,12 +7611,12 @@ const CONFIG_DEBOUNCE_MS: i64 = 250;
 
 fn checkConfigReload(allocator: std.mem.Allocator, watcher: *ConfigWatcher) void {
     if (watcher.hasChanged()) {
-        g_config_change_time = std.time.milliTimestamp();
+        g_config_change_time = app_io.milliTimestamp();
         return;
     }
 
     if (g_config_change_time == 0) return;
-    const elapsed = std.time.milliTimestamp() - g_config_change_time;
+    const elapsed = app_io.milliTimestamp() - g_config_change_time;
     if (elapsed < CONFIG_DEBOUNCE_MS) return;
 
     g_config_change_time = 0;
@@ -7643,7 +7633,7 @@ fn checkConfigReload(allocator: std.mem.Allocator, watcher: *ConfigWatcher) void
 /// Reset cursor blink to visible state (call on keypress like Ghostty)
 pub fn resetCursorBlink() void {
     g_cursor_blink_visible = true;
-    g_last_blink_time = std.time.milliTimestamp();
+    g_last_blink_time = app_io.milliTimestamp();
 }
 
 // Cached cursor sampling state for the IME caret. TUIs (e.g. Claude Code)
@@ -7812,7 +7802,7 @@ fn visualInverseImeCaretLocked(surface: *Surface, anchor: ImeCaret) ?ImeCaret {
     var row_it = screen.pages.rowIterator(.right_down, .{ .viewport = .{} }, null);
     var row_idx: usize = 0;
     while (row_it.next()) |row_pin| : (row_idx += 1) {
-        const p = &row_pin.node.data;
+        const p = row_pin.node.page();
         const rac = row_pin.rowAndCell();
         const page_cells = p.getCells(rac.row);
         const num_cols = @min(page_cells.len, render_cols);
@@ -7846,7 +7836,7 @@ fn visualInverseImeCaretLocked(surface: *Surface, anchor: ImeCaret) ?ImeCaret {
 fn isInverseBlankImeCell(p: anytype, cell: anytype) bool {
     const cp = cell.codepoint();
     if (cp != 0 and cp != ' ') return false;
-    const wide = @intFromEnum(cell.wide);
+    const wide = @backingInt(cell.wide);
     if (wide == 2 or wide == 3) return false;
     if (!cell.hasStyling()) return false;
     const style = p.styles.get(p.memory, cell.style_id);
@@ -7922,7 +7912,7 @@ fn renderImePreedit(win: *window_backend.Window, fb_width: i32, fb_height: i32) 
 /// Rate-limited to once per 100ms (matching Ghostty).
 fn handleBell(surface: *Surface, win: *window_backend.Window, is_active_tab: bool) void {
     _ = is_active_tab;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (now - surface.last_bell_time < 100) return;
     surface.last_bell_time = now;
 
@@ -7948,7 +7938,7 @@ fn handleNotification(surface: *Surface, is_active_surface: bool) void {
     const native_toast = platform_notifications.supports_desktop_notifications;
 
     while (surface.notif_queue.pop()) |item| {
-        const now = std.time.milliTimestamp();
+        const now = app_io.milliTimestamp();
         const h = notif_mod.contentHash(item.title(), item.body());
         if (!notif_mod.shouldDeliver(now, h, surface.last_notif_time, surface.last_notif_hash)) {
             continue;
@@ -7956,8 +7946,8 @@ fn handleNotification(surface: *Surface, is_active_surface: bool) void {
 
         ensureNotifAuthRequested(native_toast);
 
-        const auth: notif_mod.AuthStatus = @enumFromInt(
-            @intFromEnum(platform_notifications.notificationAuthStatus()),
+        const auth: notif_mod.AuthStatus = @fromBackingInt(
+            @backingInt(platform_notifications.notificationAuthStatus()),
         );
         const route = notif_mod.decideRoute(
             true, // g_desktop_notifications already checked above
@@ -8037,7 +8027,7 @@ fn showToastZ(title: []const u8, body: []const u8) void {
 fn pollAgentMarker(surface: *Surface) void {
     const det = surface.agent_detection;
     const cur: agent_detector.State = if (det.visible()) det.state else .none;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (cur != surface.agent_notify_prev_state) {
         switch (notif_mod.agentMarkerAction(surface.agent_notify_prev_state, cur)) {
             .none => {},
@@ -8107,8 +8097,8 @@ fn deliverSessionToast(session: *ai_chat.Session, body: []const u8, is_viewing: 
     if (!g_desktop_notifications) return;
     const native_toast = platform_notifications.supports_desktop_notifications;
     ensureNotifAuthRequested(native_toast);
-    const auth: notif_mod.AuthStatus = @enumFromInt(
-        @intFromEnum(platform_notifications.notificationAuthStatus()),
+    const auth: notif_mod.AuthStatus = @fromBackingInt(
+        @backingInt(platform_notifications.notificationAuthStatus()),
     );
     const route = notif_mod.decideRoute(true, native_toast, auth, window_focused, is_viewing);
     if (route != .toast) return; // .badge is covered by attention_done / live state
@@ -8253,7 +8243,7 @@ fn runMainLoop(self: *AppWindow) !void {
     font.g_ft_lib = ft_lib;
     defer font.g_ft_lib = null;
 
-    std.debug.print("Requested font: {s} (weight: {})\n", .{ requested_font, @intFromEnum(requested_weight) });
+    std.debug.print("Requested font: {s} (weight: {})\n", .{ requested_font, @backingInt(requested_weight) });
     std.debug.print("Cursor style: {s}, blink: {}\n", .{ @tagName(g_cursor_style), g_cursor_blink });
 
     // Initialize system font discovery (keep alive for fallback lookups)
@@ -8506,11 +8496,11 @@ fn runMainLoop(self: *AppWindow) !void {
     // No resize will be needed because term_cols/term_rows match
     // what setScreenSize will compute from the window size.
     {
-        const initial_cwd: platform_pty_command.Cwd = if (g_initial_cwd_len > 0)
-            @ptrCast(&g_initial_cwd_buf)
+        const initial_cwd: platform_pty_command.Cwd = if (g_appwindow_state.initial_cwd_len > 0)
+            @ptrCast(&g_appwindow_state.initial_cwd_buf)
         else
             null;
-        g_initial_cwd_len = 0; // Clear after use
+        g_appwindow_state.initial_cwd_len = 0; // Clear after use
 
         if (bench_driver.isEnabled()) {
             // In-app GPU benchmark: spawn a no-shell virtual surface and hand
@@ -8611,14 +8601,14 @@ fn runMainLoop(self: *AppWindow) !void {
         // Dev/automation hook: WISPTERM_AUTOCONNECT names an SSH profile to
         // connect (plain) on launch; WISPTERM_AUTOCONNECT_TMUX connects one in
         // tmux control mode. No manual launcher click — for testing/automation.
-        if (std.process.getEnvVarOwned(allocator, "WISPTERM_AUTOCONNECT")) |autoconnect_profile| {
+        if (app_io.environ().getAlloc(allocator, "WISPTERM_AUTOCONNECT")) |autoconnect_profile| {
             defer allocator.free(autoconnect_profile);
             if (autoconnect_profile.len > 0) {
                 std.debug.print("ssh: auto-connecting profile '{s}'\n", .{autoconnect_profile});
                 _ = overlays.connectProfileByName(autoconnect_profile);
             }
         } else |_| {}
-        if (std.process.getEnvVarOwned(allocator, "WISPTERM_AUTOCONNECT_TMUX")) |p| {
+        if (app_io.environ().getAlloc(allocator, "WISPTERM_AUTOCONNECT_TMUX")) |p| {
             defer allocator.free(p);
             if (p.len > 0) {
                 std.debug.print("tmux: auto-connecting profile '{s}' (tmux)\n", .{p});
@@ -8653,7 +8643,7 @@ fn runMainLoop(self: *AppWindow) !void {
     defer if (config_watcher) |*w| w.deinit();
 
     // Initialize FPS timer
-    overlays.g_fps_last_time = std.time.milliTimestamp();
+    overlays.g_fps_last_time = app_io.milliTimestamp();
 
     // Apply fullscreen if requested (after all initialization is complete)
     std.debug.print("g_start_fullscreen = {}\n", .{g_start_fullscreen});
@@ -8685,7 +8675,7 @@ fn runMainLoop(self: *AppWindow) !void {
             const qr_allocator = g_allocator orelse allocator;
             if (weixin_qr_panel.refresh(qr_allocator)) applyUiEffect(.repaint);
         }
-        maybePrintMemoryDebug(std.time.milliTimestamp());
+        maybePrintMemoryDebug(app_io.milliTimestamp());
         flushAgentHistoryStoreIfDirty(false);
         pollUpdateCheck(self.app);
         if (sync_bridge.poll()) applyUiEffect(.repaint);
@@ -8696,7 +8686,7 @@ fn runMainLoop(self: *AppWindow) !void {
         // We wait for RESIZE_COALESCE_MS after last resize event before applying.
         // Only update the root grid dimensions here — actual terminal + PTY resize
         // is handled by computeSplitLayout → setScreenSize in the render loop below.
-        if (consumePendingGridResize(std.time.milliTimestamp())) |grid| {
+        if (consumePendingGridResize(app_io.milliTimestamp())) |grid| {
             term_cols = grid.cols;
             term_rows = grid.rows;
         }
@@ -8726,7 +8716,7 @@ fn runMainLoop(self: *AppWindow) !void {
 
         // A confirmed close gives capable Pi sessions a short window to run
         // `/wispterm-shutdown`; the deadline then falls back to normal PTY teardown.
-        const pi_shutdown_now = std.time.milliTimestamp();
+        const pi_shutdown_now = app_io.milliTimestamp();
         if (self.pi_shutdown.hasRequest() and !self.pi_shutdown.isPending()) {
             const requested = tab.requestPiGracefulShutdown();
             if (!self.pi_shutdown.begin(pi_shutdown_now, 2500, requested)) {
@@ -8781,7 +8771,7 @@ fn runMainLoop(self: *AppWindow) !void {
         // persists where the window was, not (0,0).
         rememberWindowedPosition(win);
         // Fire any due /loop or /watch tasks (UI thread: tab.g_tabs is populated).
-        ai_loop_store.tick(std.time.milliTimestamp());
+        ai_loop_store.tick(app_io.milliTimestamp());
         // Open any tabs requested via `wisptermctl spawn` (queued by the ctl
         // server thread, created here on the UI thread).
         control_api.drainSpawnQueue();
@@ -8789,7 +8779,7 @@ fn runMainLoop(self: *AppWindow) !void {
         // Handle bells, notifications, and OSC 52 clipboard writes staged by
         // the IO threads. This runs before the render gate: background-tab
         // output no longer triggers frames, so these must not depend on one.
-        const agent_poll_now_ms = std.time.milliTimestamp();
+        const agent_poll_now_ms = app_io.milliTimestamp();
         for (0..tab.g_tab_count) |ti| {
             if (tab.g_tabs[ti]) |tb| {
                 const tab_active = ti == active_tab_state.g_active_tab;
@@ -8846,7 +8836,7 @@ fn runMainLoop(self: *AppWindow) !void {
         }
         syncBackendSurfaceSize(fb_width, fb_height);
 
-        const gate_now = std.time.milliTimestamp();
+        const gate_now = app_io.milliTimestamp();
         applyUiEffect(g_appwindow_state.ssh_latency.tick(activeSshLatencyTarget(), gate_now, window_backend.postWakeup));
         const visible = window_backend.isVisible(win);
         const vis: render_gate.Visibility = if (!visible)
@@ -9114,7 +9104,7 @@ fn runMainLoop(self: *AppWindow) !void {
                                 // Render resize overlay:
                                 // - During divider dragging or timed overlay (equalize): show on ALL splits
                                 // - Otherwise: show only on focused split (for window resize)
-                                const show_timed_overlay = std.time.milliTimestamp() < overlays.resize.g_split_resize_overlay_until;
+                                const show_timed_overlay = app_io.milliTimestamp() < overlays.resize.g_split_resize_overlay_until;
                                 if (input.g_divider_dragging or show_timed_overlay) {
                                     overlays.renderResizeOverlayForSurface(surface, @floatFromInt(rect.width), @floatFromInt(rect.height));
                                 } else if (is_focused) {
@@ -9351,7 +9341,7 @@ test "appwindow: setRequestedFont keeps a private copy of the family string" {
     @memset(&src, 'x'); // clobber the source the way replaceStr would
     try std.testing.expectEqualStrings("JetBrains M", g_requested_font);
 
-    const long = "z" ** 1000;
+    const long = @import("test_data.zig").repeat("z", 1000);
     setRequestedFont(long);
     try std.testing.expect(g_requested_font.len < long.len);
 }
@@ -9584,7 +9574,7 @@ test "appwindow: agent terminal focus activates the owning tab and split" {
     Stub.surfaces = .{ &surface_b, &surface_c };
     var tab1_v = tab.TabState{
         .tree = try SplitTree.fromSnapshot(allocator, &root, Stub.make, null),
-        .focused = @enumFromInt(1),
+        .focused = @fromBackingInt(1),
     };
     defer tab1_v.tree.arena.deinit();
 
@@ -9608,7 +9598,7 @@ test "appwindow: agent terminal focus activates the owning tab and split" {
     try std.testing.expect(target.surface == &surface_c);
     try std.testing.expectEqual(@as(usize, 1), target.tab_index);
     try std.testing.expectEqual(@as(usize, 1), active_tab_state.g_active_tab);
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @intFromEnum(tab1_v.focused));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @backingInt(tab1_v.focused));
 }
 
 test "appwindow: ui screenshot base dir falls back to exports dir" {

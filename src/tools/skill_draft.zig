@@ -11,7 +11,7 @@ pub const DraftInput = struct {
 };
 
 pub fn buildDraftPrompt(allocator: std.mem.Allocator, input: DraftInput) ![]u8 {
-    return std.fmt.allocPrint(allocator,
+    return allocator.print(
         \\Draft a WispTerm SKILL.md for a local executable tool.
         \\
         \\Rules:

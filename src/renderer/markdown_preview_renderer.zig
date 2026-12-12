@@ -16,9 +16,7 @@ const titlebar = AppWindow.titlebar;
 const font = AppWindow.font;
 const gpu = AppWindow.gpu;
 const ui_pipeline = @import("ui_pipeline.zig");
-const c = @cImport({
-    @cInclude("stb_image.h");
-});
+const c = @import("../stb.zig");
 
 const FOOTER_HEIGHT: f32 = 44;
 /// Re-exported from the pure geometry module so the drawn header height and the
@@ -141,12 +139,12 @@ fn truncatedBannerText(buf: []u8, head_bytes: usize) []const u8 {
     const kib: usize = 1024;
     const mib: usize = 1024 * 1024;
     if (head_bytes >= mib) {
-        return std.fmt.bufPrint(buf, "Large file: showing first {d}.{d} MB (scroll to read more)", .{ head_bytes / mib, (head_bytes % mib) * 10 / mib }) catch buf[0..0];
+        return std.mem.print(buf, "Large file: showing first {d}.{d} MB (scroll to read more)", .{ head_bytes / mib, (head_bytes % mib) * 10 / mib }) catch buf[0..0];
     }
     if (head_bytes >= kib) {
-        return std.fmt.bufPrint(buf, "Large file: showing first {d} KB (scroll to read more)", .{head_bytes / kib}) catch buf[0..0];
+        return std.mem.print(buf, "Large file: showing first {d} KB (scroll to read more)", .{head_bytes / kib}) catch buf[0..0];
     }
-    return std.fmt.bufPrint(buf, "Large file: showing first {d} bytes (scroll to read more)", .{head_bytes}) catch buf[0..0];
+    return std.mem.print(buf, "Large file: showing first {d} bytes (scroll to read more)", .{head_bytes}) catch buf[0..0];
 }
 
 fn renderFooter(
@@ -219,7 +217,7 @@ fn renderDocument(
     var lines = std.mem.splitScalar(u8, pane.sourceText(), '\n');
     while (lines.next()) |raw_line| {
         if (rendered >= MAX_RENDER_LINES) break;
-        const line = std.mem.trimRight(u8, raw_line, "\r");
+        const line = std.mem.trimEnd(u8, raw_line, "\r");
         // renderMarkdownLine measures every line but only draws the on-screen
         // slice, so we keep walking past the viewport bottom to accumulate the
         // full content height (needed to clamp scroll) without extra draw cost.
@@ -261,7 +259,7 @@ fn countNonBlankLines(source: []const u8) usize {
 }
 
 const TableLayout = struct {
-    widths: [markdown_preview.MAX_TABLE_COLS]f32 = [_]f32{0} ** markdown_preview.MAX_TABLE_COLS,
+    widths: [markdown_preview.MAX_TABLE_COLS]f32 = @splat(0),
     col_count: usize = 0,
     total_w: f32 = 0,
 };
@@ -343,7 +341,7 @@ fn renderDelimitedDocument(
         var buffers: [markdown_preview.MAX_TABLE_COLS][markdown_preview.MAX_TABLE_CELL_BYTES]u8 = undefined;
         var lines = std.mem.splitScalar(u8, source, '\n');
         while (lines.next()) |raw_line| {
-            const line = std.mem.trimRight(u8, raw_line, "\r");
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
             if (std.mem.trim(u8, line, " \t").len == 0) continue;
 
             const row = markdown_preview.parseDelimitedRow(line, delimiter, &buffers);
@@ -422,7 +420,7 @@ fn computeTableLayout(source: []const u8, delimiter: u8, max_w: f32) TableLayout
 
     while (lines.next()) |raw_line| {
         if (scanned >= MAX_TABLE_SCAN_ROWS) break;
-        const line = std.mem.trimRight(u8, raw_line, "\r");
+        const line = std.mem.trimEnd(u8, raw_line, "\r");
         if (std.mem.trim(u8, line, " \t").len == 0) continue;
 
         const row = markdown_preview.parseDelimitedRow(line, delimiter, &buffers);
@@ -735,7 +733,7 @@ fn ensureImageTexture(pane: *PreviewPane) bool {
     const source = pane.sourceText();
     if (source.len == 0 or source.len > std.math.maxInt(c_int)) {
         var bytes_buf: [32]u8 = undefined;
-        const bytes_s = std.fmt.bufPrint(&bytes_buf, "{d}", .{source.len}) catch "";
+        const bytes_s = std.mem.print(&bytes_buf, "{d}", .{source.len}) catch "";
         preview_diagnostics.debug("image-decode", &.{
             .{ .key = "stage", .value = "invalid-source-size" },
             .{ .key = "kind", .value = @tagName(pane.kind) },
@@ -751,7 +749,7 @@ fn ensureImageTexture(pane: *PreviewPane) bool {
     const data = c.stbi_load_from_memory(@ptrCast(source.ptr), @intCast(source.len), &w, &h, &n, 4);
     if (data == null or w <= 0 or h <= 0) {
         var bytes_buf: [32]u8 = undefined;
-        const bytes_s = std.fmt.bufPrint(&bytes_buf, "{d}", .{source.len}) catch "";
+        const bytes_s = std.mem.print(&bytes_buf, "{d}", .{source.len}) catch "";
         preview_diagnostics.debug("image-decode", &.{
             .{ .key = "stage", .value = "decode-failed" },
             .{ .key = "kind", .value = @tagName(pane.kind) },
@@ -773,9 +771,9 @@ fn ensureImageTexture(pane: *PreviewPane) bool {
     var width_buf: [32]u8 = undefined;
     var height_buf: [32]u8 = undefined;
     var bytes_buf: [32]u8 = undefined;
-    const width_s = std.fmt.bufPrint(&width_buf, "{d}", .{w}) catch "";
-    const height_s = std.fmt.bufPrint(&height_buf, "{d}", .{h}) catch "";
-    const bytes_s = std.fmt.bufPrint(&bytes_buf, "{d}", .{source.len}) catch "";
+    const width_s = std.mem.print(&width_buf, "{d}", .{w}) catch "";
+    const height_s = std.mem.print(&height_buf, "{d}", .{h}) catch "";
+    const bytes_s = std.mem.print(&bytes_buf, "{d}", .{source.len}) catch "";
     preview_diagnostics.debug("image-decode", &.{
         .{ .key = "stage", .value = "ready" },
         .{ .key = "kind", .value = @tagName(pane.kind) },
@@ -811,7 +809,7 @@ fn renderMarkdownLine(
     code_bg: [3]f32,
     border: [3]f32,
 ) f32 {
-    const trimmed = std.mem.trimLeft(u8, raw_line, " \t");
+    const trimmed = std.mem.trimStart(u8, raw_line, " \t");
     // Plain-text previews (.txt, .log) have no markdown: a line of backticks
     // or tildes is content, not a code fence.
     if (pane.kind != .text and isFence(trimmed)) {
@@ -878,7 +876,7 @@ fn renderMarkdownLine(
         color = muted;
         indent = 18;
         left_rule = accent;
-        text = cleanInline(&clean_buf, std.mem.trimLeft(u8, trimmed[1..], " \t"));
+        text = cleanInline(&clean_buf, std.mem.trimStart(u8, trimmed[1..], " \t"));
     } else if (isHorizontalRule(trimmed)) {
         const line_y_top = y_from_top + row_h * 0.5;
         if (line_y_top >= body_top and line_y_top <= body_top + body_h) {
@@ -984,7 +982,7 @@ fn headingBody(line: []const u8) ?Heading {
     var level: usize = 0;
     while (level < line.len and line[level] == '#' and level < 6) : (level += 1) {}
     if (level == 0 or level >= line.len or line[level] != ' ') return null;
-    return .{ .level = level, .body = std.mem.trimLeft(u8, line[level + 1 ..], " \t") };
+    return .{ .level = level, .body = std.mem.trimStart(u8, line[level + 1 ..], " \t") };
 }
 
 fn htmlHeadingBody(line: []const u8) ?Heading {
@@ -1021,12 +1019,12 @@ fn isHorizontalRule(line: []const u8) bool {
 
 fn listBody(line: []const u8) ?List {
     if (line.len >= 2 and (line[0] == '-' or line[0] == '*' or line[0] == '+') and isSpace(line[1])) {
-        return .{ .body = std.mem.trimLeft(u8, line[2..], " \t") };
+        return .{ .body = std.mem.trimStart(u8, line[2..], " \t") };
     }
     var i: usize = 0;
     while (i < line.len and std.ascii.isDigit(line[i])) : (i += 1) {}
     if (i > 0 and i + 1 < line.len and (line[i] == '.' or line[i] == ')') and isSpace(line[i + 1])) {
-        return .{ .body = std.mem.trimLeft(u8, line[i + 2 ..], " \t") };
+        return .{ .body = std.mem.trimStart(u8, line[i + 2 ..], " \t") };
     }
     return null;
 }

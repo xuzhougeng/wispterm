@@ -1,13 +1,8 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const process_shared = @import("process_shared.zig");
 const ssh_connection = @import("../ssh/connection.zig");
-
-const c = if (builtin.os.tag != .windows) @cImport({
-    @cInclude("sys/types.h");
-    @cInclude("unistd.h");
-    @cInclude("pwd.h");
-}) else {};
 
 pub const CommandLineBuffer = [256]u8;
 pub const CwdBuffer = [260]u8;
@@ -49,10 +44,10 @@ pub fn resolveShellCommandLine(out_buf: *CommandLineBuffer, cmd: []const u8) usi
 pub fn detectDefaultShell(out: []u8) []const u8 {
     if (builtin.os.tag != .windows) {
         var passwd_buf: [4096]u8 = undefined;
-        var entry: c.struct_passwd = undefined;
-        var result: ?*c.struct_passwd = null;
-        if (c.getpwuid_r(c.getuid(), &entry, &passwd_buf, passwd_buf.len, &result) == 0 and result != null) {
-            if (entry.pw_shell) |shell_ptr| {
+        var entry: std.c.passwd = undefined;
+        var result: ?*std.c.passwd = null;
+        if (std.c.getpwuid_r(std.c.getuid(), &entry, &passwd_buf, passwd_buf.len, &result) == 0 and result != null) {
+            if (entry.shell) |shell_ptr| {
                 const shell = std.mem.sliceTo(shell_ptr, 0);
                 if (shell.len != 0) {
                     const len = @min(out.len, shell.len);
@@ -69,7 +64,7 @@ pub fn detectDefaultShell(out: []u8) []const u8 {
 }
 
 pub fn allocCommandLineFromUtf8(allocator: std.mem.Allocator, command: []const u8) !OwnedCommandLine {
-    return allocator.dupeZ(u8, command);
+    return allocator.dupeSentinel(u8, command, 0);
 }
 
 pub fn freeCommandLine(allocator: std.mem.Allocator, command: OwnedCommandLine) void {
@@ -87,7 +82,7 @@ pub fn commandLineDisplay(command: CommandLine, out: []u8) []const u8 {
 }
 
 pub fn allocCwdFromUtf8(allocator: std.mem.Allocator, cwd: []const u8) !OwnedCwd {
-    return allocator.dupeZ(u8, cwd);
+    return allocator.dupeSentinel(u8, cwd, 0);
 }
 
 pub fn freeCwd(allocator: std.mem.Allocator, cwd: OwnedCwd) void {
@@ -149,13 +144,13 @@ pub const Command = struct {
     /// a defunct child under the emulator.
     pub fn waitUntilReaped(self: *Command, timeout_ms: u64) ?Exit {
         if (self.pid <= 0) return null;
-        const start_ms = std.time.milliTimestamp();
+        const start_ms = app_io.milliTimestamp();
         while (true) {
             const result = self.wait(false) catch return null;
             if (result) |exit| return exit;
             if (self.pid <= 0) return null;
-            if (std.time.milliTimestamp() - start_ms >= @as(i64, @intCast(timeout_ms))) return null;
-            std.Thread.sleep(5 * std.time.ns_per_ms);
+            if (app_io.milliTimestamp() - start_ms >= @as(i64, @intCast(timeout_ms))) return null;
+            app_io.sleep(5 * std.time.ns_per_ms);
         }
     }
 
@@ -442,30 +437,30 @@ test "Command.wait reaps an exited child so it does not stay defunct" {
 
     // `/bin/sh -c` matches the other POSIX spawn tests in this file. A bare
     // `/bin/true` exited 1 on macOS ARM CI, which is not the reap invariant.
-    var child = std.process.Child.init(&.{ "/bin/sh", "-c", "exit 42" }, std.testing.allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{ "/bin/sh", "-c", "exit 42" } };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    const child = try std.process.spawn(app_io.io(), spawn_options);
 
-    var cmd = Command{ .pid = child.id };
+    var cmd = Command{ .pid = child.id.? };
     defer cmd.deinit();
     const exit = cmd.waitUntilReaped(500) orelse return error.NotReaped;
     try std.testing.expectEqual(Command.Exit{ .exited = 42 }, exit);
     try std.testing.expectEqual(@as(std.c.pid_t, -1), cmd.pid);
-    try std.testing.expectEqual(process_shared.WaitResult.no_child, process_shared.reapChild(child.id, 0));
+    try std.testing.expectEqual(process_shared.WaitResult.no_child, process_shared.reapChild(child.id.?, 0));
 }
 
 test "waitUntilReaped catches a child that exits after the first WNOHANG" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
 
-    var child = std.process.Child.init(&.{ "/bin/sh", "-c", "sleep 0.05" }, std.testing.allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{ "/bin/sh", "-c", "sleep 0.05" } };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    const child = try std.process.spawn(app_io.io(), spawn_options);
 
-    var cmd = Command{ .pid = child.id };
+    var cmd = Command{ .pid = child.id.? };
     defer cmd.deinit();
     const first = try cmd.wait(false);
     if (first) |exit| {
@@ -475,7 +470,7 @@ test "waitUntilReaped catches a child that exits after the first WNOHANG" {
         try std.testing.expectEqual(Command.Exit{ .exited = 0 }, exit);
     }
     try std.testing.expectEqual(@as(std.c.pid_t, -1), cmd.pid);
-    try std.testing.expectEqual(process_shared.WaitResult.no_child, process_shared.reapChild(child.id, 0));
+    try std.testing.expectEqual(process_shared.WaitResult.no_child, process_shared.reapChild(child.id.?, 0));
 }
 
 test "Command.kill sends SIGHUP and the child is reaped as signaled" {
@@ -485,18 +480,15 @@ test "Command.kill sends SIGHUP and the child is reaped as signaled" {
     // platform terminal setup unrelated to what's under test.
     if (builtin.os.tag == .windows) return error.SkipZigTest;
 
-    var child = std.process.Child.init(&.{ "sleep", "30" }, std.testing.allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{ "sleep", "30" } };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    var child = try std.process.spawn(app_io.io(), spawn_options);
 
-    var cmd = Command{ .pid = child.id };
+    var cmd = Command{ .pid = child.id.? };
     cmd.kill();
 
-    // Block for the reap ourselves (rather than child.wait()) so we can
-    // inspect the raw wait status and confirm it was SIGHUP specifically.
-    const result = std.posix.waitpid(child.id, 0);
-    try std.testing.expect(std.posix.W.IFSIGNALED(result.status));
-    try std.testing.expectEqual(@as(u32, @intCast(std.posix.SIG.HUP)), std.posix.W.TERMSIG(result.status));
+    const term = try child.wait(app_io.io());
+    try std.testing.expectEqual(std.process.Child.Term{ .signal = .HUP }, term);
 }

@@ -1,4 +1,5 @@
 //! Agent file tool adapters.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("../assistant/conversation/types.zig");
 const agent_file_edit = @import("../agent/file_edit.zig");
@@ -33,10 +34,10 @@ fn writeLocalFileAtomic(allocator: std.mem.Allocator, resolved: []const u8, cont
 
 fn renderReadResult(ctx: *ToolContext, path: []const u8, bytes: []const u8, offset: usize, limit: usize) ![]u8 {
     if (bytes.len >= agent_file_edit.MAX_FILE_BYTES) {
-        return std.fmt.allocPrint(ctx.allocator, "File {s} is too large (>= {d} bytes). Use offset/limit to read a range.", .{ path, agent_file_edit.MAX_FILE_BYTES });
+        return ctx.allocator.print("File {s} is too large (>= {d} bytes). Use offset/limit to read a range.", .{ path, agent_file_edit.MAX_FILE_BYTES });
     }
     if (agent_file_edit.looksBinary(bytes)) {
-        return std.fmt.allocPrint(ctx.allocator, "File {s} appears to be binary; refusing to read as text.", .{path});
+        return ctx.allocator.print("File {s} appears to be binary; refusing to read as text.", .{path});
     }
     const numbered = try agent_file_edit.sliceLinesAlloc(ctx.allocator, bytes, offset, limit);
     return tool_output.truncateOwned(ctx.allocator, ctx.settings, numbered);
@@ -75,7 +76,7 @@ const SurfaceAccess = enum { read, write };
 fn resolveFileTarget(ctx: *ToolContext, surface_id: ?[]const u8, required_access: SurfaceAccess) !FileTarget {
     const sid = surface_id orelse terminal_tools.selectedWriteContext(ctx) orelse return .{ .local = null };
     const snapshot = ctx.tool_snapshot orelse return .{
-        .err = try std.fmt.allocPrint(ctx.allocator, "No terminal snapshot is available for surface_id={s}.", .{sid}),
+        .err = try ctx.allocator.print("No terminal snapshot is available for surface_id={s}.", .{sid}),
     };
     const surface = terminal_tools.resolveSurfaceId(snapshot, sid, terminal_tools.selectedWriteContext(ctx)) orelse {
         return .{ .err = try terminal_tools.allocNoSurfaceError(ctx.allocator, snapshot, sid) };
@@ -89,13 +90,13 @@ fn resolveFileTarget(ctx: *ToolContext, surface_id: ?[]const u8, required_access
     if (!surface.is_ssh) return .{ .local = surface };
     if (surface.ssh_connection) |conn| return .{ .remote = .{ .surface = surface, .conn = conn } };
     if (ctx.sshConnectionForSurface(surface.id)) |conn| return .{ .remote = .{ .surface = surface, .conn = conn } };
-    return .{ .err = try std.fmt.allocPrint(ctx.allocator, "Surface {s} is an SSH terminal but its connection is unavailable.", .{surface.id}) };
+    return .{ .err = try ctx.allocator.print("Surface {s} is an SSH terminal but its connection is unavailable.", .{surface.id}) };
 }
 
 fn resolveCopyEndpoint(ctx: *ToolContext, surface_id: ?[]const u8, required_access: SurfaceAccess) !CopyEndpoint {
     const sid = surface_id orelse return .{ .local = null };
     const snapshot = ctx.tool_snapshot orelse return .{
-        .err = try std.fmt.allocPrint(ctx.allocator, "No terminal snapshot is available for surface_id={s}.", .{sid}),
+        .err = try ctx.allocator.print("No terminal snapshot is available for surface_id={s}.", .{sid}),
     };
     const surface = terminal_tools.resolveSurfaceId(snapshot, sid, terminal_tools.selectedWriteContext(ctx)) orelse {
         return .{ .err = try terminal_tools.allocNoSurfaceError(ctx.allocator, snapshot, sid) };
@@ -112,7 +113,7 @@ fn resolveCopyEndpoint(ctx: *ToolContext, surface_id: ?[]const u8, required_acce
         if (ctx.sshConnectionForSurface(surface.id)) |conn| {
             return .{ .ssh = .{ .surface = surface, .conn = conn } };
         }
-        return .{ .err = try std.fmt.allocPrint(ctx.allocator, "Surface {s} is an SSH terminal but its connection is unavailable.", .{surface.id}) };
+        return .{ .err = try ctx.allocator.print("Surface {s} is an SSH terminal but its connection is unavailable.", .{surface.id}) };
     }
     if (surface.is_wsl) return .{ .wsl = surface };
     return .{ .local = surface };
@@ -124,8 +125,8 @@ fn posixPathIsAbsolute(path: []const u8) bool {
 
 fn posixJoin(allocator: std.mem.Allocator, parent: []const u8, child: []const u8) ![]u8 {
     if (parent.len == 0) return allocator.dupe(u8, child);
-    if (parent[parent.len - 1] == '/') return std.fmt.allocPrint(allocator, "{s}{s}", .{ parent, child });
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ parent, child });
+    if (parent[parent.len - 1] == '/') return allocator.print("{s}{s}", .{ parent, child });
+    return allocator.print("{s}/{s}", .{ parent, child });
 }
 
 fn endpointCwd(ctx: *ToolContext, endpoint: CopyEndpoint) ?[]const u8 {
@@ -228,33 +229,33 @@ fn gateForFileTarget(ctx: *ToolContext, target: FileTarget, path: []const u8, is
 
 fn ensureLocalParent(path: []const u8) !void {
     if (std.fs.path.dirname(path)) |parent| {
-        if (parent.len > 0) try std.fs.cwd().makePath(parent);
+        if (parent.len > 0) try std.Io.Dir.cwd().createDirPath(app_io.io(), parent);
     }
 }
 
-fn openLocalReadFile(path: []const u8) !std.fs.File {
-    if (std.fs.path.isAbsolute(path)) return std.fs.openFileAbsolute(path, .{});
-    return std.fs.cwd().openFile(path, .{});
+fn openLocalReadFile(path: []const u8) !std.Io.File {
+    if (std.fs.path.isAbsolute(path)) return std.Io.Dir.openFileAbsolute(app_io.io(), path, .{});
+    return std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
 }
 
-fn createLocalWriteFile(path: []const u8) !std.fs.File {
+fn createLocalWriteFile(path: []const u8) !std.Io.File {
     try ensureLocalParent(path);
-    if (std.fs.path.isAbsolute(path)) return std.fs.createFileAbsolute(path, .{ .truncate = true });
-    return std.fs.cwd().createFile(path, .{ .truncate = true });
+    if (std.fs.path.isAbsolute(path)) return std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true });
+    return std.Io.Dir.cwd().createFile(app_io.io(), path, .{ .truncate = true });
 }
 
 fn copyLocalFileStreaming(source_path: []const u8, dest_path: []const u8) !u64 {
     var src = try openLocalReadFile(source_path);
-    defer src.close();
+    defer src.close(app_io.io());
     var dst = try createLocalWriteFile(dest_path);
-    defer dst.close();
+    defer dst.close(app_io.io());
 
     var total: u64 = 0;
     var buf: [64 * 1024]u8 = undefined;
     while (true) {
-        const n = try src.read(&buf);
+        const n = try app_io.read(src, &buf);
         if (n == 0) break;
-        try dst.writeAll(buf[0..n]);
+        try dst.writeStreamingAll(app_io.io(), buf[0..n]);
         total += n;
     }
     return total;
@@ -282,12 +283,12 @@ pub fn copyFile(
     if (dest_endpoint == .err) return dest_endpoint.err;
 
     const source_path = resolveEndpointPath(ctx, source_endpoint, source_path_in) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to resolve source path {s}: {s}", .{ source_path_in, @errorName(err) });
+        return ctx.allocator.print("Failed to resolve source path {s}: {s}", .{ source_path_in, @errorName(err) });
     };
     defer ctx.allocator.free(source_path);
 
     const dest_path = defaultDestinationPath(ctx, dest_endpoint, source_path, dest_name, dest_path_in) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to resolve destination path: {s}", .{@errorName(err)});
+        return ctx.allocator.print("Failed to resolve destination path: {s}", .{@errorName(err)});
     };
     defer ctx.allocator.free(dest_path);
 
@@ -308,7 +309,7 @@ pub fn copyFile(
     };
     const gate = tool_access.mergeGates(source_gate, dest_gate);
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
-        const summary = try std.fmt.allocPrint(ctx.allocator, "{s} -> {s}", .{ source_path, dest_path });
+        const summary = try ctx.allocator.print("{s} -> {s}", .{ source_path, dest_path });
         defer ctx.allocator.free(summary);
         const reason = if (gate.blacklisted) "Copies a protected path - confirm to allow" else "Copy file";
         if (!ctx.requestApproval("copy_file", summary, reason)) {
@@ -320,21 +321,21 @@ pub fn copyFile(
         .ssh => |src_remote| {
             if (dest_endpoint == .ssh) return ctx.allocator.dupe(u8, "copy_file does not support SSH-to-SSH copies yet. Pull to local wispterm-files first, then push to the destination SSH surface.");
             const local_dest = localPathForEndpoint(ctx, dest_endpoint, dest_path) catch |err| {
-                return std.fmt.allocPrint(ctx.allocator, "Failed to map destination path {s}: {s}", .{ dest_path, @errorName(err) });
+                return ctx.allocator.print("Failed to map destination path {s}: {s}", .{ dest_path, @errorName(err) });
             };
             defer ctx.allocator.free(local_dest);
             try ensureLocalParent(local_dest);
             var remote_buf: [512]u8 = undefined;
             const remote_src = remoteSpecChecked(&remote_buf, &src_remote.conn, source_path) catch |err| {
-                return std.fmt.allocPrint(ctx.allocator, "Failed to build SSH source path: {s}", .{@errorName(err)});
+                return ctx.allocator.print("Failed to build SSH source path: {s}", .{@errorName(err)});
             };
             const result = scp.transfer(ctx.allocator, &src_remote.conn, remote_src, local_dest);
-            if (result != .ok) return std.fmt.allocPrint(ctx.allocator, "Failed to copy SSH file {s} to {s}: {s}", .{ source_path, local_dest, @tagName(result) });
-            return std.fmt.allocPrint(ctx.allocator, "copied source=ssh:{s} local_path={s}", .{ source_path, local_dest });
+            if (result != .ok) return ctx.allocator.print("Failed to copy SSH file {s} to {s}: {s}", .{ source_path, local_dest, @tagName(result) });
+            return ctx.allocator.print("copied source=ssh:{s} local_path={s}", .{ source_path, local_dest });
         },
         .local, .wsl => {
             const local_source = localPathForEndpoint(ctx, source_endpoint, source_path) catch |err| {
-                return std.fmt.allocPrint(ctx.allocator, "Failed to map source path {s}: {s}", .{ source_path, @errorName(err) });
+                return ctx.allocator.print("Failed to map source path {s}: {s}", .{ source_path, @errorName(err) });
             };
             defer ctx.allocator.free(local_source);
 
@@ -342,23 +343,23 @@ pub fn copyFile(
                 .ssh => |dst_remote| {
                     var remote_buf: [512]u8 = undefined;
                     const remote_dst = remoteSpecChecked(&remote_buf, &dst_remote.conn, dest_path) catch |err| {
-                        return std.fmt.allocPrint(ctx.allocator, "Failed to build SSH destination path: {s}", .{@errorName(err)});
+                        return ctx.allocator.print("Failed to build SSH destination path: {s}", .{@errorName(err)});
                     };
                     const result = scp.transfer(ctx.allocator, &dst_remote.conn, local_source, remote_dst);
-                    if (result != .ok) return std.fmt.allocPrint(ctx.allocator, "Failed to copy local file {s} to SSH {s}: {s}", .{ local_source, dest_path, @tagName(result) });
-                    return std.fmt.allocPrint(ctx.allocator, "copied source={s} remote_path={s}", .{ local_source, dest_path });
+                    if (result != .ok) return ctx.allocator.print("Failed to copy local file {s} to SSH {s}: {s}", .{ local_source, dest_path, @tagName(result) });
+                    return ctx.allocator.print("copied source={s} remote_path={s}", .{ local_source, dest_path });
                 },
                 .local, .wsl => {
                     const local_dest = localPathForEndpoint(ctx, dest_endpoint, dest_path) catch |err| {
-                        return std.fmt.allocPrint(ctx.allocator, "Failed to map destination path {s}: {s}", .{ dest_path, @errorName(err) });
+                        return ctx.allocator.print("Failed to map destination path {s}: {s}", .{ dest_path, @errorName(err) });
                     };
                     defer ctx.allocator.free(local_dest);
                     const bytes = copyLocalFileStreaming(local_source, local_dest) catch |err| {
-                        return std.fmt.allocPrint(ctx.allocator, "Failed to copy {s} to {s}: {s}", .{ local_source, local_dest, @errorName(err) });
+                        return ctx.allocator.print("Failed to copy {s} to {s}: {s}", .{ local_source, local_dest, @errorName(err) });
                     };
                     return switch (dest_endpoint) {
-                        .wsl => std.fmt.allocPrint(ctx.allocator, "copied bytes={d} wsl_path={s} local_path={s}", .{ bytes, dest_path, local_dest }),
-                        else => std.fmt.allocPrint(ctx.allocator, "copied bytes={d} local_path={s}", .{ bytes, local_dest }),
+                        .wsl => ctx.allocator.print("copied bytes={d} wsl_path={s} local_path={s}", .{ bytes, dest_path, local_dest }),
+                        else => ctx.allocator.print("copied bytes={d} local_path={s}", .{ bytes, local_dest }),
                     };
                 },
                 .err => unreachable,
@@ -377,7 +378,7 @@ pub fn readFile(ctx: *ToolContext, path: []const u8, surface_id: ?[]const u8, of
     const target = try resolveFileTarget(ctx, surface_id, .read);
     if (target == .err) return target.err;
     const resolved = resolveFileTargetPath(ctx, target, path) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to resolve {s}: {s}", .{ path, @errorName(err) });
+        return ctx.allocator.print("Failed to resolve {s}: {s}", .{ path, @errorName(err) });
     };
     defer ctx.allocator.free(resolved);
 
@@ -391,19 +392,19 @@ pub fn readFile(ctx: *ToolContext, path: []const u8, surface_id: ?[]const u8, of
 
     if (target == .remote) {
         const bytes = scp.sshReadFile(ctx.allocator, &target.remote.conn, resolved, agent_file_edit.MAX_FILE_BYTES) orelse
-            return std.fmt.allocPrint(ctx.allocator, "Failed to read remote file {s}", .{resolved});
+            return ctx.allocator.print("Failed to read remote file {s}", .{resolved});
         defer ctx.allocator.free(bytes);
         return renderReadResult(ctx, resolved, bytes, offset, limit);
     }
     const local_path = localPathForFileTarget(ctx, target, resolved) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to map {s}: {s}", .{ resolved, @errorName(err) });
+        return ctx.allocator.print("Failed to map {s}: {s}", .{ resolved, @errorName(err) });
     };
     defer ctx.allocator.free(local_path);
-    const bytes = std.fs.cwd().readFileAlloc(ctx.allocator, local_path, agent_file_edit.MAX_FILE_BYTES) catch |err| {
-        if (err == error.FileTooBig) {
-            return std.fmt.allocPrint(ctx.allocator, "File {s} is too large (>= {d} bytes). Use offset/limit to read a range.", .{ resolved, agent_file_edit.MAX_FILE_BYTES });
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), local_path, ctx.allocator, .limited(agent_file_edit.MAX_FILE_BYTES)) catch |err| {
+        if (err == error.StreamTooLong) {
+            return ctx.allocator.print("File {s} is too large (>= {d} bytes). Use offset/limit to read a range.", .{ resolved, agent_file_edit.MAX_FILE_BYTES });
         }
-        return std.fmt.allocPrint(ctx.allocator, "Failed to read {s}: {s}", .{ resolved, @errorName(err) });
+        return ctx.allocator.print("Failed to read {s}: {s}", .{ resolved, @errorName(err) });
     };
     defer ctx.allocator.free(bytes);
     return renderReadResult(ctx, resolved, bytes, offset, limit);
@@ -418,7 +419,7 @@ pub fn writeFile(ctx: *ToolContext, path: []const u8, content: []const u8, surfa
     const target = try resolveFileTarget(ctx, surface_id, .write);
     if (target == .err) return target.err;
     const resolved = resolveFileTargetPath(ctx, target, path) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to resolve {s}: {s}", .{ path, @errorName(err) });
+        return ctx.allocator.print("Failed to resolve {s}: {s}", .{ path, @errorName(err) });
     };
     defer ctx.allocator.free(resolved);
     const gate = gateForFileTarget(ctx, target, resolved, true);
@@ -437,7 +438,7 @@ pub fn writeFile(ctx: *ToolContext, path: []const u8, content: []const u8, surfa
             const local_path = localPathForFileTarget(ctx, target, resolved) catch null;
             if (local_path) |p| {
                 defer ctx.allocator.free(p);
-                if (std.fs.cwd().readFileAlloc(ctx.allocator, p, agent_file_edit.MAX_FILE_BYTES)) |bytes| {
+                if (std.Io.Dir.cwd().readFileAlloc(app_io.io(), p, ctx.allocator, .limited(agent_file_edit.MAX_FILE_BYTES))) |bytes| {
                     old_content = bytes;
                     owns_old = true;
                 } else |_| {}
@@ -450,7 +451,7 @@ pub fn writeFile(ctx: *ToolContext, path: []const u8, content: []const u8, surfa
     ctx.emitNote(diff);
 
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
-        const reason = try std.fmt.allocPrint(ctx.allocator, "Write {s}", .{resolved});
+        const reason = try ctx.allocator.print("Write {s}", .{resolved});
         defer ctx.allocator.free(reason);
         if (!ctx.requestApproval("write_file", resolved, reason)) {
             return tool_output.deniedResult(ctx.allocator, resolved, "operator rejected file write");
@@ -459,18 +460,18 @@ pub fn writeFile(ctx: *ToolContext, path: []const u8, content: []const u8, surfa
 
     if (target == .remote) {
         if (!scp.sshWriteFile(ctx.allocator, &target.remote.conn, resolved, content)) {
-            return std.fmt.allocPrint(ctx.allocator, "Failed to write remote file {s}", .{resolved});
+            return ctx.allocator.print("Failed to write remote file {s}", .{resolved});
         }
     } else {
         const local_path = localPathForFileTarget(ctx, target, resolved) catch |err| {
-            return std.fmt.allocPrint(ctx.allocator, "Failed to map {s}: {s}", .{ resolved, @errorName(err) });
+            return ctx.allocator.print("Failed to map {s}: {s}", .{ resolved, @errorName(err) });
         };
         defer ctx.allocator.free(local_path);
         writeLocalFileAtomic(ctx.allocator, local_path, content) catch |err| {
-            return std.fmt.allocPrint(ctx.allocator, "Failed to write {s}: {s}", .{ resolved, @errorName(err) });
+            return ctx.allocator.print("Failed to write {s}: {s}", .{ resolved, @errorName(err) });
         };
     }
-    return std.fmt.allocPrint(ctx.allocator, "Wrote {d} bytes to {s}", .{ content.len, resolved });
+    return ctx.allocator.print("Wrote {d} bytes to {s}", .{ content.len, resolved });
 }
 
 // ---------------------------------------------------------------------------
@@ -482,7 +483,7 @@ pub fn editFile(ctx: *ToolContext, path: []const u8, old_string: []const u8, new
     const target = try resolveFileTarget(ctx, surface_id, .write);
     if (target == .err) return target.err;
     const resolved = resolveFileTargetPath(ctx, target, path) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to resolve {s}: {s}", .{ path, @errorName(err) });
+        return ctx.allocator.print("Failed to resolve {s}: {s}", .{ path, @errorName(err) });
     };
     defer ctx.allocator.free(resolved);
 
@@ -519,7 +520,7 @@ fn tryRemoteEditFile(
         .ok => |ok| {
             defer check.deinit(ctx.allocator);
             if (gate.blacklisted) {
-                const note = try std.fmt.allocPrint(ctx.allocator, "edit_file {s}: protected path - diff hidden ({d} change(s))", .{ resolved, ok.occurrences });
+                const note = try ctx.allocator.print("edit_file {s}: protected path - diff hidden ({d} change(s))", .{ resolved, ok.occurrences });
                 defer ctx.allocator.free(note);
                 ctx.emitNote(note);
             } else {
@@ -527,7 +528,7 @@ fn tryRemoteEditFile(
             }
 
             if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
-                const reason = try std.fmt.allocPrint(ctx.allocator, "Edit {s} ({d} change(s))", .{ resolved, ok.occurrences });
+                const reason = try ctx.allocator.print("Edit {s} ({d} change(s))", .{ resolved, ok.occurrences });
                 defer ctx.allocator.free(reason);
                 if (!ctx.requestApproval("edit_file", resolved, reason)) {
                     return .{ .done = try tool_output.deniedResult(ctx.allocator, resolved, "operator rejected file edit") };
@@ -536,8 +537,8 @@ fn tryRemoteEditFile(
 
             const apply = scp.sshRemoteEditApply(ctx.allocator, conn, resolved, old_string, new_string, replace_all);
             switch (apply) {
-                .unavailable => return .{ .done = try std.fmt.allocPrint(ctx.allocator, "wispterm-filetool disappeared before applying {s}; retry the edit to use the legacy fallback.", .{resolved}) },
-                .ok => |occurrences| return .{ .done = try std.fmt.allocPrint(ctx.allocator, "Edited {s} ({d} change(s)).", .{ resolved, occurrences }) },
+                .unavailable => return .{ .done = try ctx.allocator.print("wispterm-filetool disappeared before applying {s}; retry the edit to use the legacy fallback.", .{resolved}) },
+                .ok => |occurrences| return .{ .done = try ctx.allocator.print("Edited {s} ({d} change(s)).", .{ resolved, occurrences }) },
                 .edit_error => |msg| return .{ .done = msg },
                 .failed => |msg| return .{ .done = msg },
             }
@@ -549,22 +550,22 @@ fn legacyEditFile(ctx: *ToolContext, target: FileTarget, resolved: []const u8, o
     var old_content: []u8 = undefined;
     if (target == .remote) {
         old_content = scp.sshReadFile(ctx.allocator, &target.remote.conn, resolved, agent_file_edit.MAX_FILE_BYTES) orelse
-            return std.fmt.allocPrint(ctx.allocator, "Failed to read remote file {s} for editing", .{resolved});
+            return ctx.allocator.print("Failed to read remote file {s} for editing", .{resolved});
     } else {
         const local_path = localPathForFileTarget(ctx, target, resolved) catch |err| {
-            return std.fmt.allocPrint(ctx.allocator, "Failed to map {s}: {s}", .{ resolved, @errorName(err) });
+            return ctx.allocator.print("Failed to map {s}: {s}", .{ resolved, @errorName(err) });
         };
         defer ctx.allocator.free(local_path);
-        old_content = std.fs.cwd().readFileAlloc(ctx.allocator, local_path, agent_file_edit.MAX_FILE_BYTES) catch |err|
-            return std.fmt.allocPrint(ctx.allocator, "Failed to read {s}: {s}", .{ resolved, @errorName(err) });
+        old_content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), local_path, ctx.allocator, .limited(agent_file_edit.MAX_FILE_BYTES)) catch |err|
+            return ctx.allocator.print("Failed to read {s}: {s}", .{ resolved, @errorName(err) });
     }
     defer ctx.allocator.free(old_content);
 
     const outcome = agent_file_edit.applyEdit(ctx.allocator, old_content, old_string, new_string, replace_all) catch |err| {
         return switch (err) {
             error.EmptyOld => ctx.allocator.dupe(u8, "old_string must not be empty."),
-            error.NotFound => std.fmt.allocPrint(ctx.allocator, "old_string not found in {s}.", .{resolved}),
-            error.NotUnique => std.fmt.allocPrint(ctx.allocator, "old_string is not unique in {s}; pass replace_all=true or add more context.", .{resolved}),
+            error.NotFound => ctx.allocator.print("old_string not found in {s}.", .{resolved}),
+            error.NotUnique => ctx.allocator.print("old_string is not unique in {s}; pass replace_all=true or add more context.", .{resolved}),
             error.OutOfMemory => error.OutOfMemory,
         };
     };
@@ -572,7 +573,7 @@ fn legacyEditFile(ctx: *ToolContext, target: FileTarget, resolved: []const u8, o
 
     // Do not disclose a protected file's content in the diff; show a redacted note.
     if (gate.blacklisted) {
-        const note = try std.fmt.allocPrint(ctx.allocator, "edit_file {s}: protected path - diff hidden ({d} change(s))", .{ resolved, outcome.occurrences });
+        const note = try ctx.allocator.print("edit_file {s}: protected path - diff hidden ({d} change(s))", .{ resolved, outcome.occurrences });
         defer ctx.allocator.free(note);
         ctx.emitNote(note);
     } else {
@@ -582,7 +583,7 @@ fn legacyEditFile(ctx: *ToolContext, target: FileTarget, resolved: []const u8, o
     }
 
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
-        const reason = try std.fmt.allocPrint(ctx.allocator, "Edit {s} ({d} change(s))", .{ resolved, outcome.occurrences });
+        const reason = try ctx.allocator.print("Edit {s} ({d} change(s))", .{ resolved, outcome.occurrences });
         defer ctx.allocator.free(reason);
         if (!ctx.requestApproval("edit_file", resolved, reason)) {
             return tool_output.deniedResult(ctx.allocator, resolved, "operator rejected file edit");
@@ -591,17 +592,17 @@ fn legacyEditFile(ctx: *ToolContext, target: FileTarget, resolved: []const u8, o
 
     if (target == .remote) {
         if (!scp.sshWriteFile(ctx.allocator, &target.remote.conn, resolved, outcome.new_content)) {
-            return std.fmt.allocPrint(ctx.allocator, "Failed to write remote file {s}", .{resolved});
+            return ctx.allocator.print("Failed to write remote file {s}", .{resolved});
         }
     } else {
         const local_path = localPathForFileTarget(ctx, target, resolved) catch |err| {
-            return std.fmt.allocPrint(ctx.allocator, "Failed to map {s}: {s}", .{ resolved, @errorName(err) });
+            return ctx.allocator.print("Failed to map {s}: {s}", .{ resolved, @errorName(err) });
         };
         defer ctx.allocator.free(local_path);
         writeLocalFileAtomic(ctx.allocator, local_path, outcome.new_content) catch |err|
-            return std.fmt.allocPrint(ctx.allocator, "Failed to write {s}: {s}", .{ resolved, @errorName(err) });
+            return ctx.allocator.print("Failed to write {s}: {s}", .{ resolved, @errorName(err) });
     }
-    return std.fmt.allocPrint(ctx.allocator, "Edited {s} ({d} change(s)).", .{ resolved, outcome.occurrences });
+    return ctx.allocator.print("Edited {s} ({d} change(s)).", .{ resolved, outcome.occurrences });
 }
 
 fn fakeApprove(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) bool {
@@ -648,8 +649,8 @@ test "read_file returns numbered lines for a local file" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "r.txt", .data = "one\ntwo\n" });
-    const abs = try tmp.dir.realpathAlloc(a, "r.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "r.txt", .data = "one\ntwo\n" });
+    const abs = try tmp.dir.realPathFileAlloc(app_io.io(), "r.txt", a);
     defer a.free(abs);
     var dummy: u8 = 0;
     var ctx = ToolContext{
@@ -823,7 +824,7 @@ test "write_file creates a local file in full permission mode" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_abs = try tmp.dir.realpathAlloc(a, ".");
+    const dir_abs = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_abs);
     const file_abs = try std.fs.path.join(a, &.{ dir_abs, "w.txt" });
     defer a.free(file_abs);
@@ -839,7 +840,7 @@ test "write_file creates a local file in full permission mode" {
     };
     const out = try writeFile(&ctx, file_abs, "hello\n", null);
     defer a.free(out);
-    const written = try tmp.dir.readFileAlloc(a, "w.txt", 1024);
+    const written = try tmp.dir.readFileAlloc(app_io.io(), "w.txt", a, .limited(1024));
     defer a.free(written);
     try std.testing.expectEqualStrings("hello\n", written);
 }
@@ -848,8 +849,8 @@ test "write_file can truncate to an empty file" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "t.txt", .data = "old content" });
-    const abs = try tmp.dir.realpathAlloc(a, "t.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "t.txt", .data = "old content" });
+    const abs = try tmp.dir.realPathFileAlloc(app_io.io(), "t.txt", a);
     defer a.free(abs);
     var dummy: u8 = 0;
     var ctx = ToolContext{
@@ -863,7 +864,7 @@ test "write_file can truncate to an empty file" {
     };
     const out = try writeFile(&ctx, abs, "", null);
     defer a.free(out);
-    const after = try tmp.dir.readFileAlloc(a, "t.txt", 1024);
+    const after = try tmp.dir.readFileAlloc(app_io.io(), "t.txt", a, .limited(1024));
     defer a.free(after);
     try std.testing.expectEqualStrings("", after);
 }
@@ -872,8 +873,8 @@ test "edit_file applies a unique replacement to a local file" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "e.txt", .data = "alpha\nbeta\ngamma\n" });
-    const abs = try tmp.dir.realpathAlloc(a, "e.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "e.txt", .data = "alpha\nbeta\ngamma\n" });
+    const abs = try tmp.dir.realPathFileAlloc(app_io.io(), "e.txt", a);
     defer a.free(abs);
     var dummy: u8 = 0;
     var ctx = ToolContext{
@@ -887,7 +888,7 @@ test "edit_file applies a unique replacement to a local file" {
     };
     const out = try editFile(&ctx, abs, "beta", "BETA", false, null);
     defer a.free(out);
-    const after = try tmp.dir.readFileAlloc(a, "e.txt", 1024);
+    const after = try tmp.dir.readFileAlloc(app_io.io(), "e.txt", a, .limited(1024));
     defer a.free(after);
     try std.testing.expectEqualStrings("alpha\nBETA\ngamma\n", after);
 }

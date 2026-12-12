@@ -27,7 +27,7 @@ pub fn run(ctx: *ToolContext, arguments: []const u8) ![]u8 {
         else => return err,
     };
     const display = ai_loop_schedule.formatInterval(delay_ms);
-    return std.fmt.allocPrint(ctx.allocator, "Scheduled continuation #{d} in {d}{c}.", .{
+    return ctx.allocator.print("Scheduled continuation #{d} in {d}{c}.", .{
         id,
         display.value,
         display.unit,

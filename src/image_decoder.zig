@@ -2,9 +2,7 @@ const std = @import("std");
 const ghostty_vt = @import("ghostty-vt");
 const png_dimensions = @import("preview/png_dimensions.zig");
 
-const c = @cImport({
-    @cInclude("stb_image.h");
-});
+const c = @import("stb.zig");
 
 pub fn install() void {
     ghostty_vt.sys.decode_png = &decodePng;

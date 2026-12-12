@@ -92,7 +92,7 @@ pub fn allocRemoteSnapshot(self: *Session, allocator: std.mem.Allocator) ![]u8 {
             errdefer qbuf.deinit(allocator);
             try qbuf.appendSlice(allocator, self.question_text);
             for (self.question_options, 0..) |opt, i| {
-                try qbuf.writer(allocator).print("\n{d}. {s}", .{ i + 1, opt.label });
+                try qbuf.print(allocator, "\n{d}. {s}", .{ i + 1, opt.label });
                 if (opt.description.len != 0) {
                     try qbuf.appendSlice(allocator, " — ");
                     try qbuf.appendSlice(allocator, opt.description);
@@ -246,7 +246,7 @@ fn appendCleanMarkdownExportLocked(self: *Session, allocator: std.mem.Allocator,
         for (self.messages.items) |msg| {
             if (msg.role != .user or msg.content.len == 0) continue;
             if (user_count > 1) {
-                try out.writer(allocator).print("### {d}\n\n", .{seen + 1});
+                try out.print(allocator, "### {d}\n\n", .{seen + 1});
             }
             try appendMarkdownBody(allocator, out, msg.content);
             seen += 1;
@@ -382,7 +382,7 @@ fn remoteSnapshotSectionCost(label: []const u8, text: []const u8) usize {
 fn allocRemoteToolSummary(allocator: std.mem.Allocator, msg: Message) ![]u8 {
     if (msg.tool_name) |name| {
         if (name.len > 0) {
-            return std.fmt.allocPrint(allocator, "{s} completed. Output omitted in remote chat.", .{name});
+            return allocator.print("{s} completed. Output omitted in remote chat.", .{name});
         }
     }
 

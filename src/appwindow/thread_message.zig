@@ -39,8 +39,8 @@ pub fn id(tag: Tag) window_backend.MessageId {
 }
 
 pub fn decode(message_id: window_backend.MessageId, lparam: window_backend.LongParam) ?Decoded {
-    inline for (@typeInfo(Tag).@"enum".fields) |field| {
-        const tag = @field(Tag, field.name);
+    inline for (@typeInfo(Tag).@"enum".field_names) |field_name| {
+        const tag = @field(Tag, field_name);
         if (message_id == id(tag)) {
             return .{
                 .tag = tag,
@@ -61,28 +61,28 @@ pub fn sendPointer(native_handle: window_backend.NativeHandle, tag: Tag, ptr: us
 
 test "appwindow thread messages expose backend-neutral pointer dispatch" {
     const id_info = @typeInfo(@TypeOf(id)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), id_info.params.len);
-    try std.testing.expect(id_info.params[0].type.? == Tag);
+    try std.testing.expectEqual(@as(usize, 1), id_info.param_types.len);
+    try std.testing.expect(id_info.param_types[0].? == Tag);
     try std.testing.expect(id_info.return_type.? == window_backend.MessageId);
 
     const decode_info = @typeInfo(@TypeOf(decode)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), decode_info.params.len);
-    try std.testing.expect(decode_info.params[0].type.? == window_backend.MessageId);
-    try std.testing.expect(decode_info.params[1].type.? == window_backend.LongParam);
+    try std.testing.expectEqual(@as(usize, 2), decode_info.param_types.len);
+    try std.testing.expect(decode_info.param_types[0].? == window_backend.MessageId);
+    try std.testing.expect(decode_info.param_types[1].? == window_backend.LongParam);
     try std.testing.expect(decode_info.return_type.? == ?Decoded);
 
     const post_info = @typeInfo(@TypeOf(postPointer)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), post_info.params.len);
-    try std.testing.expect(post_info.params[0].type.? == window_backend.NativeHandle);
-    try std.testing.expect(post_info.params[1].type.? == Tag);
-    try std.testing.expect(post_info.params[2].type.? == usize);
+    try std.testing.expectEqual(@as(usize, 3), post_info.param_types.len);
+    try std.testing.expect(post_info.param_types[0].? == window_backend.NativeHandle);
+    try std.testing.expect(post_info.param_types[1].? == Tag);
+    try std.testing.expect(post_info.param_types[2].? == usize);
     try std.testing.expect(post_info.return_type.? == bool);
 
     const send_info = @typeInfo(@TypeOf(sendPointer)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), send_info.params.len);
-    try std.testing.expect(send_info.params[0].type.? == window_backend.NativeHandle);
-    try std.testing.expect(send_info.params[1].type.? == Tag);
-    try std.testing.expect(send_info.params[2].type.? == usize);
+    try std.testing.expectEqual(@as(usize, 3), send_info.param_types.len);
+    try std.testing.expect(send_info.param_types[0].? == window_backend.NativeHandle);
+    try std.testing.expect(send_info.param_types[1].? == Tag);
+    try std.testing.expect(send_info.param_types[2].? == usize);
     try std.testing.expect(send_info.return_type.? == window_backend.MessageResult);
 }
 

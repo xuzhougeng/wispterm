@@ -221,7 +221,7 @@ test "memory_digest_redact: pathological hyphenated input stays bounded (no quad
 }
 
 test "memory_digest_redact: long hex run past probe cap is fully masked" {
-    const run = "0123456789abcdef" ** 13; // 208 hex chars, well past PROBE_CAP
+    const run = @import("../test_data.zig").repeat("0123456789abcdef", 13); // 208 hex chars, well past PROBE_CAP
     const input = "hash " ++ run ++ " end";
     const out = try redact(std.testing.allocator, input);
     defer std.testing.allocator.free(out);

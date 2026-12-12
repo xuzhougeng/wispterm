@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 pub const NativeHandle = *anyopaque;
@@ -114,7 +115,7 @@ pub const SyncCall = struct {
     wparam: WordParam,
     lparam: LongParam,
     result: MessageResult = 0,
-    done: std.Thread.ResetEvent = .{},
+    done: app_io.ResetEvent = .{},
     refs: std.atomic.Value(u8) = std.atomic.Value(u8).init(2),
 };
 

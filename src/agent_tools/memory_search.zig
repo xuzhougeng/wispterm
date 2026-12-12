@@ -1,6 +1,7 @@
 //! memory_search agent tool: query memory digest daily artifacts by
 //! candidate keywords (OR substring match) and locate past AI agent
 //! sessions across local and remote sources. Read-only.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("../assistant/conversation/types.zig");
 const tool_args = @import("args.zig");
@@ -35,7 +36,7 @@ pub fn search(ctx: *ToolContext, root: std.json.Value) ![]u8 {
     const daily_dir = try std.fs.path.join(ctx.allocator, &.{ memory_root, "daily" });
     defer ctx.allocator.free(daily_dir);
 
-    return searchDailyDir(ctx.allocator, daily_dir, keywords, source, date, days, std.time.milliTimestamp());
+    return searchDailyDir(ctx.allocator, daily_dir, keywords, source, date, days, app_io.milliTimestamp());
 }
 
 /// Pure core: scan daily/*.json newer than the cutoff, or one exact calendar
@@ -79,10 +80,10 @@ pub fn searchDailyDir(
     var source_counts: std.ArrayListUnmanaged(SourceCount) = .empty;
 
     scan: {
-        var dir = std.fs.cwd().openDir(daily_dir, .{ .iterate = true }) catch break :scan;
-        defer dir.close();
+        var dir = std.Io.Dir.cwd().openDir(app_io.io(), daily_dir, .{ .iterate = true }) catch break :scan;
+        defer dir.close(app_io.io());
         var it = dir.iterate();
-        while (try it.next()) |ent| {
+        while (try it.next(app_io.io())) |ent| {
             if (ent.kind != .file) continue;
             // "YYYY-MM-DD.json" only; anything else is not a daily artifact.
             if (ent.name.len != 15 or !std.mem.endsWith(u8, ent.name, ".json")) continue;
@@ -90,7 +91,7 @@ pub fn searchDailyDir(
             if (requested_date) |wanted| {
                 if (!std.mem.eql(u8, daily_date, wanted)) continue;
             } else if (std.mem.order(u8, daily_date, cutoff) == .lt) continue;
-            const bytes = dir.readFileAlloc(arena, ent.name, MAX_DAILY_BYTES) catch continue;
+            const bytes = dir.readFileAlloc(app_io.io(), ent.name, arena, .limited(MAX_DAILY_BYTES)) catch continue;
             const daily = std.json.parseFromSliceLeaky(digest_store.Daily, arena, bytes, .{
                 .ignore_unknown_fields = true,
             }) catch continue;
@@ -106,7 +107,7 @@ pub fn searchDailyDir(
                 };
                 sc.count += 1;
                 if (source) |src| {
-                    if (std.ascii.indexOfIgnoreCase(s.source_id, src) == null) continue;
+                    if (std.ascii.findIgnoreCase(s.source_id, src) == null) continue;
                 }
                 const hits = if (apply_keywords) keywordHits(s, keywords) else 0;
                 if (apply_keywords and hits == 0) continue;
@@ -118,8 +119,7 @@ pub fn searchDailyDir(
     if (matches.items.len == 0) {
         const scan_info = try scanLine(arena, files_scanned, source_counts.items);
         if (requested_date) |wanted| {
-            return std.fmt.allocPrint(
-                gpa,
+            return gpa.print(
                 "{s}\n" ++
                     "No digest match on {s} ({d} daily files scanned). " ++
                     "If the work happened on a remote host, run this on an open SSH surface " ++
@@ -128,8 +128,7 @@ pub fn searchDailyDir(
                 .{ scan_info, wanted, files_scanned },
             );
         }
-        return std.fmt.allocPrint(
-            gpa,
+        return gpa.print(
             "{s}\n" ++
                 "No digest match in the last {d} days ({d} daily files scanned). " ++
                 "If the work happened on a remote host, run this on an open SSH surface " ++
@@ -150,21 +149,21 @@ pub fn searchDailyDir(
     var out: std.ArrayListUnmanaged(u8) = .empty;
     const scan_info = try scanLine(arena, files_scanned, source_counts.items);
     const header = if (requested_date) |wanted|
-        try std.fmt.allocPrint(arena, "{s}\n{d} match(es) on {s}, showing {d}:\n\n", .{ scan_info, matches.items.len, wanted, shown })
+        try arena.print("{s}\n{d} match(es) on {s}, showing {d}:\n\n", .{ scan_info, matches.items.len, wanted, shown })
     else
-        try std.fmt.allocPrint(arena, "{s}\n{d} match(es), showing {d}:\n\n", .{ scan_info, matches.items.len, shown });
+        try arena.print("{s}\n{d} match(es), showing {d}:\n\n", .{ scan_info, matches.items.len, shown });
     try out.appendSlice(arena, header);
     for (matches.items[0..shown]) |m| {
-        const head = try std.fmt.allocPrint(arena, "[{s}] {s} · project: {s} · outcome: {s}\n", .{
+        const head = try arena.print("[{s}] {s} · project: {s} · outcome: {s}\n", .{
             m.date, m.s.source_id, m.s.project, m.s.outcome,
         });
         try out.appendSlice(arena, head);
         if (m.s.title.len != 0) {
-            const line = try std.fmt.allocPrint(arena, "title: {s}\n", .{m.s.title});
+            const line = try arena.print("title: {s}\n", .{m.s.title});
             try out.appendSlice(arena, line);
         }
         if (m.s.summary.len != 0) {
-            const line = try std.fmt.allocPrint(arena, "summary: {s}\n", .{m.s.summary});
+            const line = try arena.print("summary: {s}\n", .{m.s.summary});
             try out.appendSlice(arena, line);
         }
         if (m.s.topics.len != 0) {
@@ -175,28 +174,28 @@ pub fn searchDailyDir(
             }
             try out.appendSlice(arena, "\n");
         }
-        const session_line = try std.fmt.allocPrint(arena, "session: {s} / {s}\n", .{ m.s.provider, m.s.session_id });
+        const session_line = try arena.print("session: {s} / {s}\n", .{ m.s.provider, m.s.session_id });
         try out.appendSlice(arena, session_line);
         if (m.s.source_file.len != 0) {
-            const line = try std.fmt.allocPrint(arena, "transcript: {s}\n", .{m.s.source_file});
+            const line = try arena.print("transcript: {s}\n", .{m.s.source_file});
             try out.appendSlice(arena, line);
         }
         try out.appendSlice(arena, "\n");
     }
-    return gpa.dupe(u8, std.mem.trimRight(u8, out.items, "\n"));
+    return gpa.dupe(u8, std.mem.trimEnd(u8, out.items, "\n"));
 }
 
 /// C3 header line: `Scanned {N} daily files; sources: local (2 sessions), ...`
 /// counts is anytype because SourceCount is local to searchDailyDir.
 fn scanLine(arena: std.mem.Allocator, files_scanned: usize, counts: anytype) ![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
-    const head = try std.fmt.allocPrint(arena, "Scanned {d} daily files", .{files_scanned});
+    const head = try arena.print("Scanned {d} daily files", .{files_scanned});
     try out.appendSlice(arena, head);
     if (counts.len != 0) {
         try out.appendSlice(arena, "; sources: ");
         for (counts, 0..) |c, i| {
             if (i != 0) try out.appendSlice(arena, ", ");
-            const part = try std.fmt.allocPrint(arena, "{s} ({d} sessions)", .{ c.source_id, c.count });
+            const part = try arena.print("{s} ({d} sessions)", .{ c.source_id, c.count });
             try out.appendSlice(arena, part);
         }
     }
@@ -241,7 +240,7 @@ fn isLeapYear(year: u32) bool {
 }
 
 fn fieldHas(haystack: []const u8, needle: []const u8) bool {
-    return std.ascii.indexOfIgnoreCase(haystack, needle) != null;
+    return std.ascii.findIgnoreCase(haystack, needle) != null;
 }
 
 fn topicsHave(topics: []const []const u8, needle: []const u8) bool {
@@ -255,7 +254,7 @@ test "memory_search: OR keywords rank by hit count, source filter, days cutoff" 
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const daily_dir = try tmp.dir.realpathAlloc(a, ".");
+    const daily_dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(daily_dir);
 
     const now_ms: i64 = 1_720_000_000_000;
@@ -265,25 +264,25 @@ test "memory_search: OR keywords rank by hit count, source filter, days cutoff" 
     const d_old = digest_store.formatDate(ai_types.dateKeyFromMs(now_ms - 40 * std.time.ms_per_day, 0), &buf_old);
 
     // 今天：CPU2 上的 RNA-seq 分析（命中 2 词）+ 本地无关会话（命中 1 词）。
-    const today_json = try std.fmt.allocPrint(a,
+    const today_json = try a.print(
         \\{{"schema_version":1,"date":"{s}","generated_at":1,"sessions":[
         \\{{"provider":"claude","source_id":"ssh:CPU2","session_id":"aaa-111","project":"rnaseq","title":"差异表达","message_count_new":9,"summary":"用 DESeq2 做了 RNA-seq 差异表达分析","topics":["DESeq2","RNA-seq"],"outcome":"completed","source_file":"/root/.claude/projects/-root-rnaseq/aaa-111.jsonl"}},
         \\{{"provider":"codex","source_id":"local","session_id":"bbb-222","project":"phantty","title":"resize bug","message_count_new":2,"summary":"修 DESeq2 文档笔误","topics":["docs"],"outcome":"completed"}}]}}
     , .{d_today});
     defer a.free(today_json);
-    const today_name = try std.fmt.allocPrint(a, "{s}.json", .{d_today});
+    const today_name = try a.print("{s}.json", .{d_today});
     defer a.free(today_name);
-    try tmp.dir.writeFile(.{ .sub_path = today_name, .data = today_json });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = today_name, .data = today_json });
 
     // 40 天前：窗口外，必须被 days 截断。
-    const old_json = try std.fmt.allocPrint(a,
+    const old_json = try a.print(
         \\{{"schema_version":1,"date":"{s}","generated_at":1,"sessions":[
         \\{{"provider":"claude","source_id":"ssh:CPU2","session_id":"ccc-333","project":"rnaseq","title":"旧的 DESeq2","message_count_new":1,"summary":"旧 DESeq2","topics":[],"outcome":"unknown"}}]}}
     , .{d_old});
     defer a.free(old_json);
-    const old_name = try std.fmt.allocPrint(a, "{s}.json", .{d_old});
+    const old_name = try a.print("{s}.json", .{d_old});
     defer a.free(old_name);
-    try tmp.dir.writeFile(.{ .sub_path = old_name, .data = old_json });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = old_name, .data = old_json });
 
     // OR + 排序：两词都中的 aaa-111 排在只中一词的 bbb-222 前。
     const out = try searchDailyDir(a, daily_dir, &.{ "DESeq2", "RNA-seq" }, null, null, 30, now_ms);
@@ -309,7 +308,7 @@ test "memory_search: no match reports scanned window and fallback hint" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const daily_dir = try tmp.dir.realpathAlloc(a, ".");
+    const daily_dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(daily_dir);
 
     const out = try searchDailyDir(a, daily_dir, &.{"nonexistent-keyword"}, null, null, 30, 1_720_000_000_000);
@@ -331,10 +330,10 @@ test "memory_search: exact date returns the day's sessions without keywords" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const daily_dir = try tmp.dir.realpathAlloc(a, ".");
+    const daily_dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(daily_dir);
 
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "2026-07-09.json",
         .data =
         \\{"schema_version":1,"date":"2026-07-09","generated_at":1,"sessions":[

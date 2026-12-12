@@ -53,7 +53,7 @@ pub const Session = struct {
         self.selected = 0;
         self.detail_scroll = 0;
         self.snapshot = memory_viewer.load(allocator) catch |err| {
-            const msg = std.fmt.bufPrint(&self.status_buf, "Could not load memory: {s}", .{@errorName(err)}) catch "";
+            const msg = std.mem.print(&self.status_buf, "Could not load memory: {s}", .{@errorName(err)}) catch "";
             self.status_len = msg.len;
             return;
         };
@@ -75,17 +75,17 @@ pub const Session = struct {
             .queued => "Memory digest queued",
             .scanning => "Memory digest: scanning chat logs",
             .summarizing => if (progress.detail().len != 0)
-                std.fmt.bufPrint(&buf, "Memory digest: summarizing {s} ({d}/{d} done, {d} failed)", .{ progress.detail(), progress.sessions_done, progress.sessions_total, progress.sessions_failed }) catch "Memory digest: summarizing sessions"
+                std.mem.print(&buf, "Memory digest: summarizing {s} ({d}/{d} done, {d} failed)", .{ progress.detail(), progress.sessions_done, progress.sessions_total, progress.sessions_failed }) catch "Memory digest: summarizing sessions"
             else
-                std.fmt.bufPrint(&buf, "Memory digest: summarizing {d}/{d} ({d} failed)", .{ progress.sessions_done, progress.sessions_total, progress.sessions_failed }) catch "Memory digest: summarizing sessions",
+                std.mem.print(&buf, "Memory digest: summarizing {d}/{d} ({d} failed)", .{ progress.sessions_done, progress.sessions_total, progress.sessions_failed }) catch "Memory digest: summarizing sessions",
             .finalizing => "Memory digest: writing digest files",
-            .success => std.fmt.bufPrint(&buf, "Memory digest complete: {d} sessions, {d} days, {d} tokens", .{ progress.sessions_done, progress.days_written, progress.total_tokens }) catch "Memory digest complete",
+            .success => std.mem.print(&buf, "Memory digest complete: {d} sessions, {d} days, {d} tokens", .{ progress.sessions_done, progress.days_written, progress.total_tokens }) catch "Memory digest complete",
             .failed => if (progress.detail().len != 0)
-                std.fmt.bufPrint(&buf, "Memory digest failed: {s}", .{progress.detail()}) catch "Memory digest failed"
+                std.mem.print(&buf, "Memory digest failed: {s}", .{progress.detail()}) catch "Memory digest failed"
             else
                 "Memory digest failed",
             .skipped => if (progress.detail().len != 0)
-                std.fmt.bufPrint(&buf, "Memory digest skipped: {s}", .{progress.detail()}) catch "Memory digest skipped"
+                std.mem.print(&buf, "Memory digest skipped: {s}", .{progress.detail()}) catch "Memory digest skipped"
             else
                 "Memory digest skipped",
             .idle => return false,
@@ -140,8 +140,8 @@ pub const Session = struct {
 
     pub fn cycleSource(self: *Session, delta: isize) void {
         if (delta == 0) return;
-        const index: isize = @intCast(@intFromEnum(self.source));
-        self.setSource(@enumFromInt(@as(usize, @intCast(@mod(index + delta, 3)))));
+        const index: isize = @intCast(@backingInt(self.source));
+        self.setSource(@fromBackingInt(@intCast(@as(usize, @intCast(@mod(index + delta, 3))))));
     }
 
     pub fn moveSelection(self: *Session, delta: isize) void {

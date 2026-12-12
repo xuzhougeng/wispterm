@@ -54,7 +54,7 @@ pub fn formatPrompt(
     try out.appendSlice(allocator, "请选择：");
     try out.appendSlice(allocator, question);
     for (options, 0..) |opt, i| {
-        try out.writer(allocator).print("\n{d}. {s}", .{ i + 1, opt.label });
+        try out.print(allocator, "\n{d}. {s}", .{ i + 1, opt.label });
         if (opt.description.len != 0) {
             try out.appendSlice(allocator, " — ");
             try out.appendSlice(allocator, opt.description);

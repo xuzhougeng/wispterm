@@ -20,9 +20,9 @@ pub const Backend = enum {
     }
 
     pub fn parse(name: []const u8) ?Backend {
-        inline for (@typeInfo(Backend).@"enum".fields) |field| {
-            if (std.mem.eql(u8, name, field.name)) {
-                return @enumFromInt(field.value);
+        inline for (@typeInfo(Backend).@"enum".field_names) |field_name| {
+            if (std.mem.eql(u8, name, field_name)) {
+                return @field(Backend, field_name);
             }
         }
         return null;

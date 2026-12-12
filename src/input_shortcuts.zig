@@ -65,7 +65,7 @@ pub fn kittyCtrlShiftKeyEncode(
     if (!mods.ctrl or !mods.shift) return null;
     if (opts.kitty_flags.int() == 0) return null;
     const codepoint: u21 = @intCast(asciiKeyCode(key_code) orelse return null);
-    return std.fmt.bufPrint(buf, "\x1b[{d};6u", .{codepoint}) catch null;
+    return std.mem.print(buf, "\x1b[{d};6u", .{codepoint}) catch null;
 }
 
 /// Encode a plain Alt+ASCII chord for Kitty-aware applications.
@@ -76,7 +76,7 @@ pub fn kittyAltKeyEncode(
 ) ?[]const u8 {
     if (opts.kitty_flags.int() == 0) return null;
     const codepoint: u21 = @intCast(asciiKeyCode(key_code) orelse return null);
-    return std.fmt.bufPrint(buf, "\x1b[{d};3u", .{codepoint}) catch null;
+    return std.mem.print(buf, "\x1b[{d};3u", .{codepoint}) catch null;
 }
 
 pub fn terminalKeyEncode(

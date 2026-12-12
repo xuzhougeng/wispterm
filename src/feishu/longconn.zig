@@ -21,6 +21,7 @@
 //! Security: wss URL query / token / app_secret are NEVER logged.
 //! on_event is called on the conn thread — caller must not block it long.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const rest = @import("rest.zig");
 const ws = @import("ws.zig");
@@ -45,7 +46,7 @@ pub const Client = struct {
     // shutdown() the socket to unblock a blocking readBinary. ONLY connectLoop's
     // defer ever destroy()s it — stop() only shuts it down. conn_mu serializes
     // stop's shutdown against the defer's null+destroy.
-    conn_mu: std.Thread.Mutex = .{},
+    conn_mu: app_io.Mutex = .{},
     conn: ?*std.http.Client.Connection = null,
 
     // Thread context is passed by pointer into threadMain; both start() and
@@ -81,8 +82,7 @@ pub const Client = struct {
             defer self.conn_mu.unlock();
             if (self.conn) |c| {
                 // shutdown only — destroy stays with connectLoop's defer (sole owner).
-                const fd = c.stream_reader.getStream().handle;
-                std.posix.shutdown(fd, .both) catch |err| {
+                c.stream_reader.stream.shutdown(app_io.io(), .both) catch |err| {
                     log.debug("longconn: shutdown failed: {s}", .{@errorName(err)});
                 };
             }
@@ -107,7 +107,7 @@ fn threadMain(self: *Client) void {
             const steps = @divTrunc(backoff_ms, 100);
             var i: u64 = 0;
             while (i < steps and !self.stop_requested.load(.acquire)) : (i += 1) {
-                std.Thread.sleep(100 * std.time.ns_per_ms);
+                app_io.sleep(100 * std.time.ns_per_ms);
             }
             // Exponential backoff capped at RECONNECT_MAX_MS.
             backoff_ms = @min(backoff_ms * 2, RECONNECT_MAX_MS);
@@ -139,7 +139,7 @@ fn pingThread(ctx: *PingCtx) void {
     const step_ns: u64 = 500 * std.time.ns_per_ms;
     var elapsed_ns: u64 = 0;
     while (!ctx.stop.load(.acquire)) {
-        std.Thread.sleep(step_ns);
+        app_io.sleep(step_ns);
         elapsed_ns += step_ns;
         if (elapsed_ns < interval_ns) continue;
         elapsed_ns = 0;
@@ -183,11 +183,11 @@ fn connectLoop(self: *Client) !void {
     const service_id_raw = ws.queryParam(ep.url, "service_id") orelse "";
 
     // 2. TLS connect (spike-proven: rescan BEFORE connect).
-    var client: std.http.Client = .{ .allocator = self.allocator };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = self.allocator };
     defer client.deinit();
-    try client.ca_bundle.rescan(self.allocator);
+    try client.ca_bundle.rescan(self.allocator, app_io.io(), .now(app_io.io(), .real));
 
-    const conn_ptr = try client.connect(u.host, u.port, .tls);
+    const conn_ptr = try client.connect(try .init(u.host), u.port, .tls);
     // Sole owner: destroy here on every exit. Before destroying, clear the
     // published pointer under conn_mu so a concurrent stop() can't shutdown a
     // freed socket.
@@ -216,7 +216,7 @@ fn connectLoop(self: *Client) !void {
 
     var conn = ws.Conn{
         .conn = conn_ptr,
-        .rng = std.Random.DefaultPrng.init(@bitCast(std.time.milliTimestamp())),
+        .rng = std.Random.DefaultPrng.init(@bitCast(app_io.milliTimestamp())),
     };
 
     // 4. Spawn ping thread.
@@ -282,7 +282,7 @@ fn connSinkWrite(ctx: *anyopaque, bytes: []const u8) anyerror!void {
 
 fn releaseUpgradedConnection(client: *std.http.Client, conn: *std.http.Client.Connection) void {
     conn.closing = true;
-    client.connection_pool.release(conn);
+    client.connection_pool.release(conn, app_io.io());
 }
 
 // ===================== Testable frame dispatcher =====================
@@ -457,22 +457,22 @@ test "handleFrame Data: ACK is sent BEFORE on_event, reuses ids, payload={\"code
 }
 
 test "upgraded websocket connection is released before http client deinit" {
-    const addr = try std.net.Address.parseIp4("127.0.0.1", 0);
-    var server = try addr.listen(.{});
-    defer server.deinit();
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try addr.listen(app_io.io(), .{});
+    defer server.deinit(app_io.io());
 
     const accept = struct {
-        fn run(s: *std.net.Server) void {
-            const accepted = s.accept() catch return;
-            accepted.stream.close();
+        fn run(s: *std.Io.net.Server) void {
+            const accepted = s.accept(app_io.io()) catch return;
+            accepted.close(app_io.io());
         }
     }.run;
     const th = try std.Thread.spawn(.{}, accept, .{&server});
     defer th.join();
 
-    var client: std.http.Client = .{ .allocator = t.allocator };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = t.allocator };
     defer client.deinit();
 
-    const conn = try client.connect("127.0.0.1", server.listen_address.getPort(), .plain);
+    const conn = try client.connect(try .init("127.0.0.1"), server.socket.address.getPort(), .plain);
     releaseUpgradedConnection(&client, conn);
 }

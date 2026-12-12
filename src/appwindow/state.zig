@@ -7,6 +7,8 @@ pub const RemoteState = remote_state.State;
 pub const RemoteAiInputSink = remote_state.AiInputSink;
 
 pub const State = struct {
+    initial_cwd_buf: @import("../platform/pty_command.zig").CwdBuffer = undefined,
+    initial_cwd_len: usize = 0,
     window: WindowState = .{},
     remote: RemoteState = .{},
     ssh_latency: @import("../ssh/latency.zig").Monitor = .{},

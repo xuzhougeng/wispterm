@@ -43,21 +43,21 @@ test "platform clipboard exposes text read write API with an opaque owner" {
     const owner = windowOwner(1234);
 
     try std.testing.expectEqual(@as(?usize, 1234), owner.native_window);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(@TypeOf(writeText)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".params[1].type.? == Owner);
-    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".params[2].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(@TypeOf(writeText)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".param_types[1].? == Owner);
+    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".param_types[2].? == []const u8);
     try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".return_type.? == bool);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readText)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".params[1].type.? == Owner);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readText)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".param_types[1].? == Owner);
     try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".return_type.? == ?[]u8);
 }
 
 test "platform clipboard exposes image paste as a temporary png path" {
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".params[1].type.? == Owner);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".param_types[1].? == Owner);
     try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".return_type.? == ?[]u8);
 }
 

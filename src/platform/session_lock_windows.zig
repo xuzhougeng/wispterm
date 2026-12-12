@@ -16,7 +16,7 @@ pub fn reserveSessionKey(allocator: std.mem.Allocator, session_key: []const u8) 
     defer allocator.free(name_w);
 
     const handle = CreateMutexW(null, 0, name_w.ptr) orelse return error.CreateMutexFailed;
-    if (std.os.windows.kernel32.GetLastError() == .ALREADY_EXISTS) {
+    if (std.os.windows.GetLastError() == .ALREADY_EXISTS) {
         std.os.windows.CloseHandle(handle);
         return null;
     }
@@ -26,7 +26,7 @@ pub fn reserveSessionKey(allocator: std.mem.Allocator, session_key: []const u8) 
 
 extern "kernel32" fn CreateMutexW(
     lpMutexAttributes: ?*anyopaque,
-    bInitialOwner: std.os.windows.BOOL,
+    bInitialOwner: i32,
     lpName: std.os.windows.LPCWSTR,
 ) callconv(.winapi) ?std.os.windows.HANDLE;
 

@@ -210,7 +210,7 @@ fn applyResize(surface: *Surface, grid: geometry.GridSize) void {
 
     surface.render_state.mutex.lock();
 
-    surface.terminal.resize(surface.allocator, grid.cols, grid.rows) catch |err| {
+    surface.terminal.resize(surface.allocator, .{ .cols = grid.cols, .rows = grid.rows }) catch |err| {
         surface.render_state.mutex.unlock();
         surface.failIo(.terminal_resize, err);
         return;

@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const pty_command = @import("pty_command.zig");
@@ -100,19 +101,19 @@ pub fn sshExecCaptureFull(allocator: std.mem.Allocator, conn: anytype, command: 
 pub fn sshExecCaptureFullCapped(allocator: std.mem.Allocator, conn: anytype, command: []const u8, max_stdout_bytes: usize) !SshCapture {
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |p| allocator.free(p);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return error.SpawnFailed;
-        env_map = try std.process.getEnvMap(allocator);
+        env_map = try app_io.environ().createMap(allocator);
         if (env_map) |*map| {
             try platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password());
         }
     }
 
     var destination_buf: [272]u8 = undefined;
-    const destination = std.fmt.bufPrint(destination_buf[0..], "{s}@{s}", .{ conn.user(), conn.host() }) catch return error.CommandTooLong;
+    const destination = std.mem.print(destination_buf[0..], "{s}@{s}", .{ conn.user(), conn.host() }) catch return error.CommandTooLong;
 
     var argv_buf: [32][]const u8 = undefined;
     var argc: usize = 0;
@@ -183,7 +184,7 @@ pub fn sshExecCaptureFullCapped(allocator: std.mem.Allocator, conn: anytype, com
     if (conn.proxyJump().len > 0) {
         argv_buf[argc] = "-o";
         argc += 1;
-        const proxy = std.fmt.bufPrint(proxy_buf[0..], "ProxyJump={s}", .{conn.proxyJump()}) catch return error.CommandTooLong;
+        const proxy = std.mem.print(proxy_buf[0..], "ProxyJump={s}", .{conn.proxyJump()}) catch return error.CommandTooLong;
         argv_buf[argc] = proxy;
         argc += 1;
     }
@@ -316,9 +317,9 @@ test "platform remote file exposes WSL command helpers" {
     try std.testing.expectEqualStrings("printf %s \"$HOME\"", wslHomeCommand());
 
     const exec_info = @typeInfo(@TypeOf(wslExec)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), exec_info.params.len);
-    try std.testing.expect(exec_info.params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(exec_info.params[1].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 2), exec_info.param_types.len);
+    try std.testing.expect(exec_info.param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(exec_info.param_types[1].? == []const u8);
     try std.testing.expect(exec_info.return_type.? == ?[]u8);
 }
 

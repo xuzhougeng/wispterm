@@ -66,7 +66,7 @@ fn appendChunk(out: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, k
     try out.appendSlice(allocator, kind);
     try out.appendSlice(allocator, data);
 
-    var hasher = std.hash.crc.Crc32.init();
+    var hasher = std.hash.Crc32.init();
     hasher.update(kind);
     hasher.update(data);
     try appendU32(out, allocator, hasher.final());
@@ -182,7 +182,7 @@ test "png_writer rejects RGBA buffers with the wrong size" {
     try std.testing.expectError(error.InvalidImageBuffer, encodeRgba(std.testing.allocator, .{
         .width = 2,
         .height = 2,
-        .rgba = &[_]u8{0} ** 15,
+        .rgba = &@as([15]u8, @splat(0)),
     }));
 }
 
@@ -206,7 +206,7 @@ test "png_writer emits valid chunk CRCs and stored zlib payload" {
         const crc = std.mem.readInt(u32, png[offset + 8 + len ..][0..4], .big);
 
         try std.testing.expectEqualStrings(kind, chunk_kind);
-        var hasher = std.hash.crc.Crc32.init();
+        var hasher = std.hash.Crc32.init();
         hasher.update(chunk_kind);
         hasher.update(data);
         try std.testing.expectEqual(hasher.final(), crc);

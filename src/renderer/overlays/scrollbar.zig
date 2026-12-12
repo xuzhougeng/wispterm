@@ -1,5 +1,6 @@
 //! Terminal scrollbar overlay geometry, hit testing, dragging, and rendering.
 
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../../AppWindow.zig");
 const Surface = @import("../../Surface.zig");
@@ -85,7 +86,7 @@ pub fn scrollbarShow() void {
 /// Show a specific surface's scrollbar (reset fade timer).
 pub fn scrollbarShowForSurface(surface: *Surface) void {
     surface.scrollbar_opacity = 1.0;
-    surface.scrollbar_show_time = std.time.milliTimestamp();
+    surface.scrollbar_show_time = app_io.milliTimestamp();
 }
 
 /// Update scrollbar fade animation for a surface. Call once per frame.
@@ -96,7 +97,7 @@ fn scrollbarUpdateFade(surface: *Surface) void {
     }
     if (surface.scrollbar_opacity <= 0) return;
 
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const elapsed = now - surface.scrollbar_show_time;
 
     if (elapsed < SCROLLBAR_FADE_DELAY_MS) {

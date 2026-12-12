@@ -4,6 +4,8 @@
 //! the SshConnection metadata from Surface.zig. Used by both the clipboard
 //! image paste path and the file explorer remote operations.
 
+const winapi = @import("../platform/winapi.zig");
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const ssh_connection = @import("connection.zig");
@@ -17,7 +19,7 @@ pub const TransferResult = enum { ok, failed, spawn_error, cancelled };
 
 pub const TransferControl = struct {
     cancel_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     child_id: ?std.process.Child.Id = null,
 
     pub fn cancel(self: *TransferControl) void {
@@ -105,12 +107,12 @@ pub fn transferDirWithControl(allocator: std.mem.Allocator, conn: *const SshConn
 fn transferImpl(allocator: std.mem.Allocator, conn: *const SshConnection, src: []const u8, dst: []const u8, control: *TransferControl, recursive: bool) TransferResult {
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |p| allocator.free(p);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return .spawn_error;
-        env_map = std.process.getEnvMap(allocator) catch return .spawn_error;
+        env_map = app_io.environ().createMap(allocator) catch return .spawn_error;
         if (env_map) |*map| {
             platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password()) catch return .spawn_error;
         }
@@ -120,7 +122,7 @@ fn transferImpl(allocator: std.mem.Allocator, conn: *const SshConnection, src: [
     // session: Windows OpenSSH's ControlMaster support relies on Unix-domain
     // socket semantics that fail with "getsockname failed: Not a socket".
 
-    const env_ptr: ?*std.process.EnvMap = if (env_map) |*map| map else null;
+    const env_ptr: ?*std.process.Environ.Map = if (env_map) |*map| map else null;
     const default_result = runScpTransfer(allocator, conn, src, dst, env_ptr, false, recursive, control);
     if (default_result == .ok or default_result == .spawn_error or default_result == .cancelled) return default_result;
 
@@ -170,7 +172,7 @@ const PortMode = enum { ssh, scp };
 /// success/failure boundary can be unit-tested without spawning a process.
 fn classifyTransferTerm(term: std.process.Child.Term) TransferResult {
     return switch (term) {
-        .Exited => |code| if (code == 0) .ok else .failed,
+        .exited => |code| if (code == 0) .ok else .failed,
         else => .failed,
     };
 }
@@ -180,7 +182,7 @@ fn runScpTransfer(
     conn: *const SshConnection,
     src: []const u8,
     dst: []const u8,
-    env_map: ?*std.process.EnvMap,
+    env_map: ?*std.process.Environ.Map,
     legacy_protocol: bool,
     recursive: bool,
     control: *TransferControl,
@@ -197,27 +199,27 @@ fn runScpTransfer(
     argc += 1;
 
     std.debug.print("SCP: {s} -> {s}\n", .{ src, dst });
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Pipe;
-    if (env_map) |map| child.env_map = map;
-    child.create_no_window = true;
-    child.spawn() catch |err| {
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .pipe;
+    if (env_map) |map| spawn_options.environ_map = map;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch |err| {
         std.debug.print("SCP spawn failed: {}\n", .{err});
         return .spawn_error;
     };
-    const child_id = child.id;
+    const child_id = child.id.?;
     control.registerChild(child_id);
     defer control.clearChild(child_id);
 
     var stderr_output: ?[]u8 = null;
     defer if (stderr_output) |stderr| allocator.free(stderr);
     if (child.stderr) |stderr| {
-        stderr_output = stderr.readToEndAlloc(allocator, 16 * 1024) catch null;
+        stderr_output = app_io.readToEndAlloc(stderr, allocator, 16 * 1024) catch null;
     }
 
-    const term = child.wait() catch return .failed;
+    const term = child.wait(app_io.io()) catch return .failed;
     if (control.cancelRequested()) return .cancelled;
     const result = classifyTransferTerm(term);
     if (result != .ok) {
@@ -273,7 +275,7 @@ fn drainCapped(
     var exceeded = false;
     var buf: [4096]u8 = undefined;
     while (true) {
-        const n = try reader.read(&buf);
+        const n = if (@TypeOf(reader) == std.Io.File) try app_io.read(reader, &buf) else try reader.read(&buf);
         if (n == 0) break;
         const take = @min(n, max - list.items.len);
         if (take > 0) try list.appendSlice(allocator, buf[0..take]);
@@ -375,12 +377,12 @@ pub const ExecOpts = struct {
 const ExecWatchdog = struct {
     child: *std.process.Child,
     timeout_ns: u64,
-    cancel: std.Thread.ResetEvent = .{},
+    cancel: app_io.ResetEvent = .{},
 
     fn run(self: *ExecWatchdog) void {
         self.cancel.timedWait(self.timeout_ns) catch {
             // Timed out: kill by raw OS handle so the blocked stdout read sees
-            // EOF and child.wait() can reap. (Does NOT touch Child state, so it
+            // EOF and child.wait(app_io.io()) can reap. (Does NOT touch Child state, so it
             // can't race the main thread's wait()/kill().)
             killChildRaw(self.child);
         };
@@ -389,12 +391,12 @@ const ExecWatchdog = struct {
 
 fn killChildRaw(child: *std.process.Child) void {
     switch (builtin.os.tag) {
-        .windows => std.os.windows.TerminateProcess(child.id, 1) catch {},
-        else => std.posix.kill(child.id, std.posix.SIG.KILL) catch {},
+        .windows => _ = winapi.TerminateProcess(child.id.?, 1),
+        else => std.posix.kill(child.id.?, std.posix.SIG.KILL) catch {},
     }
 }
 
-/// Stop the watchdog and join it. MUST be called before any child.wait()/kill()
+/// Stop the watchdog and join it. MUST be called before any child.wait(app_io.io())/kill()
 /// so the watchdog cannot fire on an already-reaped (and possibly recycled) pid.
 fn disarmWatchdog(wd: *ExecWatchdog, thread: *?std.Thread) void {
     if (thread.*) |t| {
@@ -429,12 +431,12 @@ pub fn sshExecCapped(allocator: std.mem.Allocator, conn: *const SshConnection, c
 pub fn sshExecCappedOpts(allocator: std.mem.Allocator, conn: *const SshConnection, command: []const u8, max_stdout_bytes: usize, opts: ExecOpts) ?[]u8 {
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |p| allocator.free(p);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return null;
-        env_map = std.process.getEnvMap(allocator) catch return null;
+        env_map = app_io.environ().createMap(allocator) catch return null;
         if (env_map) |*map| {
             platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password()) catch return null;
         }
@@ -460,22 +462,22 @@ pub fn sshExecCappedOpts(allocator: std.mem.Allocator, conn: *const SshConnectio
     argv_buf[argc] = command;
     argc += 1;
 
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .pipe;
     // Capture stderr so a failed remote exec surfaces the real ssh error
     // (auth failure, host key, timeout) instead of a silent null.
-    child.stderr_behavior = .Pipe;
-    if (env_map) |*map| child.env_map = map;
-    child.create_no_window = true;
-    child.spawn() catch |err| {
+    spawn_options.stderr = .pipe;
+    if (env_map) |*map| spawn_options.environ_map = map;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch |err| {
         std.debug.print("sshExec: spawn failed: {}\n", .{err});
         return null;
     };
 
     // Wall-clock watchdog: kills the ssh child by raw OS handle on expiry so a
     // hung post-connect read can't block the caller forever. disarmWatchdog must
-    // run before every child.wait()/child.kill() below (the defer is an
+    // run before every child.wait(app_io.io())/child.kill() below (the defer is an
     // idempotent safety net for any early return that skips a wait).
     var wd = ExecWatchdog{ .child = &child, .timeout_ns = 0 };
     var wd_thread: ?std.Thread = null;
@@ -492,21 +494,21 @@ pub fn sshExecCappedOpts(allocator: std.mem.Allocator, conn: *const SshConnectio
 
     const stdout = child.stdout orelse {
         disarmWatchdog(&wd, &wd_thread);
-        _ = child.wait() catch {};
+        _ = child.wait(app_io.io()) catch {};
         return null;
     };
     child.stdout = null;
-    defer stdout.close();
+    defer stdout.close(app_io.io());
 
     var stderr_text: std.ArrayListUnmanaged(u8) = .empty;
     defer stderr_text.deinit(allocator);
     const stderr = child.stderr orelse {
         disarmWatchdog(&wd, &wd_thread);
-        _ = child.wait() catch {};
+        _ = child.wait(app_io.io()) catch {};
         return null;
     };
     child.stderr = null;
-    defer stderr.close();
+    defer stderr.close(app_io.io());
 
     const StderrDrain = DrainThreadCtx(@TypeOf(stderr));
     var stderr_ctx = StderrDrain{
@@ -519,7 +521,7 @@ pub fn sshExecCappedOpts(allocator: std.mem.Allocator, conn: *const SshConnectio
     const stderr_thread = std.Thread.spawn(.{}, StderrDrain.run, .{&stderr_ctx}) catch |err| {
         std.debug.print("sshExec: stderr drain thread spawn failed: {}\n", .{err});
         disarmWatchdog(&wd, &wd_thread);
-        _ = child.kill() catch {};
+        child.kill(app_io.io());
         return null;
     };
 
@@ -527,7 +529,7 @@ pub fn sshExecCappedOpts(allocator: std.mem.Allocator, conn: *const SshConnectio
     if (stdout_drain == .exceeded) {
         std.debug.print("sshExec: stdout exceeded {d} bytes; killing ssh\n", .{max_stdout_bytes});
         disarmWatchdog(&wd, &wd_thread);
-        _ = child.kill() catch {};
+        child.kill(app_io.io());
         stderr_thread.join();
         return null;
     }
@@ -538,9 +540,9 @@ pub fn sshExecCappedOpts(allocator: std.mem.Allocator, conn: *const SshConnectio
     }
 
     disarmWatchdog(&wd, &wd_thread);
-    const term = child.wait() catch return null;
+    const term = child.wait(app_io.io()) catch return null;
     const ok = switch (term) {
-        .Exited => |code| code == 0,
+        .exited => |code| code == 0,
         else => false,
     };
     if (!ok) {
@@ -556,7 +558,7 @@ fn runSshStreamTransfer(
     conn: *const SshConnection,
     src: []const u8,
     dst: []const u8,
-    env_map: ?*std.process.EnvMap,
+    env_map: ?*std.process.Environ.Map,
     control: *TransferControl,
 ) TransferResult {
     if (remotePathFromSpec(conn, dst)) |remote_path| {
@@ -724,13 +726,13 @@ fn parseRemoteFiletoolError(output: []const u8) ?[]const u8 {
 
 fn remoteFiletoolErrorAlloc(allocator: std.mem.Allocator, path: []const u8, code: []const u8) ![]u8 {
     if (std.mem.eql(u8, code, "EmptyOld")) return allocator.dupe(u8, "old_string must not be empty.");
-    if (std.mem.eql(u8, code, "NotFound")) return std.fmt.allocPrint(allocator, "old_string not found in {s}.", .{path});
-    if (std.mem.eql(u8, code, "NotUnique")) return std.fmt.allocPrint(allocator, "old_string is not unique in {s}; pass replace_all=true or add more context.", .{path});
-    if (std.mem.eql(u8, code, "TooLarge")) return std.fmt.allocPrint(allocator, "File {s} is too large (>= {d} bytes).", .{ path, @import("../agent/file_edit.zig").MAX_FILE_BYTES });
+    if (std.mem.eql(u8, code, "NotFound")) return allocator.print("old_string not found in {s}.", .{path});
+    if (std.mem.eql(u8, code, "NotUnique")) return allocator.print("old_string is not unique in {s}; pass replace_all=true or add more context.", .{path});
+    if (std.mem.eql(u8, code, "TooLarge")) return allocator.print("File {s} is too large (>= {d} bytes).", .{ path, @import("../agent/file_edit.zig").MAX_FILE_BYTES });
     if (std.mem.eql(u8, code, "BadRequest")) return allocator.dupe(u8, "wispterm-filetool received a malformed edit request.");
-    if (std.mem.eql(u8, code, "ReadFailed")) return std.fmt.allocPrint(allocator, "Failed to read remote file {s} for editing.", .{path});
-    if (std.mem.eql(u8, code, "WriteFailed")) return std.fmt.allocPrint(allocator, "Failed to write remote file {s}.", .{path});
-    return std.fmt.allocPrint(allocator, "wispterm-filetool failed for {s}: {s}", .{ path, code });
+    if (std.mem.eql(u8, code, "ReadFailed")) return allocator.print("Failed to read remote file {s} for editing.", .{path});
+    if (std.mem.eql(u8, code, "WriteFailed")) return allocator.print("Failed to write remote file {s}.", .{path});
+    return allocator.print("wispterm-filetool failed for {s}: {s}", .{ path, code });
 }
 
 pub const RemoteEditCheckResult = union(enum) {
@@ -836,10 +838,10 @@ pub fn sshRemoteEditApply(
 
 fn remoteFiletoolFailureAlloc(allocator: std.mem.Allocator, label: []const u8, cap: SshStdinCapture) ![]u8 {
     const stderr = std.mem.trim(u8, cap.stderr, " \t\r\n");
-    if (stderr.len > 0) return std.fmt.allocPrint(allocator, "{s}: {s}", .{ label, stderr });
+    if (stderr.len > 0) return allocator.print("{s}: {s}", .{ label, stderr });
     const stdout = std.mem.trim(u8, cap.stdout, " \t\r\n");
-    if (stdout.len > 0) return std.fmt.allocPrint(allocator, "{s}: {s}", .{ label, stdout });
-    return std.fmt.allocPrint(allocator, "{s} (exit={?})", .{ label, cap.exit_code });
+    if (stdout.len > 0) return allocator.print("{s}: {s}", .{ label, stdout });
+    return allocator.print("{s} (exit={?})", .{ label, cap.exit_code });
 }
 
 /// Read a remote file via `ssh ... cat`. Returns owned bytes, null on
@@ -855,7 +857,7 @@ pub fn sshReadFile(allocator: std.mem.Allocator, conn: *const SshConnection, pat
 /// Write `content` to a remote file atomically (temp + mv) via `ssh ... cat >`.
 pub fn sshWriteFile(allocator: std.mem.Allocator, conn: *const SshConnection, path: []const u8, content: []const u8) bool {
     var tmp_buf: [600]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&tmp_buf, "{s}.wispterm.tmp", .{path}) catch return false;
+    const tmp = std.mem.print(&tmp_buf, "{s}.wispterm.tmp", .{path}) catch return false;
     var cmd_buf: [2048]u8 = undefined;
     const cmd = buildRemoteWriteCommand(&cmd_buf, path, tmp) orelse return false;
     return sshExecStdin(allocator, conn, cmd, content);
@@ -886,12 +888,12 @@ fn sshExecStdin(allocator: std.mem.Allocator, conn: *const SshConnection, comman
 fn sshExecStdinCapture(allocator: std.mem.Allocator, conn: *const SshConnection, command: []const u8, stdin_bytes: []const u8, max_stdout_bytes: usize) ?SshStdinCapture {
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |p| allocator.free(p);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return null;
-        env_map = std.process.getEnvMap(allocator) catch return null;
+        env_map = app_io.environ().createMap(allocator) catch return null;
         if (env_map) |*map| {
             platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password()) catch return null;
         }
@@ -917,13 +919,13 @@ fn sshExecStdinCapture(allocator: std.mem.Allocator, conn: *const SshConnection,
     argv_buf[argc] = command;
     argc += 1;
 
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    child.stdin_behavior = .Pipe;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    if (env_map) |*map| child.env_map = map;
-    child.create_no_window = true;
-    child.spawn() catch |err| {
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    spawn_options.stdin = .pipe;
+    spawn_options.stdout = .pipe;
+    spawn_options.stderr = .pipe;
+    if (env_map) |*map| spawn_options.environ_map = map;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch |err| {
         std.debug.print("sshExecStdin: spawn failed: {}\n", .{err});
         return null;
     };
@@ -934,7 +936,7 @@ fn sshExecStdinCapture(allocator: std.mem.Allocator, conn: *const SshConnection,
         platform_process.writeAllToPipe(in, stdin_bytes) catch {
             write_ok = false;
         };
-        in.close();
+        in.close(app_io.io());
         child.stdin = null;
     } else {
         write_ok = false;
@@ -945,10 +947,10 @@ fn sshExecStdinCapture(allocator: std.mem.Allocator, conn: *const SshConnection,
     if (child.stdout) |stdout| {
         var out = stdout;
         child.stdout = null;
-        defer out.close();
+        defer out.close(app_io.io());
         const drain = drainCapped(out, allocator, &stdout_output, max_stdout_bytes, true) catch return null;
         if (drain == .exceeded) {
-            _ = child.kill() catch {};
+            child.kill(app_io.io());
             return null;
         }
     }
@@ -956,14 +958,14 @@ fn sshExecStdinCapture(allocator: std.mem.Allocator, conn: *const SshConnection,
     const stderr_output = if (child.stderr) |stderr| blk: {
         var err_file = stderr;
         child.stderr = null;
-        defer err_file.close();
-        break :blk err_file.readToEndAlloc(allocator, SSH_EXEC_MAX_STDERR_BYTES) catch return null;
+        defer err_file.close(app_io.io());
+        break :blk app_io.readToEndAlloc(err_file, allocator, SSH_EXEC_MAX_STDERR_BYTES) catch return null;
     } else allocator.dupe(u8, "") catch return null;
     errdefer allocator.free(stderr_output);
 
-    const term = child.wait() catch return null;
+    const term = child.wait(app_io.io()) catch return null;
     const exit_code = switch (term) {
-        .Exited => |code| code,
+        .exited => |code| code,
         else => null,
     };
     if (!write_ok and exit_code == 0) return null;
@@ -975,14 +977,14 @@ fn sshExecStdinCapture(allocator: std.mem.Allocator, conn: *const SshConnection,
     };
 }
 
-fn openLocalRead(path: []const u8) ?std.fs.File {
-    if (std.fs.path.isAbsolute(path)) return std.fs.openFileAbsolute(path, .{}) catch null;
-    return std.fs.cwd().openFile(path, .{}) catch null;
+fn openLocalRead(path: []const u8) ?std.Io.File {
+    if (std.fs.path.isAbsolute(path)) return std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch null;
+    return std.Io.Dir.cwd().openFile(app_io.io(), path, .{}) catch null;
 }
 
-fn createLocalWrite(path: []const u8) ?std.fs.File {
-    if (std.fs.path.isAbsolute(path)) return std.fs.createFileAbsolute(path, .{ .truncate = true }) catch null;
-    return std.fs.cwd().createFile(path, .{ .truncate = true }) catch null;
+fn createLocalWrite(path: []const u8) ?std.Io.File {
+    if (std.fs.path.isAbsolute(path)) return std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true }) catch null;
+    return std.Io.Dir.cwd().createFile(app_io.io(), path, .{ .truncate = true }) catch null;
 }
 
 fn sshStreamUpload(
@@ -990,13 +992,13 @@ fn sshStreamUpload(
     conn: *const SshConnection,
     local_path: []const u8,
     remote_path: []const u8,
-    env_map: ?*std.process.EnvMap,
+    env_map: ?*std.process.Environ.Map,
     control: *TransferControl,
 ) TransferResult {
     if (control.cancelRequested()) return .cancelled;
 
     var file = openLocalRead(local_path) orelse return .failed;
-    defer file.close();
+    defer file.close(app_io.io());
 
     var command_buf: [2048]u8 = undefined;
     const command = buildUploadCommand(&command_buf, remote_path, local_path) orelse return .failed;
@@ -1008,14 +1010,14 @@ fn sshStreamUpload(
     argv_buf[argc] = command;
     argc += 1;
 
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    child.stdin_behavior = .Pipe;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Pipe;
-    if (env_map) |map| child.env_map = map;
-    child.create_no_window = true;
-    child.spawn() catch return .spawn_error;
-    const child_id = child.id;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    spawn_options.stdin = .pipe;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .pipe;
+    if (env_map) |map| spawn_options.environ_map = map;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch return .spawn_error;
+    const child_id = child.id.?;
     control.registerChild(child_id);
     defer control.clearChild(child_id);
 
@@ -1028,7 +1030,7 @@ fn sshStreamUpload(
                 write_ok = false;
                 break;
             }
-            const n = file.read(&buf) catch {
+            const n = app_io.read(file, &buf) catch {
                 write_ok = false;
                 break;
             };
@@ -1038,7 +1040,7 @@ fn sshStreamUpload(
                 break;
             };
         }
-        in.close();
+        in.close(app_io.io());
         // child.stdin still owns the same fd; nulling it prevents
         // Child.cleanupStreams from closing it again during wait() and
         // crashing on EBADF (Zig's posix.close treats EBADF as unreachable).
@@ -1050,10 +1052,10 @@ fn sshStreamUpload(
     var stderr_output: ?[]u8 = null;
     defer if (stderr_output) |stderr| allocator.free(stderr);
     if (child.stderr) |stderr| {
-        stderr_output = stderr.readToEndAlloc(allocator, 16 * 1024) catch null;
+        stderr_output = app_io.readToEndAlloc(stderr, allocator, 16 * 1024) catch null;
     }
 
-    const term = child.wait() catch return .failed;
+    const term = child.wait(app_io.io()) catch return .failed;
     if (control.cancelRequested()) return .cancelled;
     if (!write_ok) {
         logProcessFailure("SSH stream upload write failed", stderr_output);
@@ -1061,7 +1063,7 @@ fn sshStreamUpload(
     }
 
     const result: TransferResult = switch (term) {
-        .Exited => |code| if (code == 0) .ok else .failed,
+        .exited => |code| if (code == 0) .ok else .failed,
         else => .failed,
     };
     if (result != .ok) logProcessFailure("SSH stream upload failed", stderr_output);
@@ -1073,13 +1075,13 @@ fn sshStreamDownload(
     conn: *const SshConnection,
     remote_path: []const u8,
     local_path: []const u8,
-    env_map: ?*std.process.EnvMap,
+    env_map: ?*std.process.Environ.Map,
     control: *TransferControl,
 ) TransferResult {
     if (control.cancelRequested()) return .cancelled;
 
     var file = createLocalWrite(local_path) orelse return .failed;
-    defer file.close();
+    defer file.close(app_io.io());
 
     var command_buf: [2048]u8 = undefined;
     const command = buildDownloadCommand(&command_buf, remote_path) orelse return .failed;
@@ -1091,14 +1093,14 @@ fn sshStreamDownload(
     argv_buf[argc] = command;
     argc += 1;
 
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Pipe;
-    if (env_map) |map| child.env_map = map;
-    child.create_no_window = true;
-    child.spawn() catch return .spawn_error;
-    const child_id = child.id;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .pipe;
+    spawn_options.stderr = .pipe;
+    if (env_map) |map| spawn_options.environ_map = map;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch return .spawn_error;
+    const child_id = child.id.?;
     control.registerChild(child_id);
     defer control.clearChild(child_id);
 
@@ -1106,22 +1108,22 @@ fn sshStreamDownload(
         var buf: [16 * 1024]u8 = undefined;
         while (true) {
             if (control.cancelRequested()) break;
-            const n = stdout.read(&buf) catch break;
+            const n = app_io.read(stdout, &buf) catch break;
             if (n == 0) break;
-            file.writeAll(buf[0..n]) catch return .failed;
+            file.writeStreamingAll(app_io.io(), buf[0..n]) catch return .failed;
         }
     }
 
     var stderr_output: ?[]u8 = null;
     defer if (stderr_output) |stderr| allocator.free(stderr);
     if (child.stderr) |stderr| {
-        stderr_output = stderr.readToEndAlloc(allocator, 16 * 1024) catch null;
+        stderr_output = app_io.readToEndAlloc(stderr, allocator, 16 * 1024) catch null;
     }
 
-    const term = child.wait() catch return .failed;
+    const term = child.wait(app_io.io()) catch return .failed;
     if (control.cancelRequested()) return .cancelled;
     const result: TransferResult = switch (term) {
-        .Exited => |code| if (code == 0) .ok else .failed,
+        .exited => |code| if (code == 0) .ok else .failed,
         else => .failed,
     };
     if (result != .ok) logProcessFailure("SSH stream download failed", stderr_output);
@@ -1204,7 +1206,7 @@ fn appendSshOptions(
     // listing, transfers and remote read/write went straight to the target
     // and failed (or timed out) for any host reached through a jump host.
     if (conn.proxyJump().len > 0) {
-        if (std.fmt.bufPrint(jump_opt_buf, "ProxyJump={s}", .{conn.proxyJump()})) |opt| {
+        if (std.mem.print(jump_opt_buf, "ProxyJump={s}", .{conn.proxyJump()})) |opt| {
             argv_buf[argc] = "-o";
             argc += 1;
             argv_buf[argc] = opt;
@@ -1240,10 +1242,10 @@ fn appendSshOptions(
 test "remoteSpec returns an empty spec instead of overflowing its buffer" {
     var conn: SshConnection = SshConnection.fromParts(.{ .user = "alice", .host = "host.test" });
     var buf: [512]u8 = undefined;
-    const long_path = "/" ++ "d" ** 600;
+    const long_path = "/" ++ @import("../test_data.zig").repeat("d", 600);
     try std.testing.expectEqualStrings("", remoteSpec(&buf, &conn, long_path));
     // alice@host.test: is 16 bytes, so a 496-byte path is the largest that fits.
-    try std.testing.expectEqual(@as(usize, 512), remoteSpec(&buf, &conn, "/" ++ "d" ** 495).len);
+    try std.testing.expectEqual(@as(usize, 512), remoteSpec(&buf, &conn, "/" ++ @import("../test_data.zig").repeat("d", 495)).len);
 }
 
 test "remoteSpec builds user@host:path" {
@@ -1494,7 +1496,7 @@ test "drainCapped reads everything when under the cap" {
 }
 
 test "drainCapped stops at the cap when asked to abort on exceed" {
-    var reader = FakePipeReader{ .data = "x" ** 100, .chunk = 7 };
+    var reader = FakePipeReader{ .data = @import("../test_data.zig").repeat("x", 100), .chunk = 7 };
     var list: std.ArrayListUnmanaged(u8) = .empty;
     defer list.deinit(std.testing.allocator);
 
@@ -1507,27 +1509,27 @@ test "drainCapped stops at the cap when asked to abort on exceed" {
 }
 
 test "drainCapped keeps draining to EOF when storage is capped" {
-    var reader = FakePipeReader{ .data = "y" ** 100, .chunk = 7 };
+    var reader = FakePipeReader{ .data = @import("../test_data.zig").repeat("y", 100), .chunk = 7 };
     var list: std.ArrayListUnmanaged(u8) = .empty;
     defer list.deinit(std.testing.allocator);
 
     const result = try drainCapped(&reader, std.testing.allocator, &list, 10, false);
 
     try std.testing.expectEqual(DrainResult.exceeded, result);
-    try std.testing.expectEqualStrings("y" ** 10, list.items);
+    try std.testing.expectEqualStrings(@import("../test_data.zig").repeat("y", 10), list.items);
     // Fully drained so a child blocked on the pipe can exit.
     try std.testing.expectEqual(reader.data.len, reader.pos);
 }
 
 test "drainCapped output exactly at the cap is complete" {
-    var reader = FakePipeReader{ .data = "z" ** 10, .chunk = 3 };
+    var reader = FakePipeReader{ .data = @import("../test_data.zig").repeat("z", 10), .chunk = 3 };
     var list: std.ArrayListUnmanaged(u8) = .empty;
     defer list.deinit(std.testing.allocator);
 
     const result = try drainCapped(&reader, std.testing.allocator, &list, 10, true);
 
     try std.testing.expectEqual(DrainResult.complete, result);
-    try std.testing.expectEqualStrings("z" ** 10, list.items);
+    try std.testing.expectEqualStrings(@import("../test_data.zig").repeat("z", 10), list.items);
 }
 
 const StderrSignalReader = struct {
@@ -1554,7 +1556,7 @@ const StdoutRequiresStderrReader = struct {
     fn read(self: *StdoutRequiresStderrReader, buf: []u8) !usize {
         var spins: usize = 0;
         while (!self.stderr_started.load(.acquire) and spins < 200) : (spins += 1) {
-            std.Thread.sleep(std.time.ns_per_ms);
+            app_io.sleep(std.time.ns_per_ms);
         }
         if (!self.stderr_started.load(.acquire)) return error.StderrNotDrained;
         const remaining = self.data[self.pos..];
@@ -1600,14 +1602,14 @@ test "watchdogTimeoutNs: converts ms to ns and clamps to the ceiling" {
 }
 
 test "classifyTransferTerm: clean exit 0 is ok, everything else fails" {
-    try std.testing.expectEqual(TransferResult.ok, classifyTransferTerm(.{ .Exited = 0 }));
+    try std.testing.expectEqual(TransferResult.ok, classifyTransferTerm(.{ .exited = 0 }));
     // Nonzero exit code -> failure (scp reports auth/path errors this way).
-    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .Exited = 1 }));
-    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .Exited = 255 }));
+    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .exited = 1 }));
+    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .exited = 255 }));
     // Killed/stopped/unknown all map to failure, not success.
-    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .Signal = 9 }));
-    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .Stopped = 19 }));
-    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .Unknown = 0 }));
+    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .signal = .TERM }));
+    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .stopped = .INT }));
+    try std.testing.expectEqual(TransferResult.failed, classifyTransferTerm(.{ .unknown = 0 }));
 }
 
 test "buildScpFlagArgs emits the exact argv token sequence" {
@@ -1649,7 +1651,7 @@ test "buildScpFlagArgs emits the exact argv token sequence" {
 test "drainOutputPipesCapped reports stdout exceeded while stderr stays complete" {
     var stderr_started = std.atomic.Value(bool).init(false);
     // stdout is far larger than its cap; stderr fits under its cap.
-    var stdout = StdoutRequiresStderrReader{ .data = "o" ** 100, .stderr_started = &stderr_started };
+    var stdout = StdoutRequiresStderrReader{ .data = @import("../test_data.zig").repeat("o", 100), .stderr_started = &stderr_started };
     var stderr = StderrSignalReader{ .data = "err", .started = &stderr_started };
     var stdout_list: std.ArrayListUnmanaged(u8) = .empty;
     defer stdout_list.deinit(std.testing.allocator);

@@ -325,7 +325,7 @@ pub fn sync(parent: window_backend.NativeHandle, window_width: i32, window_heigh
             g_last_error = platform_webview.lastError(browser);
             if (platform_webview.failed(g_last_error)) {
                 var err_buf: [32]u8 = undefined;
-                const err_s = std.fmt.bufPrint(&err_buf, "{d}", .{g_last_error}) catch "";
+                const err_s = std.mem.print(&err_buf, "{d}", .{g_last_error}) catch "";
                 preview_diagnostics.debug("browser-panel", &.{
                     .{ .key = "stage", .value = "create-failed" },
                     .{ .key = "url", .value = currentUrl() },
@@ -354,7 +354,7 @@ pub fn sync(parent: window_backend.NativeHandle, window_width: i32, window_heigh
         g_last_error = platform_webview.lastError(browser);
         if (platform_webview.failed(g_last_error)) {
             var err_buf: [32]u8 = undefined;
-            const err_s = std.fmt.bufPrint(&err_buf, "{d}", .{g_last_error}) catch "";
+            const err_s = std.mem.print(&err_buf, "{d}", .{g_last_error}) catch "";
             preview_diagnostics.debug("browser-panel", &.{
                 .{ .key = "stage", .value = "sync-error" },
                 .{ .key = "url", .value = currentUrl() },
@@ -492,7 +492,7 @@ fn navigateCurrentUrl(browser: *platform_webview.Browser) void {
     platform_webview.navigate(browser, url);
     g_last_error = platform_webview.lastError(browser);
     var err_buf: [32]u8 = undefined;
-    const err_s = std.fmt.bufPrint(&err_buf, "{d}", .{g_last_error}) catch "";
+    const err_s = std.mem.print(&err_buf, "{d}", .{g_last_error}) catch "";
     preview_diagnostics.debug("browser-panel", &.{
         .{ .key = "stage", .value = "navigate" },
         .{ .key = "url", .value = currentUrl() },
@@ -523,7 +523,7 @@ fn normalizeUrlInput(allocator: std.mem.Allocator, input: []const u8) ?[]u8 {
     if (std.mem.indexOf(u8, trimmed, "://") != null) return allocator.dupe(u8, trimmed) catch null;
 
     const scheme = if (defaultsToHttp(trimmed)) "http" else "https";
-    return std.fmt.allocPrint(allocator, "{s}://{s}", .{ scheme, trimmed }) catch null;
+    return allocator.print("{s}://{s}", .{ scheme, trimmed }) catch null;
 }
 
 fn defaultsToHttp(input: []const u8) bool {
@@ -631,20 +631,20 @@ test "browser_panel: a blocking overlay suppresses the webview even on the activ
 
 test "browser_panel: public parent handle API uses window backend handle" {
     const open_info = @typeInfo(@TypeOf(open)).@"fn";
-    try std.testing.expect(open_info.params[0].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(open_info.param_types[0].? == ?window_backend.NativeHandle);
 
     const open_surface_info = @typeInfo(@TypeOf(openForSurface)).@"fn";
-    try std.testing.expect(open_surface_info.params[1].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(open_surface_info.param_types[1].? == ?window_backend.NativeHandle);
 
     const toggle_info = @typeInfo(@TypeOf(toggle)).@"fn";
-    try std.testing.expect(toggle_info.params[0].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(toggle_info.param_types[0].? == ?window_backend.NativeHandle);
 
     const sync_info = @typeInfo(@TypeOf(sync)).@"fn";
-    try std.testing.expect(sync_info.params[0].type.? == window_backend.NativeHandle);
+    try std.testing.expect(sync_info.param_types[0].? == window_backend.NativeHandle);
 
     const submit_info = @typeInfo(@TypeOf(submitUrlBar)).@"fn";
-    try std.testing.expect(submit_info.params[1].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(submit_info.param_types[1].? == ?window_backend.NativeHandle);
 
     const refresh_info = @typeInfo(@TypeOf(refresh)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), refresh_info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), refresh_info.param_types.len);
 }

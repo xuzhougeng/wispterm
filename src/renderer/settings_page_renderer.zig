@@ -158,9 +158,9 @@ fn pickerSubtitle(state: *const settings_page.State, buf: []u8) []const u8 {
     const query = state.pickerQuery();
     if (query.len > 0) {
         return (if (zh)
-            std.fmt.bufPrint(buf, "搜索：{s}  ·  {d} 项", .{ query, state.pickerCount() })
+            std.mem.print(buf, "搜索：{s}  ·  {d} 项", .{ query, state.pickerCount() })
         else
-            std.fmt.bufPrint(buf, "Search: {s}  ·  {d} matches", .{ query, state.pickerCount() })) catch query;
+            std.mem.print(buf, "Search: {s}  ·  {d} matches", .{ query, state.pickerCount() })) catch query;
     }
     if (state.pickerKind() == .font_family) {
         return if (zh) "输入名称搜索，用方向键选择，按 Enter 应用，按 Esc 返回" else "Type to search, arrows to choose, Enter to apply, Esc to go back";

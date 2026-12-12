@@ -24,6 +24,7 @@
 //! Only the viewport should be passed as `screen` (herdr reads the "live
 //! bottom buffer", never the part the user scrolled to).
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const toml = @import("manifest_toml.zig");
 const rx = @import("screen_regex.zig");
@@ -63,8 +64,8 @@ pub const State = enum {
     }
 
     fn fromLabel(s: []const u8) ?State {
-        inline for (std.meta.fields(State)) |f| {
-            const st: State = @enumFromInt(f.value);
+        inline for (@typeInfo(State).@"enum".field_names) |f_name| {
+            const st: State = @field(State, f_name);
             if (std.mem.eql(u8, s, st.label())) return st;
         }
         return null;
@@ -800,14 +801,14 @@ pub fn bundledText(app: App) ?[]const u8 {
     return null;
 }
 
-const app_count = std.meta.fields(App).len;
+const app_count = @typeInfo(App).@"enum".field_names.len;
 
 /// Process-lifetime cache of compiled bundled manifests, built on first use.
 /// Feature-owned state: the engine is the only writer, and reads after the
 /// one-time build are immutable.
-var g_cache_mutex: std.Thread.Mutex = .{};
+var g_cache_mutex: app_io.Mutex = .{};
 var g_cache_built: bool = false;
-var g_cache: [app_count]?Manifest = [_]?Manifest{null} ** app_count;
+var g_cache: [app_count]?Manifest = @splat(null);
 
 fn buildCache() void {
     g_cache_mutex.lock();
@@ -818,7 +819,7 @@ fn buildCache() void {
             std.log.warn("screen manifest {s} failed to load: {s} ({s})", .{ b.name, @errorName(err), last_error_context });
             continue;
         };
-        g_cache[@intFromEnum(b.app)] = m;
+        g_cache[@backingInt(b.app)] = m;
     }
     g_cache_built = true;
 }
@@ -827,7 +828,7 @@ fn buildCache() void {
 /// manifest failed to load, which the bundled-manifest test prevents).
 pub fn bundledManifest(app: App) ?*const Manifest {
     if (!g_cache_built) buildCache();
-    const slot = &g_cache[@intFromEnum(app)];
+    const slot = &g_cache[@backingInt(app)];
     return if (slot.*) |*m| m else null;
 }
 
@@ -1001,12 +1002,12 @@ test "end-anchored footer gates allow only an auxiliary tail" {
     };
     var buf: [1024]u8 = undefined;
     for (tails) |tail| {
-        const live = try std.fmt.bufPrint(&buf, "old output\n{s}\n{s}", .{ footer, tail });
+        const live = try std.mem.print(&buf, "old output\n{s}\n{s}", .{ footer, tail });
         try std.testing.expectEqual(State.blocked, evaluateText(&m, live).state);
         const laters = [_][]const u8{ "new output", "prompt:", "--- next\nprompt:", "prompt: continue…", "working: processing…", "…ordinary output", "finished…", "… +2 arbitrary words" };
         for (laters) |later| {
             var buf2: [1200]u8 = undefined;
-            const text = try std.fmt.bufPrint(&buf2, "{s}\n{s}", .{ live, later });
+            const text = try std.mem.print(&buf2, "{s}\n{s}", .{ live, later });
             try std.testing.expectEqual(State.idle, evaluateText(&m, text).state);
         }
     }
@@ -1018,7 +1019,7 @@ test "end-anchored footer gates allow only an auxiliary tail" {
         "--- name\npanel: 5\nrow: active\n  prompt: continue…",
     };
     for (bad_tails) |tail| {
-        const text = try std.fmt.bufPrint(&buf, "{s}\n{s}", .{ footer, tail });
+        const text = try std.mem.print(&buf, "{s}\n{s}", .{ footer, tail });
         try std.testing.expectEqual(State.idle, evaluateText(&m, text).state);
     }
     const good_controls = [_][]const u8{
@@ -1027,7 +1028,7 @@ test "end-anchored footer gates allow only an auxiliary tail" {
         "controls:\nselect-marker\nnavigate-marker\ncancel-marker",
     };
     for (good_controls) |controls| {
-        const text = try std.fmt.bufPrint(&buf, "{s}\n--- name", .{controls});
+        const text = try std.mem.print(&buf, "{s}\n--- name", .{controls});
         try std.testing.expectEqual(State.blocked, evaluateText(&m, text).state);
     }
     const bad_controls = [_][]const u8{
@@ -1038,7 +1039,7 @@ test "end-anchored footer gates allow only an auxiliary tail" {
         "controls: select-marker\nprompt: navigate-marker cancel-marker",
     };
     for (bad_controls) |controls| {
-        const text = try std.fmt.bufPrint(&buf, "confirm-marker navigate-marker\n{s}\n--- name", .{controls});
+        const text = try std.mem.print(&buf, "confirm-marker navigate-marker\n{s}\n--- name", .{controls});
         try std.testing.expectEqual(State.idle, evaluateText(&m, text).state);
     }
 }
@@ -1263,8 +1264,8 @@ test "every bundled manifest parses, validates, and names its agent" {
         try std.testing.expect(m.version != null);
     }
     // Every terminal agent has a manifest and the cache serves it.
-    inline for (std.meta.fields(App)) |field| {
-        const app: App = @enumFromInt(field.value);
+    inline for (@typeInfo(App).@"enum".field_names) |field_name| {
+        const app: App = @field(App, field_name);
         if (app.isTerminalAgent()) {
             try std.testing.expect(bundledText(app) != null);
             try std.testing.expect(bundledManifest(app) != null);

@@ -78,8 +78,8 @@ pub const Settings = struct {
         errdefer locations.deinit(gpa);
         for (self.items) |item| {
             if (item.tool) |tool| {
-                inline for (std.meta.fields(selection_mod.Providers)) |field| {
-                    if (std.mem.eql(u8, field.name, @tagName(tool))) @field(locations.items[locations.items.len - 1].providers, field.name) = item.checked;
+                inline for (@typeInfo(selection_mod.Providers).@"struct".field_names) |field_name| {
+                    if (std.mem.eql(u8, field_name, @tagName(tool))) @field(locations.items[locations.items.len - 1].providers, field_name) = item.checked;
                 }
             } else {
                 try locations.append(gpa, .{ .id = item.id, .enabled = item.checked });

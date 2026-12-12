@@ -69,7 +69,7 @@ pub fn buildEsearchUrl(allocator: std.mem.Allocator, query: []const u8, opts: Op
     errdefer out.deinit(allocator);
     try out.appendSlice(allocator, esearch_url);
     try out.appendSlice(allocator, "?db=pubmed&retmode=json&retmax=");
-    try out.writer(allocator).print("{d}", .{opts.max_results});
+    try out.print(allocator, "{d}", .{opts.max_results});
     try out.appendSlice(allocator, "&tool=");
     try appendUrlEncoded(allocator, &out, opts.tool_name);
     try out.appendSlice(allocator, "&term=");
@@ -272,7 +272,7 @@ fn findElement(xml: []const u8, tag: []const u8, from: usize) ?Element {
         const content_start = open_close + 1;
         // build "</tag>"
         var close_buf: [64]u8 = undefined;
-        const close_tag = std.fmt.bufPrint(&close_buf, "</{s}>", .{tag}) catch return null;
+        const close_tag = std.mem.print(&close_buf, "</{s}>", .{tag}) catch return null;
         const close_at = std.mem.indexOfPos(u8, xml, content_start, close_tag) orelse return null;
         return .{ .content = xml[content_start..close_at], .end = close_at + close_tag.len };
     }
@@ -369,7 +369,7 @@ fn extractAbstract(arena: std.mem.Allocator, article_xml: []const u8) ![]const u
 /// `<AbstractText Label="METHODS" NlmCategory="METHODS">`.
 fn attrValue(open_tag: []const u8, name: []const u8) ?[]const u8 {
     var buf: [48]u8 = undefined;
-    const needle = std.fmt.bufPrint(&buf, "{s}=\"", .{name}) catch return null;
+    const needle = std.mem.print(&buf, "{s}=\"", .{name}) catch return null;
     const at = std.mem.indexOf(u8, open_tag, needle) orelse return null;
     const start = at + needle.len;
     const end = std.mem.indexOfScalarPos(u8, open_tag, start, '"') orelse return null;
@@ -558,7 +558,7 @@ test "formatForAgent includes full abstract and metadata" {
 
 test "formatForUser truncates long abstract" {
     const a = std.testing.allocator;
-    const long = "x" ** 600;
+    const long = @import("../test_data.zig").repeat("x", 600);
     const items = [_]Article{.{
         .pmid = "1",
         .title = "T",
@@ -627,12 +627,12 @@ pub fn formatForAgent(allocator: std.mem.Allocator, query: []const u8, items: []
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
     if (items.len == 0) {
-        try out.writer(allocator).print("No PubMed results for: {s}", .{query});
+        try out.print(allocator, "No PubMed results for: {s}", .{query});
         return out.toOwnedSlice(allocator);
     }
-    try out.writer(allocator).print("PubMed results for \"{s}\" ({d} articles):\n", .{ query, items.len });
+    try out.print(allocator, "PubMed results for \"{s}\" ({d} articles):\n", .{ query, items.len });
     for (items, 0..) |art, i| {
-        try out.writer(allocator).print("\n[{d}] {s}\n", .{ i + 1, art.title });
+        try out.print(allocator, "\n[{d}] {s}\n", .{ i + 1, art.title });
         try writeCitation(allocator, &out, art);
         try writeIds(allocator, &out, art);
         if (art.abstract.len > 0) {
@@ -649,12 +649,12 @@ pub fn formatForUser(allocator: std.mem.Allocator, query: []const u8, items: []c
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
     if (items.len == 0) {
-        try out.writer(allocator).print("No PubMed results for: {s}", .{query});
+        try out.print(allocator, "No PubMed results for: {s}", .{query});
         return out.toOwnedSlice(allocator);
     }
-    try out.writer(allocator).print("PubMed results for \"{s}\":\n", .{query});
+    try out.print(allocator, "PubMed results for \"{s}\":\n", .{query});
     for (items, 0..) |art, i| {
-        try out.writer(allocator).print("\n{d}. {s}\n", .{ i + 1, art.title });
+        try out.print(allocator, "\n{d}. {s}\n", .{ i + 1, art.title });
         try writeCitation(allocator, &out, art);
         try writeIds(allocator, &out, art);
         if (art.abstract.len > 0) {
@@ -680,7 +680,7 @@ fn clearErrorDetail() void {
 }
 
 fn setErrorDetail(kind: ErrorDetailKind, comptime fmt: []const u8, args: anytype) void {
-    const text = std.fmt.bufPrint(&g_error_detail_buf, fmt, args) catch {
+    const text = std.mem.print(&g_error_detail_buf, fmt, args) catch {
         const fallback = "PubMed search failed: diagnostic message was too long.";
         @memcpy(g_error_detail_buf[0..fallback.len], fallback);
         g_error_detail_len = fallback.len;
@@ -716,7 +716,7 @@ pub fn errorText(err: anyerror) []const u8 {
 pub fn formatErrorText(allocator: std.mem.Allocator, err: anyerror) ![]u8 {
     return switch (err) {
         error.MissingQuery, error.Network, error.HttpStatus, error.ParseFailed => allocator.dupe(u8, errorText(err)),
-        else => std.fmt.allocPrint(allocator, "PubMed search failed: {s}.", .{@errorName(err)}),
+        else => allocator.print("PubMed search failed: {s}.", .{@errorName(err)}),
     };
 }
 

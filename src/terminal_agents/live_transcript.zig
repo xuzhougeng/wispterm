@@ -3,6 +3,7 @@
 //! sends it, else the newest log for the pane's cwd) and renders its tail as
 //! JSON for the remote layout, so a phone can show the pane as a conversation
 //! instead of a 1:1 terminal. Pure file I/O, no UI.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("sessions/types.zig");
 const claude = @import("sessions/provider_claude.zig");
@@ -47,7 +48,7 @@ pub const LiveTranscript = struct {
     /// JSON for the pane's current transcript, or null when no log is known.
     /// Cheap when nothing changed: one stat, no parsing.
     pub fn refresh(self: *LiveTranscript, allocator: std.mem.Allocator, app: detector.App, cwd: ?[]const u8) ?[]const u8 {
-        const now = std.time.milliTimestamp();
+        const now = app_io.milliTimestamp();
         if (!self.from_marker and now >= self.next_lookup_ms) {
             self.next_lookup_ms = now + LOOKUP_INTERVAL_MS;
             if (lookup(allocator, app, cwd orelse "")) |found| {
@@ -56,8 +57,8 @@ pub const LiveTranscript = struct {
             }
         }
         const path = self.path orelse return null;
-        const stat = std.fs.cwd().statFile(path) catch return self.json;
-        const stamp: Stamp = .{ .size = stat.size, .mtime = @intCast(stat.mtime) };
+        const stat = std.Io.Dir.cwd().statFile(app_io.io(), path, .{}) catch return self.json;
+        const stamp: Stamp = .{ .size = stat.size, .mtime = @intCast(stat.mtime.toNanoseconds()) };
         if (self.json != null and stamp.size == self.stamp.size and stamp.mtime == self.stamp.mtime) return self.json;
         if (self.json != null and now < self.next_render_ms) return self.json;
         self.next_render_ms = now + RENDER_INTERVAL_MS;
@@ -122,14 +123,14 @@ pub fn renderMessages(allocator: std.mem.Allocator, provider: []const u8, path: 
 }
 
 fn readTail(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    const file = try std.fs.cwd().openFile(path, .{});
-    defer file.close();
-    const size = (try file.stat()).size;
+    const file = try std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
+    defer file.close(app_io.io());
+    const size = (try file.stat(app_io.io())).size;
     const want: usize = @intCast(@min(size, @as(u64, TAIL_BYTES)));
     const buf = try allocator.alloc(u8, want);
     errdefer allocator.free(buf);
-    try file.seekTo(size - want);
-    const n = try file.readAll(buf);
+
+    const n = try file.readPositionalAll(app_io.io(), buf, size - want);
     var tail = buf[0..n];
     // A truncated first line is not valid JSONL; the parsers skip it anyway, but
     // dropping it keeps a half record from ever matching.
@@ -157,8 +158,8 @@ pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
 // ---------------------------------------------------------------------------
 
 fn homeDir(allocator: std.mem.Allocator) ?[]u8 {
-    return std.process.getEnvVarOwned(allocator, "HOME") catch
-        (std.process.getEnvVarOwned(allocator, "USERPROFILE") catch null);
+    return app_io.environ().getAlloc(allocator, "HOME") catch
+        (app_io.environ().getAlloc(allocator, "USERPROFILE") catch null);
 }
 
 fn lookup(allocator: std.mem.Allocator, app: detector.App, cwd: []const u8) ?[]u8 {
@@ -184,19 +185,19 @@ fn newestClaudeLog(allocator: std.mem.Allocator, home: []const u8, cwd: []const 
     var name_buf: [512]u8 = undefined;
     const dir_path = try std.fs.path.join(allocator, &.{ home, ".claude", "projects", claudeProjectDirName(cwd, &name_buf) });
     defer allocator.free(dir_path);
-    var dir = std.fs.openDirAbsolute(dir_path, .{ .iterate = true }) catch return null;
-    defer dir.close();
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), dir_path, .{ .iterate = true }) catch return null;
+    defer dir.close(app_io.io());
 
     var best_name: ?[]u8 = null;
     var best_mtime: i128 = 0;
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".jsonl")) continue;
-        const stat = dir.statFile(entry.name) catch continue;
-        if (best_name != null and stat.mtime <= best_mtime) continue;
+        const stat = dir.statFile(app_io.io(), entry.name, .{}) catch continue;
+        if (best_name != null and stat.mtime.toNanoseconds() <= best_mtime) continue;
         if (best_name) |old| allocator.free(old);
         best_name = try allocator.dupe(u8, entry.name);
-        best_mtime = stat.mtime;
+        best_mtime = stat.mtime.toNanoseconds();
     }
     const name = best_name orelse return null;
     defer allocator.free(name);
@@ -212,8 +213,8 @@ const Candidate = struct { path: []u8, mtime: i128 };
 fn newestCodexLog(allocator: std.mem.Allocator, home: []const u8, cwd: []const u8) !?[]u8 {
     const root = try std.fs.path.join(allocator, &.{ home, ".codex", "sessions" });
     defer allocator.free(root);
-    var dir = std.fs.openDirAbsolute(root, .{ .iterate = true }) catch return null;
-    defer dir.close();
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), root, .{ .iterate = true }) catch return null;
+    defer dir.close(app_io.io());
 
     var top: std.ArrayListUnmanaged(Candidate) = .empty;
     defer {
@@ -222,14 +223,14 @@ fn newestCodexLog(allocator: std.mem.Allocator, home: []const u8, cwd: []const u
     }
     var walker = try dir.walk(allocator);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(app_io.io())) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".jsonl")) continue;
-        const stat = entry.dir.statFile(entry.basename) catch continue;
-        if (top.items.len == CODEX_CANDIDATES and stat.mtime <= top.items[top.items.len - 1].mtime) continue;
+        const stat = entry.dir.statFile(app_io.io(), entry.basename, .{}) catch continue;
+        if (top.items.len == CODEX_CANDIDATES and stat.mtime.toNanoseconds() <= top.items[top.items.len - 1].mtime) continue;
         const path = try std.fs.path.join(allocator, &.{ root, entry.path });
         var i: usize = top.items.len;
-        while (i > 0 and top.items[i - 1].mtime < stat.mtime) i -= 1;
-        try top.insert(allocator, i, .{ .path = path, .mtime = stat.mtime });
+        while (i > 0 and top.items[i - 1].mtime < stat.mtime.toNanoseconds()) i -= 1;
+        try top.insert(allocator, i, .{ .path = path, .mtime = stat.mtime.toNanoseconds() });
         if (top.items.len > CODEX_CANDIDATES) allocator.free(top.pop().?.path);
     }
 
@@ -240,10 +241,10 @@ fn newestCodexLog(allocator: std.mem.Allocator, home: []const u8, cwd: []const u
 }
 
 fn codexLogMatchesCwd(allocator: std.mem.Allocator, path: []const u8, cwd: []const u8) !bool {
-    const file = std.fs.openFileAbsolute(path, .{}) catch return false;
-    defer file.close();
+    const file = std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch return false;
+    defer file.close(app_io.io());
     var buf: [8192]u8 = undefined;
-    const n = file.readAll(&buf) catch return false;
+    const n = file.readPositionalAll(app_io.io(), &buf, 0) catch return false;
     const first = std.mem.sliceTo(buf[0..n], '\n');
     const meta = try codex.parseMetadata(allocator, path, first);
     defer codex.freeMetadata(allocator, meta);
@@ -345,18 +346,18 @@ test "live transcript finds the newest Claude Code log for a cwd" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath(".claude/projects/-work-app");
-    try tmp.dir.writeFile(.{ .sub_path = ".claude/projects/-work-app/old.jsonl", .data = "{}\n" });
-    try tmp.dir.writeFile(.{ .sub_path = ".claude/projects/-work-app/new.jsonl", .data = "{}\n" });
-    const home = try tmp.dir.realpathAlloc(allocator, ".");
+    try tmp.dir.createDirPath(app_io.io(), ".claude/projects/-work-app");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = ".claude/projects/-work-app/old.jsonl", .data = "{}\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = ".claude/projects/-work-app/new.jsonl", .data = "{}\n" });
+    const home = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(home);
     // Make `new` strictly newer regardless of filesystem timestamp granularity.
     const new_path = try std.fs.path.join(allocator, &.{ home, ".claude/projects/-work-app/new.jsonl" });
     defer allocator.free(new_path);
-    const f = try std.fs.openFileAbsolute(new_path, .{ .mode = .read_write });
-    defer f.close();
-    const st = try f.stat();
-    try f.updateTimes(st.atime, st.mtime + 5 * std.time.ns_per_s);
+    const f = try std.Io.Dir.openFileAbsolute(app_io.io(), new_path, .{ .mode = .read_write });
+    defer f.close(app_io.io());
+    const st = try f.stat(app_io.io());
+    try f.setTimestamps(app_io.io(), .{ .modify_timestamp = .{ .new = st.mtime.addDuration(.fromSeconds(5)) } });
 
     const found = (try newestClaudeLog(allocator, home, "/work/app")) orelse return error.TestExpectedEqual;
     defer allocator.free(found);
@@ -368,16 +369,16 @@ test "live transcript finds the Codex log whose session_meta cwd matches" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath(".codex/sessions/2026/11/01");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), ".codex/sessions/2026/11/01");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/2026/11/01/rollout-a.jsonl",
         .data = "{\"timestamp\":\"2026-11-01T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"a\",\"cwd\":\"/work/app\"}}\n",
     });
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = ".codex/sessions/2026/11/01/rollout-b.jsonl",
         .data = "{\"timestamp\":\"2026-11-01T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"b\",\"cwd\":\"/other\"}}\n",
     });
-    const home = try tmp.dir.realpathAlloc(allocator, ".");
+    const home = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(home);
     const found = (try newestCodexLog(allocator, home, "/work/app")) orelse return error.TestExpectedEqual;
     defer allocator.free(found);
@@ -389,8 +390,8 @@ test "live transcript refresh re-renders only when the file changes" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "s.jsonl", .data = "{\"sessionId\":\"s\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n" });
-    const path = try tmp.dir.realpathAlloc(allocator, "s.jsonl");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "s.jsonl", .data = "{\"sessionId\":\"s\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n" });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "s.jsonl", allocator);
     defer allocator.free(path);
 
     var live: LiveTranscript = .{};
@@ -401,10 +402,9 @@ test "live transcript refresh re-renders only when the file changes" {
     const again = live.refresh(allocator, .claude_code, null) orelse return error.TestExpectedEqual;
     try std.testing.expect(again.ptr == a.ptr); // cached, no re-parse
 
-    const f = try tmp.dir.openFile("s.jsonl", .{ .mode = .read_write });
-    defer f.close();
-    try f.seekFromEnd(0);
-    try f.writeAll("{\"sessionId\":\"s\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n");
+    const f = try tmp.dir.openFile(app_io.io(), "s.jsonl", .{ .mode = .read_write });
+    defer f.close(app_io.io());
+    try f.writePositionalAll(app_io.io(), "{\"sessionId\":\"s\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n", try f.length(app_io.io()));
     // Within RENDER_INTERVAL_MS the change is deliberately not re-rendered yet.
     const throttled = live.refresh(allocator, .claude_code, null) orelse return error.TestExpectedEqual;
     try std.testing.expect(throttled.ptr == a.ptr);

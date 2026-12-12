@@ -20,9 +20,8 @@ pub fn snapshot(rend: *Renderer, terminal: *ghostty_vt.Terminal) void {
     rend.kitty_pending_uploads.clearRetainingCapacity();
     rend.kitty_placements.clearRetainingCapacity();
 
-    if (!storage.enabled()) {
+    if (!storage.enabled() or storage.placements.count() == 0) {
         pruneOrphanTextures(rend, storage);
-        storage.dirty = false;
         return;
     }
 
@@ -38,9 +37,14 @@ pub fn snapshot(rend: *Renderer, terminal: *ghostty_vt.Terminal) void {
         };
     }
 
+    var has_virtual = false;
     var placements = storage.placements.iterator();
     while (placements.next()) |entry| {
         const placement = entry.value_ptr.*;
+        if (placement.location == .virtual) {
+            has_virtual = true;
+            continue;
+        }
         const image = storage.imageById(entry.key_ptr.image_id) orelse continue;
         addPlacementSnapshot(
             alloc,
@@ -53,16 +57,39 @@ pub fn snapshot(rend: *Renderer, terminal: *ghostty_vt.Terminal) void {
             bot_y,
         ) catch {};
     }
-
-    const top = terminal.screens.active.pages.getTopLeft(.viewport);
-    const bot = switch (top.downOverflow(terminal.rows - 1)) {
-        .offset => |pin| pin,
-        .overflow => |overflow| overflow.end,
+    // Ghostty's render state decodes adjacent placeholders into horizontal
+    // runs. Keep the pin for the start of each run for viewport clipping.
+    var rows = terminal.screens.active.pages.rowIterator(.right_down, .{ .viewport = .{} }, null);
+    if (has_virtual) while (rows.next()) |row_pin| {
+        const row = row_pin.rowAndCell().row;
+        if (!row.kitty_virtual_placeholder) continue;
+        const page = row_pin.node.page();
+        const cells = page.getCells(row);
+        var x: usize = 0;
+        while (x < cells.len) {
+            if (cells[x].codepoint() != KittyUnicode.placeholder) {
+                x += 1;
+                continue;
+            }
+            var pin = row_pin;
+            pin.x = @intCast(x);
+            var run = decodePlaceholder(pin, &cells[x]).start();
+            x += 1;
+            while (x < cells.len and cells[x].codepoint() == KittyUnicode.placeholder) : (x += 1) {
+                const next = decodePlaceholder(row_pin, &cells[x]);
+                if (!run.append(&next)) break;
+            }
+            addVirtualPlacementSnapshot(alloc, rend, terminal, storage, .{
+                .pin = pin,
+                .image_id = run.imageId(),
+                .placement_id = run.placement_id orelse 0,
+                .col = run.col.?,
+                .row = run.row.?,
+                .width = run.width,
+                .height = 1,
+            }) catch {};
+        }
     };
-    var virtual_it = KittyUnicode.placementIterator(top, bot);
-    while (virtual_it.next()) |placement| {
-        addVirtualPlacementSnapshot(alloc, rend, terminal, storage, placement) catch {};
-    }
 
     std.mem.sortUnstable(
         Renderer.KittyPlacement,
@@ -76,7 +103,12 @@ pub fn snapshot(rend: *Renderer, terminal: *ghostty_vt.Terminal) void {
     );
 
     pruneOrphanTextures(rend, storage);
-    storage.dirty = false;
+}
+
+fn decodePlaceholder(pin: ghostty_vt.Pin, cell: *const ghostty_vt.page.Cell) KittyUnicode.IncompletePlacement {
+    const style = pin.style(cell);
+    const cps = if (cell.hasGrapheme()) pin.node.page().lookupGrapheme(cell) orelse &.{} else &.{};
+    return .init(&style, cps);
 }
 
 /// Release GPU textures whose image is gone from terminal storage.
@@ -114,7 +146,7 @@ pub fn uploadPending(rend: *Renderer) void {
                 .image_id = pending.image_id,
                 .width = pending.width,
                 .height = pending.height,
-                .transmit_time = pending.transmit_time,
+                .generation = pending.generation,
                 .texture = texture,
             }) catch {
                 texture.destroy();
@@ -133,7 +165,7 @@ pub fn uploadPending(rend: *Renderer) void {
         if (findTextureMut(rend, pending.image_id)) |tex| {
             tex.width = pending.width;
             tex.height = pending.height;
-            tex.transmit_time = pending.transmit_time;
+            tex.generation = pending.generation;
             tex.texture = texture;
         }
 
@@ -240,8 +272,9 @@ fn addVirtualPlacementSnapshot(
     placement: KittyUnicode.Placement,
 ) !void {
     const image = storage.imageById(placement.image_id) orelse return;
+    const target = storage.placeholderTarget(placement.image_id, placement.placement_id) orelse return;
     const rp = placement.renderPlacement(
-        storage,
+        &target.placement,
         &image,
         @intFromFloat(font.cell_width),
         @intFromFloat(font.cell_height),
@@ -275,7 +308,7 @@ fn ensurePendingTexture(
 ) !void {
     if (findPendingUpload(rend, image.id) != null) return;
     if (findTexture(rend, image.id)) |existing| {
-        if (existing.transmit_time.order(image.transmit_time) == .eq) return;
+        if (existing.generation == image.generation) return;
     }
 
     const rgba = try convertToRgba(alloc, image);
@@ -284,31 +317,32 @@ fn ensurePendingTexture(
         .image_id = image.id,
         .width = image.width,
         .height = image.height,
-        .transmit_time = image.transmit_time,
+        .generation = image.generation,
         .rgba = rgba,
     });
 }
 
 fn convertToRgba(alloc: std.mem.Allocator, image: KittyImage) ![]u8 {
+    const data = image.renderData().bytes() orelse return error.InvalidData;
     const pixel_count = std.math.mul(usize, image.width, image.height) catch return error.OutOfMemory;
     const rgba = try alloc.alloc(u8, std.math.mul(usize, pixel_count, 4) catch return error.OutOfMemory);
 
     switch (image.format) {
-        .rgba => @memcpy(rgba, image.data[0..rgba.len]),
+        .rgba => @memcpy(rgba, data[0..rgba.len]),
         .rgb => {
             for (0..pixel_count) |i| {
                 const src = i * 3;
                 const dst = i * 4;
-                rgba[dst + 0] = image.data[src + 0];
-                rgba[dst + 1] = image.data[src + 1];
-                rgba[dst + 2] = image.data[src + 2];
+                rgba[dst + 0] = data[src + 0];
+                rgba[dst + 1] = data[src + 1];
+                rgba[dst + 2] = data[src + 2];
                 rgba[dst + 3] = 255;
             }
         },
         .gray => {
             for (0..pixel_count) |i| {
                 const dst = i * 4;
-                const v = image.data[i];
+                const v = data[i];
                 rgba[dst + 0] = v;
                 rgba[dst + 1] = v;
                 rgba[dst + 2] = v;
@@ -319,11 +353,11 @@ fn convertToRgba(alloc: std.mem.Allocator, image: KittyImage) ![]u8 {
             for (0..pixel_count) |i| {
                 const src = i * 2;
                 const dst = i * 4;
-                const v = image.data[src + 0];
+                const v = data[src + 0];
                 rgba[dst + 0] = v;
                 rgba[dst + 1] = v;
                 rgba[dst + 2] = v;
-                rgba[dst + 3] = image.data[src + 1];
+                rgba[dst + 3] = data[src + 1];
             }
         },
         .png => return error.InvalidData,

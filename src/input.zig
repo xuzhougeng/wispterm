@@ -4,6 +4,7 @@
 //! to appropriate handlers. Manages clipboard, selection, scrollbar dragging,
 //! split divider dragging, and fullscreen toggle.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -234,7 +235,7 @@ test "input: btw overlay owns text input and Escape closes it" {
 test "input: browser toolbar has a refresh action entrypoint" {
     try skipUnlessInputRendererShard();
     const info = @typeInfo(@TypeOf(refreshBrowserPanel)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), info.param_types.len);
 }
 
 test "input: preview gallery neighbor opens next raster sibling" {
@@ -246,11 +247,11 @@ test "input: preview gallery neighbor opens next raster sibling" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "a.png", .data = "a" });
-    try tmp.dir.writeFile(.{ .sub_path = "b.pdf", .data = "b" });
-    try tmp.dir.writeFile(.{ .sub_path = "c.jpg", .data = "c" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "a.png", .data = "a" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "b.pdf", .data = "b" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "c.jpg", .data = "c" });
 
-    const root = try tmp.dir.realpathAlloc(gpa, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", gpa);
     defer gpa.free(root);
     const current_path = try std.fs.path.join(gpa, &.{ root, "b.pdf" });
     defer gpa.free(current_path);
@@ -289,7 +290,7 @@ test "input: focused preview ignores shift-modified navigation keys" {
     defer tab_state.tree.deinit();
 
     AppWindow.g_allocator = gpa;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &tab_state;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
@@ -546,7 +547,7 @@ test "input: settings page arrow navigation requests a repaint" {
 
     AppWindow.g_keybinds = keybind.Set.defaults();
     AppWindow.g_allocator = std.testing.allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &settings_tab;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
@@ -581,7 +582,7 @@ test "input: settings page dispatchKey returns repaint effect" {
 
     AppWindow.g_keybinds = keybind.Set.defaults();
     AppWindow.g_allocator = std.testing.allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &settings_tab;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
@@ -609,7 +610,7 @@ test "input: password store page keys and typing request a repaint" {
     }
 
     AppWindow.g_keybinds = keybind.Set.defaults();
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &page_tab;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
@@ -643,14 +644,14 @@ test "input: sync page keys and typing request a repaint" {
     }
 
     AppWindow.g_keybinds = keybind.Set.defaults();
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &page_tab;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
     const page = AppWindow.activeSyncPage() orelse return error.ExpectedSyncPage;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
     page.open(std.testing.allocator, dir); // never the real sync settings
     defer page.close();
@@ -713,9 +714,9 @@ test "input: skill center tool toggle requests a repaint" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("tools/fake_tool/bin");
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/SKILL.md", .data = "---\nname: fake_tool\n---\n" });
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/bin/fake_tool", .data = "" });
+    try tmp.dir.createDirPath(app_io.io(), "tools/fake_tool/bin");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/SKILL.md", .data = "---\nname: fake_tool\n---\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/bin/fake_tool", .data = "" });
     const manifest =
         \\{
         \\  "kind": "binary_tool",
@@ -729,13 +730,13 @@ test "input: skill center tool toggle requests a repaint" {
         \\  "description": "fake"
         \\}
     ;
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/manifest.json", .data = manifest });
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/manifest.json", .data = manifest });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -784,7 +785,7 @@ test "input: skill center tool toggle requests a repaint" {
     try std.testing.expect(AppWindow.g_force_rebuild);
     try std.testing.expect(!AppWindow.g_cells_valid);
 
-    const persisted_manifest = try tmp.dir.readFileAlloc(allocator, "tools/fake_tool/manifest.json", 4096);
+    const persisted_manifest = try tmp.dir.readFileAlloc(app_io.io(), "tools/fake_tool/manifest.json", allocator, .limited(4096));
     defer allocator.free(persisted_manifest);
     try std.testing.expect(std.mem.indexOf(u8, persisted_manifest, "\"enabled\": true") != null);
 
@@ -811,12 +812,12 @@ test "input: skill center first-party tool toggle writes state and requests a re
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -861,7 +862,7 @@ test "input: skill center first-party tool toggle writes state and requests a re
     try std.testing.expect(AppWindow.g_force_rebuild);
     try std.testing.expect(!AppWindow.g_cells_valid);
 
-    const state = try tmp.dir.readFileAlloc(allocator, "agent_tools.json", 4096);
+    const state = try tmp.dir.readFileAlloc(app_io.io(), "agent_tools.json", allocator, .limited(4096));
     defer allocator.free(state);
     try std.testing.expect(std.mem.indexOf(u8, state, "\"webread\"") != null);
 
@@ -902,9 +903,9 @@ test "input: skill center tool toggle is blocked while selection overlay is acti
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("tools/fake_tool/bin");
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/SKILL.md", .data = "---\nname: fake_tool\n---\n" });
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/bin/fake_tool", .data = "" });
+    try tmp.dir.createDirPath(app_io.io(), "tools/fake_tool/bin");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/SKILL.md", .data = "---\nname: fake_tool\n---\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/bin/fake_tool", .data = "" });
     const manifest =
         \\{
         \\  "kind": "binary_tool",
@@ -918,13 +919,13 @@ test "input: skill center tool toggle is blocked while selection overlay is acti
         \\  "description": "fake"
         \\}
     ;
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/manifest.json", .data = manifest });
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/manifest.json", .data = manifest });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -999,7 +1000,7 @@ test "input: skill center tool toggle is blocked while selection overlay is acti
     resetInputRepaintForTest();
     handleKey(.{ .key_code = 0x45, .ctrl = false, .shift = false, .alt = false, .super = false });
 
-    const persisted_manifest = try tmp.dir.readFileAlloc(allocator, "tools/fake_tool/manifest.json", 4096);
+    const persisted_manifest = try tmp.dir.readFileAlloc(app_io.io(), "tools/fake_tool/manifest.json", allocator, .limited(4096));
     defer allocator.free(persisted_manifest);
     try std.testing.expect(std.mem.indexOf(u8, persisted_manifest, "\"enabled\": true") != null);
 
@@ -1030,7 +1031,7 @@ test "input: empty skill center library import shortcut opens picker" {
     }
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1082,7 +1083,7 @@ test "input: skill center deploy and import keys ignore selected tool rows" {
     }
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1165,7 +1166,7 @@ test "input: skill center tool import shortcut is a no-op when no file is select
     }
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1218,23 +1219,23 @@ test "input: skill center tool import preview keys import-scroll-cancel while te
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("tools/docx");
-    try tmp.dir.makePath("tools/.import-stage-docx/bin");
-    try tmp.dir.makePath("source");
-    try tmp.dir.writeFile(.{ .sub_path = "tools/.import-stage-docx/bin/docx", .data = "staged bytes" });
-    try tmp.dir.writeFile(.{ .sub_path = "source/docx", .data = "original bytes" });
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    try tmp.dir.createDirPath(app_io.io(), "tools/docx");
+    try tmp.dir.createDirPath(app_io.io(), "tools/.import-stage-docx/bin");
+    try tmp.dir.createDirPath(app_io.io(), "source");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/.import-stage-docx/bin/docx", .data = "staged bytes" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "source/docx", .data = "original bytes" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
-    const staged_path = try tmp.dir.realpathAlloc(allocator, "tools/.import-stage-docx/bin/docx");
+    const staged_path = try tmp.dir.realPathFileAlloc(app_io.io(), "tools/.import-stage-docx/bin/docx", allocator);
     defer allocator.free(staged_path);
-    const stage_root = try tmp.dir.realpathAlloc(allocator, "tools/.import-stage-docx");
+    const stage_root = try tmp.dir.realPathFileAlloc(app_io.io(), "tools/.import-stage-docx", allocator);
     defer allocator.free(stage_root);
-    const source_path = try tmp.dir.realpathAlloc(allocator, "source/docx");
+    const source_path = try tmp.dir.realPathFileAlloc(app_io.io(), "source/docx", allocator);
     defer allocator.free(source_path);
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1279,7 +1280,7 @@ test "input: skill center tool import preview keys import-scroll-cancel while te
     try std.testing.expect(session.model.overlay == .tool_import_preview);
     try std.testing.expect(std.mem.indexOf(u8, session.status, "Tool import failed:") != null);
     session.mutex.unlock();
-    try std.fs.accessAbsolute(stage_root, .{});
+    try std.Io.Dir.accessAbsolute(app_io.io(), stage_root, .{});
 
     resetInputRepaintForTest();
     handleKey(.{ .key_code = platform_input.key_escape, .ctrl = false, .shift = false, .alt = false, .super = false });
@@ -1288,7 +1289,7 @@ test "input: skill center tool import preview keys import-scroll-cancel while te
     session.mutex.lock();
     try std.testing.expect(session.model.overlay == .none);
     session.mutex.unlock();
-    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(stage_root, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.accessAbsolute(app_io.io(), stage_root, .{}));
 
     session.mutex.lock();
     try session.model.openTextPreview("docx / SKILL.md", "preview");
@@ -1320,7 +1321,7 @@ test "input: skill center deploy and import keys are blocked while picker overla
     }
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1434,9 +1435,9 @@ test "input: skill center main actions are blocked while import list overlay is 
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("tools/fake_tool/bin");
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/SKILL.md", .data = "---\nname: fake_tool\n---\n" });
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/bin/fake_tool", .data = "" });
+    try tmp.dir.createDirPath(app_io.io(), "tools/fake_tool/bin");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/SKILL.md", .data = "---\nname: fake_tool\n---\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/bin/fake_tool", .data = "" });
     const manifest =
         \\{
         \\  "kind": "binary_tool",
@@ -1450,13 +1451,13 @@ test "input: skill center main actions are blocked while import list overlay is 
         \\  "description": "fake"
         \\}
     ;
-    try tmp.dir.writeFile(.{ .sub_path = "tools/fake_tool/manifest.json", .data = manifest });
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "tools/fake_tool/manifest.json", .data = manifest });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     platform_dirs.setTestConfigDirForCurrentThread(root);
 
     AppWindow.g_allocator = allocator;
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
     if (!tab.spawnSkillCenterTab(allocator)) return error.SkipZigTest;
@@ -1585,7 +1586,7 @@ test "input: skill center main actions are blocked while import list overlay is 
     handleKey(.{ .key_code = 0x45, .ctrl = false, .shift = false, .alt = false, .super = false });
     try std.testing.expect(!AppWindow.g_force_rebuild);
     try std.testing.expect(AppWindow.g_cells_valid);
-    const persisted_manifest = try tmp.dir.readFileAlloc(allocator, "tools/fake_tool/manifest.json", 4096);
+    const persisted_manifest = try tmp.dir.readFileAlloc(app_io.io(), "tools/fake_tool/manifest.json", allocator, .limited(4096));
     defer allocator.free(persisted_manifest);
     try std.testing.expect(std.mem.indexOf(u8, persisted_manifest, "\"enabled\": true") != null);
     {
@@ -1630,10 +1631,10 @@ test "input: terminal viewport mouse wheel scroll requests a repaint" {
     }
 
     var surface: Surface = undefined;
-    surface.terminal = try ghostty_vt.Terminal.init(allocator, .{
+    surface.terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
         .cols = 80,
         .rows = 24,
-        .max_scrollback = 1024,
+        .max_scrollback_bytes = 1024,
         .default_modes = .{ .grapheme_cluster = true },
     });
     defer surface.terminal.deinit(allocator);
@@ -1657,7 +1658,7 @@ test "input: terminal viewport mouse wheel scroll requests a repaint" {
     };
     defer tab_state.tree.deinit();
 
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &tab_state;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
@@ -1821,7 +1822,7 @@ test "input: right dock tab-row clicks switch panels and request a repaint" {
         .copilot_session = null,
         .right_dock = .{ .open = false, .panel = .copilot },
     };
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &tab_state;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;
@@ -2048,7 +2049,7 @@ test "input: right-clicking a sidebar tab starts tab rename" {
 
     var first = tab.TabState{ .kind = .skill_center, .tree = .empty };
     var second = tab.TabState{ .kind = .skill_center, .tree = .empty };
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &first;
     tab.g_tabs[1] = &second;
     tab.g_tab_count = 2;
@@ -2151,6 +2152,8 @@ pub threadlocal var g_selecting: bool = false; // True while mouse button is hel
 pub threadlocal var g_click_x: f64 = 0; // X position of initial click (for threshold calculation)
 pub threadlocal var g_click_y: f64 = 0; // Y position of initial click
 const RuntimeState = struct {
+    panel_swap_start_x: f64 = 0,
+    panel_swap_start_y: f64 = 0,
     selection_changed_for_copy: bool = false,
     left_click_tracker: click_tracker.ClickTracker = .{},
 };
@@ -2214,8 +2217,6 @@ const PANEL_SWAP_DRAG_THRESHOLD_PX: f64 = 6.0;
 pub threadlocal var g_panel_swap_active: bool = false;
 pub threadlocal var g_panel_swap_source: ?SplitTree.Node.Handle = null;
 pub threadlocal var g_panel_swap_target: ?SplitTree.Node.Handle = null;
-threadlocal var g_panel_swap_start_x: f64 = 0;
-threadlocal var g_panel_swap_start_y: f64 = 0;
 
 // Left-drag pan of a ready image preview pane (the pane-world successor of the
 // old right-dock image drag). All state and the drag-lifetime pane ref live in
@@ -2350,7 +2351,7 @@ fn syncGridFromWindowSize(width: i32, height: i32) void {
         AppWindow.requestGridResize(
             new_cols,
             new_rows,
-            std.time.milliTimestamp(),
+            app_io.milliTimestamp(),
         );
     }
 }
@@ -2588,7 +2589,7 @@ pub fn closePanelOrTab() void {
             requestInputRepaint();
         },
         .window_press_again => {
-            const now = std.time.milliTimestamp();
+            const now = app_io.milliTimestamp();
             if (close_confirm_state.isActive(now)) {
                 close_confirm_state.clear();
                 AppWindow.closeFocusedSplit();
@@ -2662,7 +2663,7 @@ pub fn adjustFontSize(delta: i32) void {
     if (next == current) return;
 
     var buf: [16]u8 = undefined;
-    const value = std.fmt.bufPrint(&buf, "{d}", .{next}) catch return;
+    const value = std.mem.print(&buf, "{d}", .{next}) catch return;
     Config.setConfigValue(allocator, "font-size", value) catch {};
 }
 
@@ -2865,8 +2866,8 @@ fn resetPanelSwapState() void {
     g_panel_swap_active = false;
     g_panel_swap_source = null;
     g_panel_swap_target = null;
-    g_panel_swap_start_x = 0;
-    g_panel_swap_start_y = 0;
+    g_runtime_state.panel_swap_start_x = 0;
+    g_runtime_state.panel_swap_start_y = 0;
 }
 
 /// End an image-preview pan drag, dropping the drag's pane reference.
@@ -2886,8 +2887,8 @@ fn beginPanelSwapIfSplit(x: i32, y: i32) bool {
     g_panel_swap_source = source;
     g_panel_swap_target = null;
     g_panel_swap_active = false;
-    g_panel_swap_start_x = @floatFromInt(x);
-    g_panel_swap_start_y = @floatFromInt(y);
+    g_runtime_state.panel_swap_start_x = @floatFromInt(x);
+    g_runtime_state.panel_swap_start_y = @floatFromInt(y);
     platform_cursor.set(.size_all);
     return true;
 }
@@ -2899,8 +2900,8 @@ fn updatePanelSwapDrag(x: i32, y: i32) bool {
     const source = g_panel_swap_source orelse return false;
 
     if (!g_panel_swap_active) {
-        const dx = @as(f64, @floatFromInt(x)) - g_panel_swap_start_x;
-        const dy = @as(f64, @floatFromInt(y)) - g_panel_swap_start_y;
+        const dx = @as(f64, @floatFromInt(x)) - g_runtime_state.panel_swap_start_x;
+        const dy = @as(f64, @floatFromInt(y)) - g_runtime_state.panel_swap_start_y;
         if (@sqrt(dx * dx + dy * dy) < PANEL_SWAP_DRAG_THRESHOLD_PX) return true;
         g_panel_swap_active = true;
         g_selecting = false;
@@ -2981,7 +2982,7 @@ fn processKeyAndCharEvents(win: anytype) void {
         // Stamp the input→present latency clock on every handled key/char so the
         // main loop can measure how long the resulting frame took to reach present,
         // and tag the iteration so a later, unrelated paint isn't mis-attributed.
-        g_pending_input_us = std.time.microTimestamp();
+        g_pending_input_us = std.Io.Timestamp.now(app_io.io(), .real).toMicroseconds();
         g_pending_input_iter = AppWindow.g_loop_iter;
     }
 }
@@ -3085,7 +3086,7 @@ fn dispatchChar(ev: platform_input.CharEvent) ui_effect.UiEffect {
     // When tab rename is active, route chars to the rename buffer
     if (tab.g_tab_rename_active) {
         AppWindow.g_cursor_blink_visible = true;
-        AppWindow.g_last_blink_time = std.time.milliTimestamp();
+        AppWindow.g_last_blink_time = app_io.milliTimestamp();
         tab.handleRenameChar(ev.codepoint);
         return input_effects.repaint();
     }
@@ -3655,7 +3656,7 @@ fn dispatchKey(ev: platform_input.KeyEvent) ui_effect.UiEffect {
     // When tab rename is active, handle special keys
     if (tab.g_tab_rename_active) {
         AppWindow.g_cursor_blink_visible = true;
-        AppWindow.g_last_blink_time = std.time.milliTimestamp();
+        AppWindow.g_last_blink_time = app_io.milliTimestamp();
         tab.handleRenameKey(key_event);
         return input_effects.repaint();
     }
@@ -5172,7 +5173,7 @@ fn markSelectionChanged() void {
 }
 
 fn nextLeftClickCount(xpos: f64, ypos: f64) u8 {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const max_distance: f64 = @floatCast(@max(font.cell_width, font.cell_height));
     return g_runtime_state.left_click_tracker.register(xpos, ypos, now, max_distance, MULTI_CLICK_INTERVAL_MS);
 }
@@ -5518,7 +5519,7 @@ fn extractInteractiveUnderlineRangeAtCell(
 fn openUrl(surface: *Surface, url: []const u8) bool {
     const allocator = AppWindow.g_allocator orelse return false;
     const target = if (std.mem.startsWith(u8, url, "www."))
-        std.fmt.allocPrint(allocator, "https://{s}", .{url}) catch return false
+        allocator.print("https://{s}", .{url}) catch return false
     else
         allocator.dupe(u8, url) catch return false;
     defer allocator.free(target);
@@ -5834,7 +5835,7 @@ fn previewSourceKindName(kind: PreviewPane.PreviewSourceKind) []const u8 {
 fn buildRemotePathKindCommand(buf: []u8, remote_path: []const u8) ?[]const u8 {
     var path_expr_buf: [1024]u8 = undefined;
     const path_expr = platform_remote_file.shellPathExpr(&path_expr_buf, remote_path) orelse return null;
-    return std.fmt.bufPrint(
+    return std.mem.print(
         buf,
         "if test -d {s}; then printf d; elif test -e {s}; then printf f; else exit 1; fi",
         .{ path_expr, path_expr },
@@ -7781,7 +7782,7 @@ fn handleMouseWheel(ev: platform_input.MouseWheelEvent) void {
 
         // Show scrollbar for the scrolled surface
         surface.scrollbar_opacity = 1.0;
-        surface.scrollbar_show_time = std.time.milliTimestamp();
+        surface.scrollbar_show_time = app_io.milliTimestamp();
     }
     surface.render_state.mutex.unlock();
 

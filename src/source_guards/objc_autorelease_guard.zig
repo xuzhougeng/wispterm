@@ -16,6 +16,7 @@
 //! dispatch, inside the pump's pool). This is a lexical scan, not a type
 //! checker: property dot-syntax (`obj.prop`) is not recognised as a send.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const Bridge = struct {
@@ -243,7 +244,7 @@ const Header = struct {
 /// `base` is the header's offset in the scanned source.
 fn parseFunctionHeader(code: []const u8, base: usize, end_exclusive: usize) ?Header {
     const raw = code[base..end_exclusive];
-    const lead = raw.len - std.mem.trimLeft(u8, raw, " \t\r\n").len;
+    const lead = raw.len - std.mem.trimStart(u8, raw, " \t\r\n").len;
     const header = std.mem.trim(u8, raw, " \t\r\n");
     if (header.len == 0 or header[header.len - 1] != ')') return null;
     if (std.mem.indexOfScalar(u8, header, '=') != null) return null;
@@ -595,12 +596,12 @@ fn samePath(listed: []const u8, walked: []const u8) bool {
 // file_size_guard); fails only on a real `.m` file missing from `bridges`.
 test "every .m bridge under src/ is scanned by the autorelease guard" {
     const gpa = std.testing.allocator;
-    var dir = std.fs.cwd().openDir("src", .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), "src", .{ .iterate = true }) catch return;
+    defer dir.close(app_io.io());
     var walker = try dir.walk(gpa);
     defer walker.deinit();
     var missing = false;
-    while (try walker.next()) |entry| {
+    while (try walker.next(app_io.io())) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".m")) continue;
         const listed = for (bridges) |bridge| {
             if (samePath(bridge.path, entry.path)) break true;

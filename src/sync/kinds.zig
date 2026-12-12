@@ -13,6 +13,7 @@
 //! File kinds re-read their file before writing: if the app changed it during
 //! the sync, the write is skipped (`error.LocalChangedDuringSync`) and the next
 //! sync merges again.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const crypto = @import("crypto.zig");
@@ -66,19 +67,19 @@ fn decisionFor(decisions: []const merge.Decision, key: []const u8) ?merge.Decisi
 
 /// Read a file plus its mtime; null when it does not exist.
 fn readWithMtime(arena: std.mem.Allocator, path: []const u8, now: i64) !?struct { bytes: []u8, mtime_ms: i64 } {
-    const file = std.fs.cwd().openFile(path, .{}) catch |err| switch (err) {
+    const file = std.Io.Dir.cwd().openFile(app_io.io(), path, .{}) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
-    defer file.close();
-    const stat = try file.stat();
-    const bytes = try file.readToEndAlloc(arena, MAX_FILE_BYTES);
-    const mtime_ms: i64 = @intCast(@divTrunc(stat.mtime, std.time.ns_per_ms));
+    defer file.close(app_io.io());
+    const stat = try file.stat(app_io.io());
+    const bytes = try app_io.readToEndAlloc(file, arena, MAX_FILE_BYTES);
+    const mtime_ms: i64 = @intCast(@divTrunc(stat.mtime.toNanoseconds(), std.time.ns_per_ms));
     return .{ .bytes = bytes, .mtime_ms = if (mtime_ms > 0) @min(mtime_ms, now) else now };
 }
 
 fn readOrEmpty(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
-    return std.fs.cwd().readFileAlloc(arena, path, MAX_FILE_BYTES) catch |err| switch (err) {
+    return std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(MAX_FILE_BYTES)) catch |err| switch (err) {
         error.FileNotFound => "",
         else => err,
     };
@@ -218,9 +219,9 @@ pub const Passwords = struct {
 
     fn writeVault(allocator: std.mem.Allocator, path: []const u8, entries: []const credential_store.Entry) !void {
         const json = try credential_store.serialize(allocator, entries);
-        if (std.fs.path.dirname(path)) |dir| try std.fs.cwd().makePath(dir);
+        if (std.fs.path.dirname(path)) |dir| try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
         try platform_atomic_file.writeFileReplaceSafeWithOptions(path, json, .{
-            .mode = if (builtin.os.tag == .windows) std.fs.File.default_mode else 0o600,
+            .mode = if (builtin.os.tag == .windows) 0o666 else 0o600,
         });
     }
 
@@ -270,7 +271,7 @@ pub const LineFile = struct {
         var in_preamble = true;
         var it = std.mem.splitScalar(u8, content, '\n');
         while (it.next()) |raw| {
-            const text = std.mem.trimRight(u8, raw, "\r");
+            const text = std.mem.trimEnd(u8, raw, "\r");
             const is_data = text.len > 0 and text[0] != '#';
             if (!is_data) {
                 if (in_preamble) preamble_end = @intFromPtr(raw.ptr) - @intFromPtr(content.ptr) + raw.len + @intFromBool(it.index != null);
@@ -281,7 +282,7 @@ pub const LineFile = struct {
             // A duplicated name keeps both profiles: the copy gets a suffix key.
             var key: []const u8 = name;
             var n: usize = 2;
-            while (keys.contains(key)) : (n += 1) key = try std.fmt.allocPrint(arena, "{s}\x00#{d}", .{ name, n });
+            while (keys.contains(key)) : (n += 1) key = try arena.print("{s}\x00#{d}", .{ name, n });
             try keys.put(key, {});
             try lines.append(arena, .{ .key = key, .text = text });
         }
@@ -325,7 +326,7 @@ pub const LineFile = struct {
             try appendLine(arena, &out, text);
             try tokens.put(d.key, try hexToken(arena, text));
         }
-        if (std.fs.path.dirname(self.path)) |dir| try std.fs.cwd().makePath(dir);
+        if (std.fs.path.dirname(self.path)) |dir| try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
         try platform_atomic_file.writeFileReplaceSafe(self.path, out.items);
         return tokens;
     }
@@ -382,7 +383,7 @@ pub const History = struct {
     }
 
     fn token(arena: std.mem.Allocator, updated_at: i64) ![]const u8 {
-        return std.fmt.allocPrint(arena, "{d}", .{updated_at});
+        return arena.print("{d}", .{updated_at});
     }
 
     fn snapshot(ctx: *anyopaque, arena: std.mem.Allocator, now: i64) anyerror!Snapshot {
@@ -417,7 +418,7 @@ pub const History = struct {
 /// Blob file of a history session: a hash keeps ids out of file names.
 pub fn historyBlobName(arena: std.mem.Allocator, session_id: []const u8) ![]const u8 {
     const h = crypto.sha256Hex(session_id);
-    return std.fmt.allocPrint(arena, "history/{s}.wsync", .{h[0..32]});
+    return arena.print("history/{s}.wsync", .{h[0..32]});
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +429,7 @@ fn hexLine(arena: std.mem.Allocator, fields: []const []const u8) ![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     for (fields, 0..) |f, i| {
         if (i > 0) try out.append(arena, '\t');
-        for (f) |ch| try out.writer(arena).print("{X:0>2}", .{ch});
+        for (f) |ch| try out.print(arena, "{X:0>2}", .{ch});
     }
     return out.items;
 }
@@ -439,14 +440,14 @@ test "sync kinds: line files key by decoded name, keep the header and dedupe nam
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "ssh_hosts" });
 
     const box = try hexLine(a, &.{ "box", "10.0.0.1" });
     const box2 = try hexLine(a, &.{ "box", "10.0.0.2" });
     const lab = try hexLine(a, &.{ "lab", "lab.example" });
-    const content = try std.fmt.allocPrint(a, "# header\n{s}\n{s}\n{s}\n", .{ box, box2, lab });
-    try tmp.dir.writeFile(.{ .sub_path = "ssh_hosts", .data = content });
+    const content = try a.print("# header\n{s}\n{s}\n{s}\n", .{ box, box2, lab });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ssh_hosts", .data = content });
 
     var file = LineFile{ .path = path, .header = "# new\n", .cap = 128 };
     const snap = try file.adapter().snapshot(a, 1000);
@@ -468,8 +469,8 @@ test "sync kinds: line files key by decoded name, keep the header and dedupe nam
     };
     const tokens = try file.adapter().apply(a, &decisions, &pulled);
     try std.testing.expect(tokens.contains("web") and tokens.contains("box"));
-    const written = try tmp.dir.readFileAlloc(a, "ssh_hosts", 1 << 20);
-    const expected = try std.fmt.allocPrint(a, "# header\n{s}\n{s}\n{s}\n", .{ box_new, box2, web });
+    const written = try tmp.dir.readFileAlloc(app_io.io(), "ssh_hosts", a, .limited(1 << 20));
+    const expected = try a.print("# header\n{s}\n{s}\n{s}\n", .{ box_new, box2, web });
     try std.testing.expectEqualStrings(expected, written);
 }
 
@@ -479,12 +480,12 @@ test "sync kinds: a file changed during the sync is not overwritten" {
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "ai_profiles" });
-    try tmp.dir.writeFile(.{ .sub_path = "ai_profiles", .data = "# h\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ai_profiles", .data = "# h\n" });
     var file = LineFile{ .path = path, .header = "# h\n", .cap = 16 };
     _ = try file.adapter().snapshot(a, 1);
-    try tmp.dir.writeFile(.{ .sub_path = "ai_profiles", .data = "# h\n6869\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ai_profiles", .data = "# h\n6869\n" });
     var pulled = Payloads.init(a);
     try std.testing.expectError(error.LocalChangedDuringSync, file.adapter().apply(a, &.{}, &pulled));
 }
@@ -495,12 +496,12 @@ test "sync kinds: password payload carries the plaintext and pulls are re-sealed
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     const path = try std.fs.path.join(a, &.{ dir, "passwords" });
 
     var vault = credential_store.Vault.init(a);
     try vault.append(.{ .name = "Root", .username = "root", .secret = try vault.seal("s3cret"), .note = "lab" });
-    try tmp.dir.writeFile(.{ .sub_path = "passwords", .data = try credential_store.serialize(a, vault.entries.items) });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "passwords", .data = try credential_store.serialize(a, vault.entries.items) });
 
     var pw = Passwords{ .path = path };
     defer pw.deinit();
@@ -513,7 +514,7 @@ test "sync kinds: password payload carries the plaintext and pulls are re-sealed
     try pulled.put("mysql", "{\"name\":\"MySQL\",\"secret\":\"pa ss\",\"agent\":false}");
     const decisions = [_]merge.Decision{.{ .key = "mysql", .keep = true, .pull = true }};
     _ = try pw.adapter().apply(a, &decisions, &pulled);
-    const written = try tmp.dir.readFileAlloc(a, "passwords", 1 << 20);
+    const written = try tmp.dir.readFileAlloc(app_io.io(), "passwords", a, .limited(1 << 20));
     try std.testing.expect(std.mem.indexOf(u8, written, "pa ss") == null);
     const back = try credential_store.parse(a, written);
     try std.testing.expectEqual(@as(usize, 2), back.entries.items.len);
@@ -529,7 +530,7 @@ test "sync kinds: a missing file reads as missing, not as an empty set" {
     const a = arena.allocator();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     var pw = Passwords{ .path = try std.fs.path.join(a, &.{ dir, "passwords" }) };
     defer pw.deinit();
     try std.testing.expect((try pw.adapter().snapshot(a, 1)).missing);

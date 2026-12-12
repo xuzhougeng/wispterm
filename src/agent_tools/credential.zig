@@ -56,14 +56,14 @@ fn pick(allocator: std.mem.Allocator, entries: []const store.Entry, name_opt: ?[
     const name = name_opt orelse return .{ .message = try listNames(allocator, entries, "Missing name.") };
     const entry = store.lookup(entries, name) orelse {
         var prefix_buf: [160]u8 = undefined;
-        const prefix = std.fmt.bufPrint(&prefix_buf, "No password named \"{s}\" in the store.", .{name}) catch "No such password in the store.";
+        const prefix = std.mem.print(&prefix_buf, "No password named \"{s}\" in the store.", .{name}) catch "No such password in the store.";
         return .{ .message = try listNames(allocator, entries, prefix) };
     };
     if (!entry.agent) {
-        return .{ .message = try std.fmt.allocPrint(allocator, "The user does not let the agent use \"{s}\". Ask the user to enter it themselves.", .{entry.name}) };
+        return .{ .message = try allocator.print("The user does not let the agent use \"{s}\". Ask the user to enter it themselves.", .{entry.name}) };
     }
     if (entry.secret.len == 0) {
-        return .{ .message = try std.fmt.allocPrint(allocator, "\"{s}\" has no password set. Ask the user to add it in the Password Store page.", .{entry.name}) };
+        return .{ .message = try allocator.print("\"{s}\" has no password set. Ask the user to add it in the Password Store page.", .{entry.name}) };
     }
     return .{ .entry = entry };
 }
@@ -76,9 +76,9 @@ fn typeAtPrompt(ctx: *ToolContext, host: ToolHost, surface: ToolSurface, entry: 
     defer ctx.allocator.free(prompt);
 
     var reason_buf: [256]u8 = undefined;
-    const reason = std.fmt.bufPrint(&reason_buf, "Type the stored password \"{s}\" into the password prompt of \"{s}\" (the password stays hidden)", .{ entry.name, surface.title }) catch "Type a stored password into a terminal password prompt";
+    const reason = std.mem.print(&reason_buf, "Type the stored password \"{s}\" into the password prompt of \"{s}\" (the password stays hidden)", .{ entry.name, surface.title }) catch "Type a stored password into a terminal password prompt";
     if (!ctx.requestApproval(TOOL_NAME, entry.name, reason)) {
-        return std.fmt.allocPrint(ctx.allocator, "User declined to type the password \"{s}\". Do not retry without asking the user.", .{entry.name});
+        return ctx.allocator.print("User declined to type the password \"{s}\". Do not retry without asking the user.", .{entry.name});
     }
     // The prompt can time out (sudo, ssh) while the approval is pending; never
     // type the secret into whatever replaced it.
@@ -88,7 +88,7 @@ fn typeAtPrompt(ctx: *ToolContext, host: ToolHost, surface: ToolSurface, entry: 
     }
 
     const secret = store.reveal(ctx.allocator, entry) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Could not decrypt \"{s}\" ({s}). Ask the user to check the Password Store page.", .{ entry.name, @errorName(err) });
+        return ctx.allocator.print("Could not decrypt \"{s}\" ({s}). Ask the user to check the Password Store page.", .{ entry.name, @errorName(err) });
     };
     defer store.wipe(ctx.allocator, secret);
     if (ctx.secret_filter) |filter| filter.remember(secret);
@@ -102,11 +102,10 @@ fn typeAtPrompt(ctx: *ToolContext, host: ToolHost, surface: ToolSurface, entry: 
     defer ctx.allocator.free(masked);
     var user_buf: [192]u8 = undefined;
     const user_line = if (entry.username.len > 0)
-        std.fmt.bufPrint(&user_buf, "username[{s}]={s}\n", .{ entry.name, entry.username }) catch ""
+        std.mem.print(&user_buf, "username[{s}]={s}\n", .{ entry.name, entry.username }) catch ""
     else
         "";
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "Typed the stored password \"{s}\" into the prompt and pressed Enter. The password is never shown to you; to retry, call password_input again.\n{s}Latest snapshot:\n{s}",
         .{ entry.name, user_line, masked },
     );
@@ -125,8 +124,7 @@ fn readPrompt(ctx: *const ToolContext, host: ToolHost, surface: ToolSurface) !Pr
     defer ctx.allocator.free(screen);
     const line = agent_exec.extractPromptLine(screen);
     if (looksLikePasswordPrompt(line)) return .{ .prompt = try ctx.allocator.dupe(u8, line) };
-    return .{ .message = try std.fmt.allocPrint(
-        ctx.allocator,
+    return .{ .message = try ctx.allocator.print(
         "Nothing typed: \"{s}\" is not showing a password prompt (last line: \"{s}\"). Run the command that asks for the password first, e.g. terminal_repl_exec repl=plain code=\"sudo -v\", then call password_input while the prompt is on screen.",
         .{ surface.title, line[0..@min(line.len, 120)] },
     ) };
@@ -157,7 +155,7 @@ pub fn looksLikePasswordPrompt(line: []const u8) bool {
         "비밀번호",
     };
     for (words) |word| {
-        if (std.ascii.indexOfIgnoreCase(trimmed, word) != null) return true;
+        if (std.ascii.findIgnoreCase(trimmed, word) != null) return true;
     }
     return false;
 }

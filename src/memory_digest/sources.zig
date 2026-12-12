@@ -4,6 +4,7 @@
 //! ssh_hosts codec the SSH settings page/port-forwarding form already use
 //! (src/ssh/profile_store.zig) rather than the UI-only threadlocal test seam
 //! in AppWindow.zig.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const profile_codec = @import("../renderer/overlays/profile_codec.zig");
@@ -32,7 +33,7 @@ fn sshExec(ctx: *anyopaque, gpa: std.mem.Allocator, command: []const u8) anyerro
     var cap = try remote_file.sshExecCaptureFullCapped(gpa, &self.conn, command, 2 * 1024 * 1024);
     if (!cap.exited_ok) {
         const stderr_preview = cap.stderr[0..@min(cap.stderr.len, 200)];
-        const stderr_trimmed = std.mem.trimRight(u8, stderr_preview, "\r\n");
+        const stderr_trimmed = std.mem.trimEnd(u8, stderr_preview, "\r\n");
         std.log.warn("memory_digest: remote exec failed stderr={s}", .{stderr_trimmed});
         cap.deinit(gpa);
         return error.RemoteExecFailed;
@@ -48,7 +49,7 @@ fn sshExec(ctx: *anyopaque, gpa: std.mem.Allocator, command: []const u8) anyerro
 pub fn loadSshSources(gpa: std.mem.Allocator, arena: std.mem.Allocator) ![]run.RemoteSource {
     const path = try ssh_profile_store.profilesPath(gpa);
     defer gpa.free(path);
-    const content = std.fs.cwd().readFileAlloc(gpa, path, 1024 * 1024) catch return &.{};
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, gpa, .limited(1024 * 1024)) catch return &.{};
     defer gpa.free(content);
     return loadSshSourcesFromContent(arena, content);
 }
@@ -69,7 +70,7 @@ pub fn loadSshSourcesFromContent(arena: std.mem.Allocator, content: []const u8) 
 
         const ctx = try arena.create(SshCtx);
         ctx.* = .{ .conn = conn };
-        const source_id = try std.fmt.allocPrint(arena, "ssh:{s}", .{name});
+        const source_id = try arena.print("ssh:{s}", .{name});
         try out.append(arena, .{
             .source_id = source_id,
             .host = .{ .ctx = @ptrCast(ctx), .exec = sshExec },

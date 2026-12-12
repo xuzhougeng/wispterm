@@ -10,6 +10,7 @@
 //!
 //! The shader must define: void mainImage(out vec4 fragColor, in vec2 fragCoord)
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../AppWindow.zig");
 const gpu = AppWindow.gpu;
@@ -79,13 +80,13 @@ fn buildPostFragmentSource(allocator: std.mem.Allocator, user_shader: []const u8
 /// Load and compile a custom post-processing shader from a file
 fn initPostShader(allocator: std.mem.Allocator, shader_path: []const u8) bool {
     // Read shader source file
-    const file = std.fs.cwd().openFile(shader_path, .{}) catch |err| {
+    const file = std.Io.Dir.cwd().openFile(app_io.io(), shader_path, .{}) catch |err| {
         std.debug.print("Failed to open shader file '{s}': {}\n", .{ shader_path, err });
         return false;
     };
-    defer file.close();
+    defer file.close(app_io.io());
 
-    const user_source = file.readToEndAlloc(allocator, 1024 * 1024) catch |err| {
+    const user_source = app_io.readToEndAlloc(file, allocator, 1024 * 1024) catch |err| {
         std.debug.print("Failed to read shader file: {}\n", .{err});
         return false;
     };
@@ -159,7 +160,7 @@ fn renderPostProcess(width: c_int, height: c_int) void {
     // Set uniforms (Ghostty/Shadertoy conventions)
     const w_f: f32 = @floatFromInt(width);
     const h_f: f32 = @floatFromInt(height);
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     const elapsed: f32 = @floatCast(@as(f64, @floatFromInt(now_ms - g_start_time)) / 1000.0);
 
     g_post_pipeline.setVec3("iResolution", w_f, h_f, 1.0);
@@ -220,7 +221,7 @@ pub fn init(allocator: std.mem.Allocator, shader_path: ?[]const u8) void {
     }
     if (initPostShader(allocator, sp)) {
         g_post_enabled = true;
-        g_start_time = std.time.milliTimestamp();
+        g_start_time = app_io.milliTimestamp();
     } else {
         std.debug.print("Warning: custom shader failed to load, continuing without it\n", .{});
     }

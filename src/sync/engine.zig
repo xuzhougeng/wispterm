@@ -9,6 +9,7 @@
 //!   history/<hash>.wsync    one sealed agent-history session each
 //!
 //! A kind that fails is reported and skipped; the others still sync.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const crypto = @import("crypto.zig");
 const merge = @import("merge.zig");
@@ -130,12 +131,12 @@ pub fn run(ctx: *Context) Report {
     };
     for (std.enums.values(Kind)) |kind| {
         if (!ctx.settings.kindEnabled(kind)) continue;
-        const adapter = ctx.adapters[@intFromEnum(kind)] orelse continue;
+        const adapter = ctx.adapters[@backingInt(kind)] orelse continue;
         var result: KindResult = .{ .ran = true };
         syncKind(ctx, key, kind, adapter, &result) catch |err| {
             result.problem = report.noteError(err);
         };
-        report.kinds[@intFromEnum(kind)] = result;
+        report.kinds[@backingInt(kind)] = result;
     }
     return report;
 }
@@ -389,12 +390,12 @@ const Computer = struct {
     history: FakeHistory = .{},
     history_adapter: kinds.History = undefined,
 
-    fn init(tmp: std.fs.Dir, name: []const u8) !*Computer {
+    fn init(tmp: std.Io.Dir, name: []const u8) !*Computer {
         const self = try std.testing.allocator.create(Computer);
         self.* = .{ .arena = std.heap.ArenaAllocator.init(std.testing.allocator), .dir = undefined };
         const a = self.arena.allocator();
-        try tmp.makePath(name);
-        const root = try tmp.realpathAlloc(a, name);
+        try tmp.createDirPath(app_io.io(), name);
+        const root = try tmp.realPathFileAlloc(app_io.io(), name, a);
         self.dir = try std.fs.path.join(a, &.{ root, "sync" });
         self.ssh = .{ .path = try std.fs.path.join(a, &.{ root, "ssh_hosts" }), .header = "# hosts\n", .cap = 128 };
         self.settings.passwords = false;
@@ -410,8 +411,8 @@ const Computer = struct {
         const a = self.arena.allocator();
         self.history_adapter = .{ .port = self.history.port() };
         var adapters: [KIND_COUNT]?kinds.Adapter = @splat(null);
-        adapters[@intFromEnum(Kind.ssh_hosts)] = self.ssh.adapter();
-        adapters[@intFromEnum(Kind.history)] = self.history_adapter.adapter();
+        adapters[@backingInt(Kind.ssh_hosts)] = self.ssh.adapter();
+        adapters[@backingInt(Kind.history)] = self.history_adapter.adapter();
         var ctx = Context{
             .arena = a,
             .state_dir = self.dir,
@@ -425,10 +426,10 @@ const Computer = struct {
         return run(&ctx);
     }
     fn writeHosts(self: *Computer, text: []const u8) !void {
-        try std.fs.cwd().writeFile(.{ .sub_path = self.ssh.path, .data = text });
+        try std.Io.Dir.cwd().writeFile(app_io.io(), .{ .sub_path = self.ssh.path, .data = text });
     }
     fn readHosts(self: *Computer) ![]const u8 {
-        return std.fs.cwd().readFileAlloc(self.arena.allocator(), self.ssh.path, 1 << 20);
+        return std.Io.Dir.cwd().readFileAlloc(app_io.io(), self.ssh.path, self.arena.allocator(), .limited(1 << 20));
     }
 };
 
@@ -464,7 +465,7 @@ test "sync engine: a second computer receives, deletes, and the first follows" {
     try std.testing.expectEqual(Problem.none, r.firstProblem());
     try std.testing.expectEqualStrings("# hosts\n626F78\t31\n6C6162\t32\n", try desktop.readHosts());
     try std.testing.expect(desktop.history.records.contains("s1"));
-    try std.testing.expect(r.kinds[@intFromEnum(Kind.ssh_hosts)].local_changed);
+    try std.testing.expect(r.kinds[@backingInt(Kind.ssh_hosts)].local_changed);
 
     // A second run with no changes rewrites nothing.
     const puts_before = drive.puts;
@@ -494,7 +495,7 @@ test "sync engine: a computer whose hosts file vanished pulls instead of deletin
     pc.settings.history = false;
     try pc.writeHosts("# hosts\n626F78\t31\n");
     _ = pc.sync(&drive, "pw", 10);
-    try std.fs.cwd().deleteFile(pc.ssh.path);
+    try std.Io.Dir.cwd().deleteFile(app_io.io(), pc.ssh.path);
     const r = pc.sync(&drive, null, 20);
     try std.testing.expectEqual(Problem.none, r.firstProblem());
     try std.testing.expectEqualStrings("# hosts\n626F78\t31\n", try pc.readHosts());
@@ -516,8 +517,8 @@ test "sync engine: newer edits win and a missing location is reported" {
     _ = a.sync(&drive, "pw", 10);
     _ = b.sync(&drive, "pw", 20);
     try b.writeHosts("# hosts\n626F78\t39\n");
-    _ = b.sync(&drive, null, std.time.milliTimestamp() + 1000);
-    const r = a.sync(&drive, null, std.time.milliTimestamp() + 2000);
+    _ = b.sync(&drive, null, app_io.milliTimestamp() + 1000);
+    const r = a.sync(&drive, null, app_io.milliTimestamp() + 2000);
     try std.testing.expectEqual(@as(usize, 1), r.totals().pulled);
     try std.testing.expectEqualStrings("# hosts\n626F78\t39\n", try a.readHosts());
 

@@ -7,6 +7,7 @@
 //! The app wires it once (`start`) with the pieces that live in the
 //! integration layer: the agent-history port, the profile file headers, and
 //! the window wakeup.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const engine = @import("engine.zig");
 const kinds = @import("kinds.zig");
@@ -60,10 +61,10 @@ pub const Status = struct {
 };
 
 const Service = struct {
-    mutex: std.Thread.Mutex = .{},
-    cond: std.Thread.Condition = .{},
+    mutex: app_io.Mutex = .{},
+    cond: app_io.Condition = .{},
     /// Serializes settings.json read-modify-write between the page and the worker.
-    settings_mutex: std.Thread.Mutex = .{},
+    settings_mutex: app_io.Mutex = .{},
     allocator: ?std.mem.Allocator = null,
     thread: ?std.Thread = null,
     config: Config = .{},
@@ -168,7 +169,7 @@ pub fn passphrasePending() bool {
 
 /// Bumps when a sync rewrote this kind's local data.
 pub fn dataRevision(kind: Kind) u64 {
-    return g_service.data_revision[@intFromEnum(kind)].load(.acquire);
+    return g_service.data_revision[@backingInt(kind)].load(.acquire);
 }
 
 pub fn lockSettings() void {
@@ -218,7 +219,7 @@ const Watch = struct {
 };
 
 fn threadMain(s: *Service) void {
-    var next_auto: i64 = std.time.milliTimestamp() + STARTUP_DELAY_MS;
+    var next_auto: i64 = app_io.milliTimestamp() + STARTUP_DELAY_MS;
     var last_run: i64 = 0;
     var watch: Watch = .{};
     var watch_primed = false;
@@ -226,7 +227,7 @@ fn threadMain(s: *Service) void {
         s.mutex.lock();
         var manual = false;
         while (!s.stopping and !s.run_requested) {
-            const now = std.time.milliTimestamp();
+            const now = app_io.milliTimestamp();
             const interval_ms = currentIntervalMs(s);
             if (interval_ms > 0 and now >= next_auto) break;
             if (interval_ms > 0 and watch.changed_at > 0 and now - last_run >= CHANGE_MIN_GAP_MS and now - watch.changed_at >= 10 * std.time.ms_per_s) break;
@@ -236,7 +237,7 @@ fn threadMain(s: *Service) void {
             if (s.stopping or s.run_requested) break;
             s.mutex.unlock();
             if (localFilesChanged(s, &watch, watch_primed)) {
-                if (watch.changed_at == 0) watch.changed_at = std.time.milliTimestamp();
+                if (watch.changed_at == 0) watch.changed_at = app_io.milliTimestamp();
             }
             watch_primed = true;
             s.mutex.lock();
@@ -263,7 +264,7 @@ fn threadMain(s: *Service) void {
             s.mutex.unlock();
         }
 
-        last_run = std.time.milliTimestamp();
+        last_run = app_io.milliTimestamp();
         next_auto = last_run + @max(currentIntervalMs(s), CHANGE_POLL_MS);
         _ = localFilesChanged(s, &watch, false); // re-prime after our own writes
         watch.changed_at = 0;
@@ -304,7 +305,7 @@ fn localFilesChanged(s: *Service, watch: *Watch, primed: bool) bool {
     var changed = false;
     for (paths, 0..) |maybe_path, i| {
         const path = maybe_path orelse continue;
-        const mtime: i128 = if (std.fs.cwd().statFile(path)) |st| st.mtime else |_| 0;
+        const mtime: i128 = if (std.Io.Dir.cwd().statFile(app_io.io(), path, .{})) |st| st.mtime.toNanoseconds() else |_| 0;
         if (primed and mtime != watch.mtimes[i]) changed = true;
         watch.mtimes[i] = mtime;
     }
@@ -358,10 +359,10 @@ fn runOnce(s: *Service, passphrase: ?[]const u8) Status {
     var ai = kinds.LineFile{ .path = platform_dirs.aiProfilesPath(a) catch "", .header = s.config.ai_header, .cap = s.config.ai_cap };
     var history: ?kinds.History = if (s.config.history) |port| .{ .port = port } else null;
     var adapters: [engine.KIND_COUNT]?kinds.Adapter = @splat(null);
-    if (passwords.path.len > 0) adapters[@intFromEnum(Kind.passwords)] = passwords.adapter();
-    if (ssh.path.len > 0) adapters[@intFromEnum(Kind.ssh_hosts)] = ssh.adapter();
-    if (ai.path.len > 0) adapters[@intFromEnum(Kind.ai_profiles)] = ai.adapter();
-    if (history) |*h| adapters[@intFromEnum(Kind.history)] = h.adapter();
+    if (passwords.path.len > 0) adapters[@backingInt(Kind.passwords)] = passwords.adapter();
+    if (ssh.path.len > 0) adapters[@backingInt(Kind.ssh_hosts)] = ssh.adapter();
+    if (ai.path.len > 0) adapters[@backingInt(Kind.ai_profiles)] = ai.adapter();
+    if (history) |*h| adapters[@backingInt(Kind.history)] = h.adapter();
 
     var ctx = engine.Context{
         .arena = a,
@@ -370,7 +371,7 @@ fn runOnce(s: *Service, passphrase: ?[]const u8) Status {
         .transport = t,
         .adapters = adapters,
         .passphrase = passphrase,
-        .now = std.time.milliTimestamp(),
+        .now = app_io.milliTimestamp(),
     };
     const report = engine.run(&ctx);
 
@@ -382,7 +383,7 @@ fn runOnce(s: *Service, passphrase: ?[]const u8) Status {
     status.problem = report.firstProblem();
     if (report.problem == .none) {
         for (report.kinds, 0..) |k, i| {
-            if (k.problem != .none and status.problem_kind == null) status.problem_kind = @enumFromInt(i);
+            if (k.problem != .none and status.problem_kind == null) status.problem_kind = @fromBackingInt(@intCast(i));
         }
     }
     if (webdav) |*w| {

@@ -54,13 +54,13 @@ stable.
 
 ## Build from source
 
-Requires **Zig 0.15.2**.
+Requires **Zig 0.17.1**.
 
 Windows (PowerShell):
 
 ```powershell
 zig build                         # Debug build for development
-zig build -Doptimize=ReleaseFast  # ReleaseFast build for distribution
+zig build -Doptimize=fast  # Optimized build for distribution
 ```
 
 macOS:

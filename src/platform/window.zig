@@ -86,18 +86,18 @@ pub const unregisterEventWindow = impl.unregisterEventWindow;
 
 test "platform window exposes native handle helpers" {
     const rect_info = @typeInfo(@TypeOf(getWindowRect)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), rect_info.params.len);
-    try std.testing.expect(rect_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), rect_info.param_types.len);
+    try std.testing.expect(rect_info.param_types[0].? == NativeHandle);
     try std.testing.expect(rect_info.return_type.? == ?Rect);
 
     const close_info = @typeInfo(@TypeOf(postCloseMessage)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), close_info.params.len);
-    try std.testing.expect(close_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), close_info.param_types.len);
+    try std.testing.expect(close_info.param_types[0].? == NativeHandle);
     try std.testing.expect(close_info.return_type.? == bool);
 
     const maximized_info = @typeInfo(@TypeOf(isMaximized)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), maximized_info.params.len);
-    try std.testing.expect(maximized_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), maximized_info.param_types.len);
+    try std.testing.expect(maximized_info.param_types[0].? == NativeHandle);
     try std.testing.expect(maximized_info.return_type.? == bool);
     try std.testing.expectEqual(switch (backendForOs(builtin.os.tag)) {
         .macos => @as(i32, 0),
@@ -152,7 +152,7 @@ test "platform window exposes message and dpi helpers" {
 
 test "platform window exposes a nestable loop-iteration scope" {
     try std.testing.expect(@typeInfo(@TypeOf(beginLoopIteration)).@"fn".return_type.? == ?*anyopaque);
-    try std.testing.expect(@typeInfo(@TypeOf(endLoopIteration)).@"fn".params[0].type.? == ?*anyopaque);
+    try std.testing.expect(@typeInfo(@TypeOf(endLoopIteration)).@"fn".param_types[0].? == ?*anyopaque);
     const outer = beginLoopIteration();
     const inner = beginLoopIteration();
     if (backendForOs(builtin.os.tag) == .macos) {

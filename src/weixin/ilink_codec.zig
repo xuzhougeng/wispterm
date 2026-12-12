@@ -89,7 +89,7 @@ pub fn buildSendUploadedFileBody(
         item_list: []const Item,
     };
     const Body = struct { msg: Msg, base_info: BaseInfo };
-    const len_text = try std.fmt.allocPrint(allocator, "{d}", .{file.len});
+    const len_text = try allocator.print("{d}", .{file.len});
     defer allocator.free(len_text);
     const items = [_]Item{.{ .file_item = .{
         .media = wireMedia(file.media),
