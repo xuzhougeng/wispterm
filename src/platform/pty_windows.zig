@@ -1,3 +1,5 @@
+const winapi = @import("winapi.zig");
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const pty_command = @import("pty_command.zig");
 const pty_command_windows = @import("pty_command_windows.zig");
@@ -8,7 +10,7 @@ const windows = std.os.windows;
 const HANDLE = windows.HANDLE;
 const INVALID_HANDLE_VALUE = windows.INVALID_HANDLE_VALUE;
 const DWORD = windows.DWORD;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 const HRESULT = i32;
 const PseudoConsoleHandle = conpty_dll.HPCON;
 
@@ -45,7 +47,7 @@ extern "kernel32" fn ReadFile(
     lpBuffer: [*]u8,
     nNumberOfBytesToRead: DWORD,
     lpNumberOfBytesRead: *DWORD,
-    lpOverlapped: ?*windows.OVERLAPPED,
+    lpOverlapped: ?*winapi.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn WriteFile(
@@ -53,7 +55,7 @@ extern "kernel32" fn WriteFile(
     lpBuffer: [*]const u8,
     nNumberOfBytesToWrite: DWORD,
     lpNumberOfBytesWritten: *DWORD,
-    lpOverlapped: ?*windows.OVERLAPPED,
+    lpOverlapped: ?*winapi.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn PeekNamedPipe(
@@ -67,7 +69,7 @@ extern "kernel32" fn PeekNamedPipe(
 
 extern "kernel32" fn CancelIoEx(
     hFile: HANDLE,
-    lpOverlapped: ?*windows.OVERLAPPED,
+    lpOverlapped: ?*winapi.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn CreateJobObjectW(attributes: ?*const SECURITY_ATTRIBUTES, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
@@ -121,13 +123,13 @@ const WslJob = struct {
     }
 
     fn waitForClients(job: HANDLE) void {
-        var timer = std.time.Timer.start() catch return;
+        const timer = app_io.Timer.start();
         while (timer.read() < shutdown_grace_ns) {
             var info: BasicAccountingInformation = undefined;
             if (QueryInformationJobObject(job, basic_accounting_information, &info, @sizeOf(BasicAccountingInformation), null) == 0)
                 return;
             if (info.active_processes == 0) return;
-            std.Thread.sleep(10 * std.time.ns_per_ms);
+            app_io.sleep(10 * std.time.ns_per_ms);
         }
     }
 };
@@ -426,39 +428,39 @@ test "platform pty exposes size and lifecycle API" {
 
     const PtyType = @This().Pty;
     const open_info = @typeInfo(@TypeOf(PtyType.open)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), open_info.params.len);
-    try std.testing.expect(open_info.params[0].type.? == @This().winsize);
+    try std.testing.expectEqual(@as(usize, 1), open_info.param_types.len);
+    try std.testing.expect(open_info.param_types[0].? == @This().winsize);
 
     const get_size_info = @typeInfo(@TypeOf(PtyType.getSize)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), get_size_info.params.len);
-    try std.testing.expect(get_size_info.params[0].type.? == *const PtyType);
+    try std.testing.expectEqual(@as(usize, 1), get_size_info.param_types.len);
+    try std.testing.expect(get_size_info.param_types[0].? == *const PtyType);
 
     const set_size_info = @typeInfo(@TypeOf(PtyType.setSize)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), set_size_info.params.len);
-    try std.testing.expect(set_size_info.params[0].type.? == *PtyType);
-    try std.testing.expect(set_size_info.params[1].type.? == @This().winsize);
+    try std.testing.expectEqual(@as(usize, 2), set_size_info.param_types.len);
+    try std.testing.expect(set_size_info.param_types[0].? == *PtyType);
+    try std.testing.expect(set_size_info.param_types[1].? == @This().winsize);
 }
 
 test "platform pty owns pipe IO operations" {
     const PtyType = @This().Pty;
 
     const read_info = @typeInfo(@TypeOf(PtyType.readOutput)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), read_info.params.len);
-    try std.testing.expect(read_info.params[0].type.? == *PtyType);
-    try std.testing.expect(read_info.params[1].type.? == []u8);
+    try std.testing.expectEqual(@as(usize, 2), read_info.param_types.len);
+    try std.testing.expect(read_info.param_types[0].? == *PtyType);
+    try std.testing.expect(read_info.param_types[1].? == []u8);
 
     const write_info = @typeInfo(@TypeOf(PtyType.writeInput)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), write_info.params.len);
-    try std.testing.expect(write_info.params[0].type.? == *PtyType);
-    try std.testing.expect(write_info.params[1].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 2), write_info.param_types.len);
+    try std.testing.expect(write_info.param_types[0].? == *PtyType);
+    try std.testing.expect(write_info.param_types[1].? == []const u8);
 
     const peek_info = @typeInfo(@TypeOf(PtyType.outputAvailable)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), peek_info.params.len);
-    try std.testing.expect(peek_info.params[0].type.? == *PtyType);
+    try std.testing.expectEqual(@as(usize, 1), peek_info.param_types.len);
+    try std.testing.expect(peek_info.param_types[0].? == *PtyType);
 
     const cancel_info = @typeInfo(@TypeOf(PtyType.cancelOutputRead)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), cancel_info.params.len);
-    try std.testing.expect(cancel_info.params[0].type.? == *PtyType);
+    try std.testing.expectEqual(@as(usize, 1), cancel_info.param_types.len);
+    try std.testing.expect(cancel_info.param_types[0].? == *PtyType);
 }
 
 test "platform pty binds each session to its creating console host api" {

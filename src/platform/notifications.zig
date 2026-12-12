@@ -92,7 +92,7 @@ pub fn cleanup() void {
 
 /// Current cached authorization status (synchronous, cheap).
 pub fn notificationAuthStatus() NotifAuthStatus {
-    return @enumFromInt(impl.notificationAuthStatus());
+    return @fromBackingInt(impl.notificationAuthStatus());
 }
 
 /// Ask the OS for notification permission (shows the system prompt once).
@@ -109,28 +109,28 @@ test "notifications selects backend by target OS" {
 
 test "notifications exposes bell and attention API shape" {
     const bell_info = @typeInfo(@TypeOf(bell)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), bell_info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), bell_info.param_types.len);
     try std.testing.expect(bell_info.return_type.? == void);
 
     const attention_info = @typeInfo(@TypeOf(requestAttention)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), attention_info.params.len);
-    try std.testing.expect(attention_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), attention_info.param_types.len);
+    try std.testing.expect(attention_info.param_types[0].? == NativeHandle);
     try std.testing.expect(attention_info.return_type.? == void);
 
     const show_info = @typeInfo(@TypeOf(showDesktopNotification)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), show_info.params.len);
+    try std.testing.expectEqual(@as(usize, 2), show_info.param_types.len);
     try std.testing.expect(show_info.return_type.? == void);
 
     const bind_info = @typeInfo(@TypeOf(bindWindow)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), bind_info.params.len);
-    try std.testing.expect(bind_info.params[0].type.? == NativeHandle);
+    try std.testing.expectEqual(@as(usize, 1), bind_info.param_types.len);
+    try std.testing.expect(bind_info.param_types[0].? == NativeHandle);
     try std.testing.expect(bind_info.return_type.? == void);
 
     const click_info = @typeInfo(@TypeOf(handleCallback)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), click_info.params.len);
+    try std.testing.expectEqual(@as(usize, 3), click_info.param_types.len);
     try std.testing.expect(click_info.return_type.? == bool);
 
     const status_info = @typeInfo(@TypeOf(notificationAuthStatus)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), status_info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), status_info.param_types.len);
     try std.testing.expectEqual(NotifAuthStatus, status_info.return_type.?);
 }

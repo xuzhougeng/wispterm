@@ -36,7 +36,7 @@ pub fn reveal(allocator: std.mem.Allocator, path: []const u8) bool {
 
     // explorer.exe /select,"<path>" opens the containing folder with the file
     // highlighted. The path is quoted so spaces survive command-line parsing.
-    const params = std.fmt.allocPrint(allocator, "/select,\"{s}\"", .{path}) catch return false;
+    const params = allocator.print("/select,\"{s}\"", .{path}) catch return false;
     defer allocator.free(params);
     const params_w = std.unicode.utf8ToUtf16LeAllocZ(allocator, params) catch return false;
     defer allocator.free(params_w);

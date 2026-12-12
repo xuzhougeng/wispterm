@@ -1,6 +1,6 @@
-//! Compile-time guard: raw OpenGL belongs only to the gpu/opengl backend.
+//! Raw OpenGL belongs only to the gpu/opengl backend.
 //!
-//! Phase A / A6 + D-prep ①c. Comptime source-text scans (mirroring
+//! Phase A / A6 + D-prep ①c. Source-text scans (mirroring
 //! `platform/apprt_win32_guard.zig`), imported by `test_main.zig` so they run
 //! under `zig build test`/`test-full`.
 //!
@@ -224,8 +224,8 @@ const neutral_appwindow_gl_init_vocab = [_]Entry{
 };
 
 /// Returns the offending file name if any entry contains `needle`, else null.
-/// Pure helper so the logic is unit-testable independently of the comptime scan.
-fn firstMatch(comptime entries: []const Entry, needle: []const u8) ?[]const u8 {
+/// Pure helper so the logic is unit-testable independently of the source scan.
+fn firstMatch(entries: []const Entry, needle: []const u8) ?[]const u8 {
     for (entries) |entry| {
         if (std.mem.indexOf(u8, entry.source, needle) != null) return entry.name;
     }
@@ -241,74 +241,72 @@ fn firstNeedleMatch(source: []const u8, needles: []const []const u8) ?[]const u8
     return null;
 }
 
-fn firstEntryNeedleMatch(comptime entries: []const Entry, needles: []const []const u8) ?EntryNeedleMatch {
+fn firstEntryNeedleMatch(entries: []const Entry, needles: []const []const u8) ?EntryNeedleMatch {
     for (entries) |entry| {
         if (firstNeedleMatch(entry.source, needles)) |needle| return .{ .name = entry.name, .needle = needle };
     }
     return null;
 }
 
-comptime {
-    @setEvalBranchQuota(40_000_000);
+// Scan once at test time. Evaluating the same embedded sources again at
+// comptime dominates the Zig 0.17 debug build of the fast suite.
+test "guard data is internally consistent (locked files are clean)" {
     if (firstMatch(&glad_free, glad_include)) |name| {
-        @compileError(name ++ " must not @cInclude(\"glad/gl.h\") — raw GL is backend-only (src/renderer/gpu/opengl/); use gpu.c");
+        std.debug.print("{s} must not @cInclude(\"glad/gl.h\") — raw GL is backend-only (src/renderer/gpu/opengl/); use gpu.c\n", .{name});
+        return error.BackendBoundaryViolation;
     }
     if (firstMatch(&raw_gl_free, gl_table_call)) |name| {
-        @compileError(name ++ " must not call gpu.glTable() — route GPU work through the gpu interface (Pipeline/Buffer/Texture/Framebuffer/state/vertex)");
+        std.debug.print("{s} must not call gpu.glTable() — route GPU work through the gpu interface (Pipeline/Buffer/Texture/Framebuffer/state/vertex)\n", .{name});
+        return error.BackendBoundaryViolation;
     }
     if (firstMatch(&raw_gl_free, gl_context_bypass)) |name| {
-        @compileError(name ++ " must not reach into gpu.Context.gl — that bypasses the gpu interface; use gpu.state/vertex/Pipeline instead");
+        std.debug.print("{s} must not reach into gpu.Context.gl — that bypasses the gpu interface; use gpu.state/vertex/Pipeline instead\n", .{name});
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_buffer_vocab, &gl_buffer_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — use WispTerm-owned gpu.BufferUsage / buffer APIs");
+        std.debug.print("{s} must not use {s} — use WispTerm-owned gpu.BufferUsage / buffer APIs\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_topology_vocab, &gl_topology_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — use WispTerm-owned gpu.PrimitiveTopology");
+        std.debug.print("{s} must not use {s} — use WispTerm-owned gpu.PrimitiveTopology\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_texture_upload_vocab, &gl_texture_upload_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — use WispTerm-owned gpu.TextureFormat / gpu.SamplerMode");
+        std.debug.print("{s} must not use {s} — use WispTerm-owned gpu.TextureFormat / gpu.SamplerMode\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_texture_handle_vocab, &gl_texture_handle_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — keep texture handles behind gpu.Texture");
+        std.debug.print("{s} must not use {s} — keep texture handles behind gpu.Texture\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_renderer_handle_vocab, &gl_renderer_handle_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — keep renderer handles behind gpu.Texture/gpu.Framebuffer");
+        std.debug.print("{s} must not use {s} — keep renderer handles behind gpu.Texture/gpu.Framebuffer\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_appwindow_diag_vocab, &appwindow_gl_diag_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — route GPU diagnostics through backend-neutral gpu.state APIs");
+        std.debug.print("{s} must not use {s} — route GPU diagnostics through backend-neutral gpu.state APIs\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_c_alias_vocab, &gl_c_alias_vocab)) |match| {
-        @compileError(match.name ++ " must not alias gpu.c — keep backend constants/types out of migrated renderer files");
+        std.debug.print("{s} must not alias gpu.c — keep backend constants/types out of migrated renderer files\n", .{match.name});
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_runtime_state_vocab, &gl_init_runtime_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — use gpu runtime state instead of gl_init");
+        std.debug.print("{s} must not use {s} — use gpu runtime state instead of gl_init\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_ui_draw_vocab, &gl_init_render_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — use ui_pipeline neutral draw helpers");
+        std.debug.print("{s} must not use {s} — use ui_pipeline neutral draw helpers\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_projection_vocab, &gl_init_projection_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — use ui_pipeline.setProjection");
+        std.debug.print("{s} must not use {s} — use ui_pipeline.setProjection\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
     if (firstEntryNeedleMatch(&neutral_appwindow_gl_init_vocab, &appwindow_gl_init_vocab)) |match| {
-        @compileError(match.name ++ " must not use " ++ match.needle ++ " — route AppWindow through backend-neutral gpu/ui/cell pipeline APIs");
+        std.debug.print("{s} must not use {s} — route AppWindow through backend-neutral gpu/ui/cell pipeline APIs\n", .{ match.name, match.needle });
+        return error.BackendBoundaryViolation;
     }
-}
-
-test "guard data is internally consistent (locked files are clean)" {
-    try std.testing.expect(firstMatch(&glad_free, glad_include) == null);
-    try std.testing.expect(firstMatch(&raw_gl_free, gl_table_call) == null);
-    try std.testing.expect(firstMatch(&raw_gl_free, gl_context_bypass) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_buffer_vocab, &gl_buffer_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_topology_vocab, &gl_topology_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_texture_upload_vocab, &gl_texture_upload_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_texture_handle_vocab, &gl_texture_handle_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_renderer_handle_vocab, &gl_renderer_handle_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_appwindow_diag_vocab, &appwindow_gl_diag_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_c_alias_vocab, &gl_c_alias_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_runtime_state_vocab, &gl_init_runtime_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_ui_draw_vocab, &gl_init_render_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_projection_vocab, &gl_init_projection_vocab) == null);
-    try std.testing.expect(firstEntryNeedleMatch(&neutral_appwindow_gl_init_vocab, &appwindow_gl_init_vocab) == null);
 }
 
 test "firstMatch detects planted needles" {

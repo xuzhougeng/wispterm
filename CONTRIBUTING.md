@@ -27,7 +27,7 @@ opening an issue.
 
    ```powershell
    zig build                         # Debug build for development
-   zig build -Doptimize=ReleaseFast  # ReleaseFast build for distribution
+   zig build -Doptimize=fast  # Optimized build for distribution
    zig build test                    # Fast inner-loop tests
    zig build test-full               # Complete suite; run before opening a PR
    ```

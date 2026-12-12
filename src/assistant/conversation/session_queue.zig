@@ -7,6 +7,7 @@
 //! mutex is already held, and `drainPromptQueue` is UI-thread only (main-loop
 //! tick), never called from worker threads or history hooks.
 
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const session_mod = @import("session.zig");
 const prompt_queue = @import("prompt_queue.zig");
@@ -37,7 +38,7 @@ pub fn enqueueQueuedPromptLocked(self: *Session, text: []const u8, take_images: 
         owned_ctx = pending.*;
         self.pending_reply_context = null;
     }
-    _ = self.prompt_queue.enqueue(text, images, owned_ctx, std.time.milliTimestamp()) catch {
+    _ = self.prompt_queue.enqueue(text, images, owned_ctx, app_io.milliTimestamp()) catch {
         // OOM: release what we took so nothing leaks; treat as rejected.
         if (images) |imgs| {
             for (imgs) |img| img.deinit(self.allocator);

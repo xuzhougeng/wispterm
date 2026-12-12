@@ -12,7 +12,7 @@ fn appendFmt(
     comptime fmt: []const u8,
     args: anytype,
 ) !void {
-    const s = try std.fmt.allocPrint(allocator, fmt, args);
+    const s = try allocator.print(fmt, args);
     defer allocator.free(s);
     try buf.appendSlice(allocator, s);
 }
@@ -21,7 +21,7 @@ fn appendFmt(
 /// `max_bytes` bytes kept from the end (never splitting a UTF-8 sequence).
 /// Trailing blank lines are trimmed first. The result borrows from `s`.
 pub fn tailLines(s: []const u8, max_lines: usize, max_bytes: usize) []const u8 {
-    const trimmed = std.mem.trimRight(u8, s, " \t\r\n");
+    const trimmed = std.mem.trimEnd(u8, s, " \t\r\n");
     if (trimmed.len == 0) return trimmed;
     var start: usize = trimmed.len;
     var seen: usize = 0;

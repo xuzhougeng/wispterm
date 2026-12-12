@@ -1,5 +1,6 @@
 //! Copilot sidebar orchestration for AppWindow.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const build_options = @import("build_options");
 const ai_chat = @import("../assistant/conversation/session.zig");
@@ -16,7 +17,7 @@ else
 pub const Host = struct {
     allocator: ?std.mem.Allocator,
     history_store: *?*agent_history_store.MetaStore,
-    history_mutex: *std.Thread.Mutex,
+    history_mutex: *app_io.Mutex,
     make_session: *const fn () ?*ai_chat.Session,
     open_api_config: *const fn (?*ai_chat.Session) void,
     focus_input: *const fn () void,

@@ -10,6 +10,7 @@
 //!   → beginEpisode on progress worker if expect_ai_progress (M2.9/S5)
 //!
 //! Security: token/secret are never logged.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const longconn = @import("longconn.zig");
 const rest = @import("rest.zig");
@@ -264,7 +265,7 @@ fn feishuSendAttachment(
         return err;
     };
 
-    const bytes = std.fs.cwd().readFileAlloc(a, path, ATTACHMENT_MAX_BYTES) catch |err| {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, a, .limited(ATTACHMENT_MAX_BYTES)) catch |err| {
         log.warn("feishuSendAttachment: readFile failed path={s} err={s}", .{ path, @errorName(err) });
         return err;
     };
@@ -716,12 +717,12 @@ fn buildPayload(
     text: []const u8,
 ) ![]u8 {
     // content is double-encoded JSON (see codec.zig).
-    const inner_content = try std.fmt.allocPrint(alloc, "{{\"text\":\"{s}\"}}", .{text});
+    const inner_content = try alloc.print("{{\"text\":\"{s}\"}}", .{text});
     defer alloc.free(inner_content);
     // Escape the inner JSON string for embedding in outer JSON.
     const content_escaped = try std.json.Stringify.valueAlloc(alloc, inner_content, .{});
     defer alloc.free(content_escaped);
-    return std.fmt.allocPrint(alloc,
+    return alloc.print(
         \\{{
         \\  "schema":"2.0",
         \\  "header":{{"event_id":"{s}","event_type":"im.message.receive_v1"}},
@@ -749,11 +750,11 @@ fn buildGroupAtPayload(
     bot_open_id: []const u8,
     text: []const u8,
 ) ![]u8 {
-    const inner_content = try std.fmt.allocPrint(alloc, "{{\"text\":\"@_user_1 {s}\"}}", .{text});
+    const inner_content = try alloc.print("{{\"text\":\"@_user_1 {s}\"}}", .{text});
     defer alloc.free(inner_content);
     const content_escaped = try std.json.Stringify.valueAlloc(alloc, inner_content, .{});
     defer alloc.free(content_escaped);
-    return std.fmt.allocPrint(alloc,
+    return alloc.print(
         \\{{
         \\  "schema":"2.0",
         \\  "header":{{"event_id":"{s}","event_type":"im.message.receive_v1"}},

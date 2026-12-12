@@ -42,7 +42,7 @@ pub const Conversation = struct {
 
 /// A bounded list of conversations (one per tab; tabs are capped at 32).
 pub const ConversationList = struct {
-    items: [32]Conversation = [_]Conversation{.{}} ** 32,
+    items: [32]Conversation = @splat(.{}),
     count: usize = 0,
 
     pub fn slice(self: *const ConversationList) []const Conversation {

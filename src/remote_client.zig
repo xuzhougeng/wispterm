@@ -4,6 +4,7 @@
 //! message to the relay over a WebSocket and feeds relay commands back into
 //! the hub. Surfaces never talk to it directly.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const remote_hub = @import("remote_hub.zig");
 const remote_transport = @import("platform/remote_transport.zig");
@@ -66,8 +67,8 @@ pub const Client = struct {
     session_key: []u8,
     session_key_reservation: SessionKeyReservation = .{},
 
-    mutex: std.Thread.Mutex = .{},
-    condition: std.Thread.Condition = .{},
+    mutex: app_io.Mutex = .{},
+    condition: app_io.Condition = .{},
     queue: std.ArrayListUnmanaged([]u8) = .empty,
     stop_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     state: std.atomic.Value(State) = std.atomic.Value(State).init(.disconnected),
@@ -218,11 +219,11 @@ fn threadMain(client: *Client) void {
         std.debug.print("Remote client connected\n", .{});
         client.replayLastLayout();
 
-        var next_heartbeat_ms = std.time.milliTimestamp() + HEARTBEAT_INTERVAL_MS;
+        var next_heartbeat_ms = app_io.milliTimestamp() + HEARTBEAT_INTERVAL_MS;
         while (!client.stop_requested.load(.acquire) and connection_alive.load(.acquire)) {
             const websocket = handles.websocket orelse break;
             const message = client.popMessage() orelse {
-                const now = std.time.milliTimestamp();
+                const now = app_io.milliTimestamp();
                 if (now >= next_heartbeat_ms) {
                     if (!remote_transport.sendUtf8(websocket, PING_MESSAGE)) {
                         connection_alive.store(false, .release);
@@ -243,7 +244,7 @@ fn threadMain(client: *Client) void {
                 client.state.store(.disconnected, .release);
                 break;
             }
-            next_heartbeat_ms = std.time.milliTimestamp() + HEARTBEAT_INTERVAL_MS;
+            next_heartbeat_ms = app_io.milliTimestamp() + HEARTBEAT_INTERVAL_MS;
         }
 
         handles.close();
@@ -301,13 +302,13 @@ fn sleepUntilRetryOrStop(client: *Client) void {
     const step_ns = 100 * std.time.ns_per_ms;
     var elapsed: u64 = 0;
     while (elapsed < RETRY_DELAY_NS and !client.stop_requested.load(.acquire)) : (elapsed += step_ns) {
-        std.Thread.sleep(step_ns);
+        app_io.sleep(step_ns);
     }
 }
 
 fn fillSessionKey(out: *[32]u8) void {
     var random: [16]u8 = undefined;
-    std.crypto.random.bytes(&random);
+    app_io.io().random(&random);
     const hex = "0123456789abcdef";
     for (random, 0..) |byte, i| {
         out[i * 2] = hex[byte >> 4];
@@ -346,7 +347,7 @@ fn reserveFixedSessionKey(allocator: std.mem.Allocator, base: []const u8, reserv
 
 fn fixedSessionKeyCandidate(allocator: std.mem.Allocator, base: []const u8, index: usize) ![]u8 {
     if (index == 0) return allocator.dupe(u8, base);
-    return std.fmt.allocPrint(allocator, "{s}_{d}", .{ base, index });
+    return allocator.print("{s}_{d}", .{ base, index });
 }
 
 fn buildEndpoint(

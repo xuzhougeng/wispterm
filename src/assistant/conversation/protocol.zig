@@ -104,8 +104,8 @@ pub const ApiProtocol = enum {
     }
 
     pub fn isSubscriptionBaseUrl(value: []const u8) bool {
-        inline for (std.meta.fields(ApiProtocol)) |field| {
-            const protocol: ApiProtocol = @enumFromInt(field.value);
+        inline for (@typeInfo(ApiProtocol).@"enum".field_names) |field_name| {
+            const protocol: ApiProtocol = @field(ApiProtocol, field_name);
             if (protocol.subscriptionPreset()) |preset| {
                 if (std.mem.eql(u8, value, preset.base_url)) return true;
             }
@@ -114,8 +114,8 @@ pub const ApiProtocol = enum {
     }
 
     pub fn isSubscriptionModel(value: []const u8) bool {
-        inline for (std.meta.fields(ApiProtocol)) |field| {
-            const protocol: ApiProtocol = @enumFromInt(field.value);
+        inline for (@typeInfo(ApiProtocol).@"enum".field_names) |field_name| {
+            const protocol: ApiProtocol = @field(ApiProtocol, field_name);
             if (protocol.subscriptionPreset()) |preset| {
                 if (std.mem.eql(u8, value, preset.model)) return true;
             }
@@ -430,11 +430,11 @@ pub fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanag
 }
 
 pub fn isDeepSeekBaseUrl(base_url: []const u8) bool {
-    return std.ascii.indexOfIgnoreCase(base_url, "deepseek.com") != null;
+    return std.ascii.findIgnoreCase(base_url, "deepseek.com") != null;
 }
 
 pub fn isAnthropicBaseUrl(base_url: []const u8) bool {
-    return std.ascii.indexOfIgnoreCase(base_url, "api.anthropic.com") != null;
+    return std.ascii.findIgnoreCase(base_url, "api.anthropic.com") != null;
 }
 
 pub fn apiEndpoint(allocator: std.mem.Allocator, base_url_raw: []const u8, protocol: ApiProtocol) ![]u8 {
@@ -460,8 +460,8 @@ pub fn opencodeGoApi(model: []const u8) OpenCodeGoApi {
 }
 
 pub fn isOpenCodeGoBaseUrl(base_url: []const u8) bool {
-    return std.ascii.indexOfIgnoreCase(base_url, "opencode.ai") != null and
-        std.ascii.indexOfIgnoreCase(base_url, "/zen/go") != null;
+    return std.ascii.findIgnoreCase(base_url, "opencode.ai") != null and
+        std.ascii.findIgnoreCase(base_url, "/zen/go") != null;
 }
 
 pub fn needsOpenCodeSession(protocol: ApiProtocol, base_url: []const u8) bool {
@@ -525,7 +525,7 @@ pub fn endpointWithSuffix(allocator: std.mem.Allocator, base_url_raw: []const u8
     if (std.mem.endsWith(u8, normalized, suffix)) {
         return allocator.dupe(u8, normalized);
     }
-    return std.fmt.allocPrint(allocator, "{s}{s}", .{ normalized, suffix });
+    return allocator.print("{s}{s}", .{ normalized, suffix });
 }
 
 fn buildChatCompletionsRequestJsonForMessages(
@@ -2005,7 +2005,7 @@ fn requestParamsWithDisabledToolsForTesting(protocol: ApiProtocol, disabled_tool
 
 fn expectToolSchemaNameForTesting(json: []const u8, name: []const u8, present: bool) !void {
     var buf: [128]u8 = undefined;
-    const needle = try std.fmt.bufPrint(&buf, "\"name\":\"{s}\"", .{name});
+    const needle = try std.mem.print(&buf, "\"name\":\"{s}\"", .{name});
     if (present) {
         try std.testing.expect(std.mem.indexOf(u8, json, needle) != null);
     } else {

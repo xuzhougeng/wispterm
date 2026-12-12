@@ -24,7 +24,7 @@ const impl = switch (backendForOs(builtin.os.tag)) {
 pub const DirectoryWatcher = impl.DirectoryWatcher;
 
 test "platform config watcher exposes directory watcher API" {
-    try std.testing.expectEqual(@as(usize, 1), @typeInfo(@TypeOf(DirectoryWatcher.initPath)).@"fn".params.len);
+    try std.testing.expectEqual(@as(usize, 1), @typeInfo(@TypeOf(DirectoryWatcher.initPath)).@"fn".param_types.len);
     try std.testing.expect(@typeInfo(@TypeOf(DirectoryWatcher.hasChanged)).@"fn".return_type.? == bool);
     try std.testing.expect(@hasDecl(DirectoryWatcher, "deinit"));
 }

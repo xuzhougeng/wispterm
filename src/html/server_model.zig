@@ -34,7 +34,7 @@ pub fn percentEncodeSegment(allocator: std.mem.Allocator, segment: []const u8) !
 pub fn buildHttpUrl(allocator: std.mem.Allocator, host: []const u8, port: u16, file_name: []const u8) ![]u8 {
     const encoded = try percentEncodeSegment(allocator, file_name);
     defer allocator.free(encoded);
-    return std.fmt.allocPrint(allocator, "http://{s}:{d}/{s}", .{ host, port, encoded });
+    return allocator.print("http://{s}:{d}/{s}", .{ host, port, encoded });
 }
 
 fn endsWithIgnoreCase(text: []const u8, suffix: []const u8) bool {

@@ -1,3 +1,4 @@
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const profile_codec = @import("../../renderer/overlays/profile_codec.zig");
 const platform_dirs = @import("../../platform/dirs.zig");
@@ -23,7 +24,7 @@ pub fn profilesPath(allocator: std.mem.Allocator) ![]const u8 {
 pub fn loadProfiles(allocator: std.mem.Allocator, out: []profile_codec.AiProfile) usize {
     const path = profilesPath(allocator) catch return 0;
     defer allocator.free(path);
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch return 0;
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return 0;
     defer allocator.free(content);
     return loadProfilesFromContent(content, out);
 }
@@ -33,7 +34,7 @@ pub fn loadProfilesFromContent(content: []const u8, out: []profile_codec.AiProfi
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
         if (count >= out.len) break;
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         const profile = profile_codec.decodeAiProfileLine(line) orelse continue;
         out[count] = profile;
@@ -53,7 +54,7 @@ pub fn saveProfilesKeepingNew(allocator: std.mem.Allocator, profiles: []const pr
     const path = profilesPath(allocator) catch return false;
     defer allocator.free(path);
     if (std.fs.path.dirname(path)) |dir| {
-        std.fs.cwd().makePath(dir) catch return false;
+        std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch return false;
     }
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -64,7 +65,7 @@ pub fn saveProfilesKeepingNew(allocator: std.mem.Allocator, profiles: []const pr
         appendProfileLine(allocator, &out, profile) catch return false;
     }
     if (known) |seen| {
-        const disk = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch |err| switch (err) {
+        const disk = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => @as([]u8, &.{}),
             else => return false,
         };
@@ -148,7 +149,7 @@ test "assistant profile store: appendProfileLine writes all AI fields as hex" {
     defer out.deinit(std.testing.allocator);
     try appendProfileLine(std.testing.allocator, &out, &profile);
 
-    const decoded = profile_codec.decodeAiProfileLine(std.mem.trimRight(u8, out.items, "\n")) orelse return error.ExpectedProfile;
+    const decoded = profile_codec.decodeAiProfileLine(std.mem.trimEnd(u8, out.items, "\n")) orelse return error.ExpectedProfile;
     try std.testing.expectEqualStrings("ai", profile_codec.aiProfileField(&decoded, .name));
     try std.testing.expectEqualStrings("4096", profile_codec.aiProfileField(&decoded, .max_tokens));
     try std.testing.expectEqualStrings("on", profile_codec.aiProfileField(&decoded, .vision));
@@ -158,7 +159,7 @@ test "Magpie profile never persists and saving preserves other disk profiles" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir);
     platform_dirs.setTestConfigDirForCurrentThread(dir);
     defer platform_dirs.clearTestConfigDirForCurrentThread();

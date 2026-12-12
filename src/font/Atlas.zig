@@ -63,7 +63,7 @@ pub fn init(allocator: std.mem.Allocator, size: u32, format: Format) !Atlas {
     @memset(data, 0);
 
     // Start with a single node spanning the usable area (1px border on each side).
-    var nodes = std.ArrayListUnmanaged(Node){};
+    var nodes: std.ArrayListUnmanaged(Node) = .empty;
     try nodes.append(allocator, .{ .x = 1, .y = 1, .width = size - 2 });
 
     return .{

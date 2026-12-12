@@ -29,7 +29,7 @@ pub const Body = struct {
 /// The last `max_lines` lines of `text` (trailing newlines trimmed first).
 /// Returns a slice of `text`; no allocation.
 pub fn tailLines(text: []const u8, max_lines: usize) []const u8 {
-    const trimmed = std.mem.trimRight(u8, text, "\n");
+    const trimmed = std.mem.trimEnd(u8, text, "\n");
     if (max_lines == 0) return trimmed[0..0];
     var start: usize = trimmed.len;
     var newlines: usize = 0;
@@ -52,7 +52,7 @@ pub fn allocFencedBody(
     content: []const u8,
     max_bytes: usize,
 ) !Body {
-    const trimmed = std.mem.trimRight(u8, content, "\n");
+    const trimmed = std.mem.trimEnd(u8, content, "\n");
 
     var fence_buf: [16]u8 = undefined;
     const fence_len = @min(@max(longestBacktickRun(trimmed) + 1, 3), fence_buf.len);

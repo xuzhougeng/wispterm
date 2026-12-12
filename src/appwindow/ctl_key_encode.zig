@@ -31,9 +31,9 @@ pub fn optionsForTerminal(terminal: *const ghostty_vt.Terminal) Options {
 /// `.unidentified` and travels as its UTF-8 text.
 fn charKey(cp: u21) Key {
     return switch (cp) {
-        'a'...'z' => @enumFromInt(@intFromEnum(Key.key_a) + (cp - 'a')),
-        'A'...'Z' => @enumFromInt(@intFromEnum(Key.key_a) + (cp - 'A')),
-        '0'...'9' => @enumFromInt(@intFromEnum(Key.digit_0) + (cp - '0')),
+        'a'...'z' => @fromBackingInt(@backingInt(Key.key_a) + (cp - 'a')),
+        'A'...'Z' => @fromBackingInt(@backingInt(Key.key_a) + (cp - 'A')),
+        '0'...'9' => @fromBackingInt(@backingInt(Key.digit_0) + (cp - '0')),
         ' ' => .space,
         ';' => .semicolon,
         '=' => .equal,

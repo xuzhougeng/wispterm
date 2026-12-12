@@ -2,6 +2,7 @@
 //! closes, the choice stays in the transcript as its own summary card
 //! (text from question_answer.zig). Kept out of session.zig, which sits near
 //! the 10,000-line backstop.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const ai_chat = @import("session.zig");
 const session_results = @import("session_results.zig");
@@ -30,7 +31,7 @@ pub fn appendSummary(session: *Session, question: []const u8, options: []const t
         .content = content,
         .persist_to_history = false,
         .is_question_answer = true,
-        .ts_ms = std.time.milliTimestamp(),
+        .ts_ms = app_io.milliTimestamp(),
     }) catch return;
     content_owned = false;
     session.scroll_px = 1_000_000;
@@ -74,7 +75,7 @@ test "agent reply footer and status leave out the answer wait" {
         .content = @constCast("done"),
         .usage = .{ .completion_tokens = 10, .total_tokens = 10 },
         .user_wait_ms = 35_000,
-    }, std.time.milliTimestamp() - 40_000);
+    }, app_io.milliTimestamp() - 40_000);
 
     const footer = session.messages.items[0].usage_footer.?;
     try std.testing.expect(std.mem.startsWith(u8, footer, "time 5."));

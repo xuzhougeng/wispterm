@@ -3,6 +3,7 @@
 //! it on start and removes it on shutdown; the client reads it to connect.
 //! Imports only platform/dirs.zig (std+builtin), so the lean client exe links
 //! without GUI/SDL dependencies.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_dirs = @import("../platform/dirs.zig");
 
@@ -53,18 +54,18 @@ pub fn write(allocator: std.mem.Allocator, info: Info) !void {
     // The control server may start before the first window creates the config
     // dir (Config.ensureConfigExists runs later), so create the parent here or
     // the write fails on a fresh profile and the API is silently disabled.
-    if (std.fs.path.dirname(path)) |dir| std.fs.cwd().makePath(dir) catch {};
-    std.fs.cwd().deleteFile(path) catch {};
-    var file = try std.fs.cwd().createFile(path, .{ .mode = 0o600 });
-    defer file.close();
-    try file.writeAll(body);
+    if (std.fs.path.dirname(path)) |dir| std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch {};
+    std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
+    var file = try std.Io.Dir.cwd().createFile(app_io.io(), path, .{ .permissions = app_io.permissions(0o600) });
+    defer file.close(app_io.io());
+    try file.writeStreamingAll(app_io.io(), body);
 }
 
 /// Read + parse. Returns null when the file is absent. Token owned by caller.
 pub fn read(allocator: std.mem.Allocator) !?Info {
     const path = try filePath(allocator);
     defer allocator.free(path);
-    const content = std.fs.cwd().readFileAlloc(allocator, path, MAX_FILE_BYTES) catch |err| switch (err) {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_FILE_BYTES)) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
@@ -75,7 +76,7 @@ pub fn read(allocator: std.mem.Allocator) !?Info {
 pub fn remove(allocator: std.mem.Allocator) void {
     const path = filePath(allocator) catch return;
     defer allocator.free(path);
-    std.fs.cwd().deleteFile(path) catch {};
+    std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
 }
 
 // ---- tests ----
@@ -99,7 +100,7 @@ test "parse rejects malformed / out-of-range" {
 test "write then read round-trips via a redirected config dir" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(t.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", t.allocator);
     defer t.allocator.free(dir_path);
     platform_dirs.setTestConfigDirForCurrentThread(dir_path);
     defer platform_dirs.clearTestConfigDirForCurrentThread();

@@ -1,5 +1,6 @@
 //! Lightweight opt-in UI performance timing helpers.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 
 const ENV_NAME = "WISPTERM_UI_PERF";
@@ -14,7 +15,7 @@ pub const Span = struct {
 
     pub fn end(self: Span) void {
         if (!self.active) return;
-        const elapsed_ns = std.time.nanoTimestamp() - self.start_ns;
+        const elapsed_ns = std.Io.Timestamp.now(app_io.io(), .real).toNanoseconds() - self.start_ns;
         const elapsed_us: u64 = if (elapsed_ns > 0) @intCast(@divTrunc(elapsed_ns, 1000)) else 0;
         std.debug.print("[ui-perf] {s}: {d}us\n", .{ self.label, elapsed_us });
     }
@@ -24,7 +25,7 @@ pub fn begin(label: []const u8) Span {
     if (!enabled()) return .{ .label = label };
     return .{
         .label = label,
-        .start_ns = std.time.nanoTimestamp(),
+        .start_ns = std.Io.Timestamp.now(app_io.io(), .real).toNanoseconds(),
         .active = true,
     };
 }
@@ -33,7 +34,7 @@ pub fn enabled() bool {
     if (g_checked) return g_enabled;
     g_checked = true;
 
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, ENV_NAME) catch {
+    const value = app_io.environ().getAlloc(std.heap.page_allocator, ENV_NAME) catch {
         g_enabled = false;
         return g_enabled;
     };

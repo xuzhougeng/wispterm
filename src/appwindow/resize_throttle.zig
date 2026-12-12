@@ -5,6 +5,7 @@
 //! per `MIN_INTERVAL_MS`. The drag's final size is always painted by the main loop
 //! once the modal loop exits, so dropping intermediate events only costs a frame of
 //! latency on the freshly exposed edge — never a stale final frame.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 /// ~60 Hz. Small enough that a live resize still looks smooth, large enough to
@@ -13,7 +14,7 @@ pub const MIN_INTERVAL_MS: i64 = 16;
 
 pub const ResizeThrottle = struct {
     /// Timestamp (ms) of the last render this throttle allowed. The `0` sentinel
-    /// means "never rendered" — real `std.time.milliTimestamp()` values are huge,
+    /// means "never rendered" — real `app_io.milliTimestamp()` values are huge,
     /// so they never collide with it (same pattern as `flush_scheduler`).
     last_render_ms: i64 = 0,
 

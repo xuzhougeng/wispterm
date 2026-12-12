@@ -1,4 +1,5 @@
 //! Agent terminal execution and REPL tool adapters.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const types = @import("../assistant/conversation/types.zig");
@@ -63,7 +64,7 @@ pub fn localCommandExec(ctx: *const ToolContext, command: []const u8, cwd: ?[]co
         }
     }
     const result = runShellCommand(ctx.allocator, command, effective_cwd, ctx.settings.output_limit, timeout_ms, ctx) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "{s} failed: {}", .{ platform_process.localCommandFailureLabel(), err });
+        return ctx.allocator.print("{s} failed: {}", .{ platform_process.localCommandFailureLabel(), err });
     };
     defer ctx.allocator.free(result.stdout);
     defer ctx.allocator.free(result.stderr);
@@ -112,17 +113,14 @@ pub fn runArgv(allocator: std.mem.Allocator, argv: []const []const u8, cwd: ?[]c
     }
 
     const wait_ms: u64 = @max(timeout_ms, 1);
-    const captured = process_runner.runCapture(allocator, argv, .{
+    const captured = try process_runner.runCapture(allocator, argv, .{
         .timeout_ms = wait_ms,
         .cancel = if (cancel_ctx != null) &token else null,
         .max_stdout_bytes = output_limit,
         .max_stderr_bytes = output_limit,
         .kill_on_output_cap = false,
         .cwd = cwd,
-    }) catch |err| switch (err) {
-        error.SpawnFailed => return error.SpawnFailed,
-        error.OutOfMemory => return error.OutOfMemory,
-    };
+    });
 
     const timed_out = captured.timed_out or captured.cancelled;
     const exit_code: i32 = if (timed_out) 124 else switch (captured.termination) {
@@ -183,8 +181,7 @@ fn agentAppReplName(app: agent_detector.App) []const u8 {
 
 fn shellExecAgentAppRefusal(allocator: std.mem.Allocator, kind: UnixSessionKind, surface: ToolSurface) !?[]u8 {
     if (surface.agent_app == .none or surface.agent_state == .none or surface.agent_confidence < 60) return null;
-    const message = try std.fmt.allocPrint(
-        allocator,
+    const message = try allocator.print(
         "Refusing to run {s} shell command in an active {s} terminal (agent={s}:{s}, confidence={d}). Use terminal_repl_exec with repl={s} to send user-facing text, or exit {s} before using {s}.",
         .{
             kind.label(),
@@ -201,7 +198,7 @@ fn shellExecAgentAppRefusal(allocator: std.mem.Allocator, kind: UnixSessionKind,
 }
 
 fn commandWordApp(command: []const u8) ?agent_detector.App {
-    const trimmed = std.mem.trimLeft(u8, command, " \t\r\n");
+    const trimmed = std.mem.trimStart(u8, command, " \t\r\n");
     if (trimmed.len == 0) return null;
     var end: usize = 0;
     while (end < trimmed.len and !std.ascii.isWhitespace(trimmed[end]) and trimmed[end] != ';') : (end += 1) {}
@@ -224,8 +221,7 @@ fn commandHasNonInteractiveAgentFlag(command: []const u8) bool {
 pub fn shellExecInteractiveAgentCommandRefusal(allocator: std.mem.Allocator, kind: UnixSessionKind, command: []const u8) !?[]u8 {
     const app = commandWordApp(command) orelse return null;
     if (commandHasNonInteractiveAgentFlag(command)) return null;
-    const message = try std.fmt.allocPrint(
-        allocator,
+    const message = try allocator.print(
         "Refusing to start interactive {s} with {s}. {s} wraps commands with sentinels and waits for them to exit, which corrupts full-screen agent apps. Use terminal_repl_exec with repl=plain to type `{s}` at the shell prompt, then use terminal_repl_exec with repl={s} to send prompts.",
         .{
             agentAppDisplayName(app),
@@ -272,8 +268,7 @@ fn evalReplForLauncher(launcher: []const u8) []const u8 {
 
 fn shellExecBareReplRefusal(allocator: std.mem.Allocator, kind: UnixSessionKind, command: []const u8) !?[]u8 {
     const launcher = commandLaunchesBareRepl(command) orelse return null;
-    return try std.fmt.allocPrint(
-        allocator,
+    return try allocator.print(
         "Refusing to start interactive {s} via {s}: the shell-exec wrapper waits for the command to exit, which never happens for a REPL (it hangs and floods the screen). Use terminal_repl_exec with repl=plain code=\"{s}\" to launch it, then terminal_repl_exec with repl={s} to run code.",
         .{ launcher, kind.toolName(), launcher, evalReplForLauncher(launcher) },
     );
@@ -355,21 +350,21 @@ fn sendControlKey(ctx: *const ToolContext, host: ToolHost, surface: ToolSurface,
         return ctx.allocator.dupe(u8, "Failed to write control key to terminal surface.");
     }
 
-    const deadline = std.time.milliTimestamp() + 400;
-    while (std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + 400;
+    while (app_io.milliTimestamp() < deadline) {
         if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
-        std.Thread.sleep(100 * std.time.ns_per_ms);
+        app_io.sleep(100 * std.time.ns_per_ms);
     }
 
     const latest = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch
-        return std.fmt.allocPrint(ctx.allocator, "Sent {s}; failed to read terminal snapshot.", .{label});
+        return ctx.allocator.print("Sent {s}; failed to read terminal snapshot.", .{label});
     defer ctx.allocator.free(latest);
-    const out = try std.fmt.allocPrint(ctx.allocator, "Sent {s} to terminal.\nLatest snapshot:\n{s}", .{ label, latest });
+    const out = try ctx.allocator.print("Sent {s} to terminal.\nLatest snapshot:\n{s}", .{ label, latest });
     return tool_output.truncateTailOwned(ctx.allocator, ctx.settings, out);
 }
 
 pub fn terminalReplExec(ctx: *ToolContext, surface_id: []const u8, repl_name: []const u8, code: []const u8, timeout_ms: u32) ![]u8 {
-    const repl = ReplKind.parse(repl_name) orelse return std.fmt.allocPrint(ctx.allocator, "Unsupported repl \"{s}\". Use r, python, codex, claude_code, pi, or plain.", .{repl_name});
+    const repl = ReplKind.parse(repl_name) orelse return ctx.allocator.print("Unsupported repl \"{s}\". Use r, python, codex, claude_code, pi, or plain.", .{repl_name});
     if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
     const control = controlKeyByte(code);
     const gate = accessGate(ctx, code, null);
@@ -380,9 +375,9 @@ pub fn terminalReplExec(ctx: *ToolContext, surface_id: []const u8, repl_name: []
         const reason = bl_reason orelse if (gate.dangerous)
             DANGEROUS_COMMAND_APPROVAL_REASON
         else if (control != null)
-            std.fmt.bufPrint(&reason_buf, "Send control key {s} to terminal", .{std.mem.trim(u8, code, " \t\r\n")}) catch "Send control key to terminal"
+            std.mem.print(&reason_buf, "Send control key {s} to terminal", .{std.mem.trim(u8, code, " \t\r\n")}) catch "Send control key to terminal"
         else
-            std.fmt.bufPrint(&reason_buf, "Type input into opened {s} REPL/app terminal", .{repl.label()}) catch "Type input into terminal";
+            std.mem.print(&reason_buf, "Type input into opened {s} REPL/app terminal", .{repl.label()}) catch "Type input into terminal";
         if (!ctx.requestApproval("terminal_repl_exec", code, reason)) {
             return tool_output.deniedResult(ctx.allocator, code, "operator rejected REPL terminal input");
         }
@@ -424,7 +419,7 @@ pub fn terminalAnswerPrompt(ctx: *ToolContext, surface_id: ?[]const u8, answer: 
     if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
 
     const intent = agent_prompt_answer.parseIntent(answer) orelse
-        return std.fmt.allocPrint(ctx.allocator, "Unknown answer \"{s}\". Use approve, approve_all, reject, enter, esc, or a digit 1-9.", .{answer});
+        return ctx.allocator.print("Unknown answer \"{s}\". Use approve, approve_all, reject, enter, esc, or a digit 1-9.", .{answer});
     const option_number: u8 = if (intent == .option) (agent_prompt_answer.parseOptionNumber(answer) orelse 0) else 0;
 
     const snapshot = terminal_tools.collectToolSnapshot(ctx) catch return ctx.allocator.dupe(u8, "No terminal snapshot host is available.");
@@ -445,8 +440,7 @@ pub fn terminalAnswerPrompt(ctx: *ToolContext, surface_id: ?[]const u8, answer: 
         .confidence = surface.agent_confidence,
     };
     if (detection.app == .none or (detection.state != .waiting_approval and detection.state != .needs_input)) {
-        const out = try std.fmt.allocPrint(
-            ctx.allocator,
+        const out = try ctx.allocator.print(
             "No Claude Code/Codex prompt is awaiting an answer (agent={s}:{s}). Nothing sent.\nLatest snapshot:\n{s}",
             .{ detection.app.label(), detection.state.label(), screen },
         );
@@ -486,20 +480,20 @@ pub fn terminalAnswerPrompt(ctx: *ToolContext, surface_id: ?[]const u8, answer: 
         return ctx.allocator.dupe(u8, "Failed to write to terminal surface.");
     }
     if (keystroke.confirm_enter) {
-        std.Thread.sleep(CODEX_SUBMIT_DELAY_MS * std.time.ns_per_ms);
+        app_io.sleep(CODEX_SUBMIT_DELAY_MS * std.time.ns_per_ms);
         _ = host.writeSurface(host.ctx, surface.id, surface.ptr, "\r");
     }
 
-    const deadline = std.time.milliTimestamp() + 400;
-    while (std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + 400;
+    while (app_io.milliTimestamp() < deadline) {
         if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
-        std.Thread.sleep(100 * std.time.ns_per_ms);
+        app_io.sleep(100 * std.time.ns_per_ms);
     }
 
     const latest = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch
-        return std.fmt.allocPrint(ctx.allocator, "Answer sent ({s}); failed to read terminal snapshot.", .{answer});
+        return ctx.allocator.print("Answer sent ({s}); failed to read terminal snapshot.", .{answer});
     defer ctx.allocator.free(latest);
-    const out = try std.fmt.allocPrint(ctx.allocator, "Answered prompt ({s}).\nLatest snapshot:\n{s}", .{ answer, latest });
+    const out = try ctx.allocator.print("Answered prompt ({s}).\nLatest snapshot:\n{s}", .{ answer, latest });
     return tool_output.truncateTailOwned(ctx.allocator, ctx.settings, out);
 }
 
@@ -517,7 +511,7 @@ fn plainReplSubmitKey(repl: ReplKind, surface: ToolSurface) []const u8 {
 }
 
 pub fn allocPlainReplInput(allocator: std.mem.Allocator, repl: ReplKind, surface: ToolSurface, text: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "{s}{s}", .{ text, plainReplSubmitKey(repl, surface) });
+    return allocator.print("{s}{s}", .{ text, plainReplSubmitKey(repl, surface) });
 }
 
 pub fn plainReplInputTool(ctx: *const ToolContext, host: ToolHost, surface: ToolSurface, repl: ReplKind, text: []const u8, timeout_ms: u32) ![]u8 {
@@ -533,7 +527,7 @@ pub fn plainReplInputTool(ctx: *const ToolContext, host: ToolHost, surface: Tool
         if (!host.writeSurface(host.ctx, surface.id, surface.ptr, text)) {
             return ctx.allocator.dupe(u8, "Failed to write to terminal surface.");
         }
-        std.Thread.sleep(CODEX_SUBMIT_DELAY_MS * std.time.ns_per_ms);
+        app_io.sleep(CODEX_SUBMIT_DELAY_MS * std.time.ns_per_ms);
         if (!host.writeSurface(host.ctx, surface.id, surface.ptr, plainReplSubmitKey(repl, surface))) {
             return ctx.allocator.dupe(u8, "Failed to write to terminal surface.");
         }
@@ -558,24 +552,24 @@ test "replSnapshotLooksBusy matches the Pi working indicator" {
 
 fn replSnapshotLooksBusy(repl: ReplKind, snapshot: []const u8) bool {
     return switch (repl) {
-        .codex => std.ascii.indexOfIgnoreCase(snapshot, "working (") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "esc to interrupt") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "waited for background terminal") != null,
-        .claude_code => std.ascii.indexOfIgnoreCase(snapshot, "thinking") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "esc to interrupt") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Update(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Edit(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "MultiEdit(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Write(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Bash(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Read(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Grep(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Glob(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "Task(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "TodoWrite(") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "WebFetch(") != null,
-        .pi => std.ascii.indexOfIgnoreCase(snapshot, "Working (") != null or
-            std.ascii.indexOfIgnoreCase(snapshot, "esc to interrupt") != null,
+        .codex => std.ascii.findIgnoreCase(snapshot, "working (") != null or
+            std.ascii.findIgnoreCase(snapshot, "esc to interrupt") != null or
+            std.ascii.findIgnoreCase(snapshot, "waited for background terminal") != null,
+        .claude_code => std.ascii.findIgnoreCase(snapshot, "thinking") != null or
+            std.ascii.findIgnoreCase(snapshot, "esc to interrupt") != null or
+            std.ascii.findIgnoreCase(snapshot, "Update(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Edit(") != null or
+            std.ascii.findIgnoreCase(snapshot, "MultiEdit(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Write(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Bash(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Read(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Grep(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Glob(") != null or
+            std.ascii.findIgnoreCase(snapshot, "Task(") != null or
+            std.ascii.findIgnoreCase(snapshot, "TodoWrite(") != null or
+            std.ascii.findIgnoreCase(snapshot, "WebFetch(") != null,
+        .pi => std.ascii.findIgnoreCase(snapshot, "Working (") != null or
+            std.ascii.findIgnoreCase(snapshot, "esc to interrupt") != null,
         .r, .python, .plain => false,
     };
 }
@@ -605,7 +599,7 @@ fn waitForAgentAppReplResult(ctx: *const ToolContext, host: ToolHost, surface: T
     const wait_ms = @max(timeout_ms, 1000);
     const quiet_ms: i64 = 1500;
     const min_wait_ms: i64 = 750;
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const deadline = started + @as(i64, @intCast(wait_ms));
 
     // Read the live screen via the per-surface snapshot. It holds the surface's
@@ -627,10 +621,10 @@ fn waitForAgentAppReplResult(ctx: *const ToolContext, host: ToolHost, surface: T
     var live: agent_detector.Detection = surface.liveDetection();
     var saw_running = live.state == .running;
 
-    while (std.time.milliTimestamp() < deadline) {
+    while (app_io.milliTimestamp() < deadline) {
         if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
-        std.Thread.sleep(150 * std.time.ns_per_ms);
-        const now = std.time.milliTimestamp();
+        app_io.sleep(150 * std.time.ns_per_ms);
+        const now = app_io.milliTimestamp();
 
         const text = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch continue;
         if (std.mem.eql(u8, last_text, text)) {
@@ -696,8 +690,7 @@ fn waitForAgentAppReplResult(ctx: *const ToolContext, host: ToolHost, surface: T
         }
     }
 
-    const note = try std.fmt.allocPrint(
-        ctx.allocator,
+    const note = try ctx.allocator.print(
         "is still waiting after {d} ms; treat this as in progress, not a final result",
         .{wait_ms},
     );
@@ -756,7 +749,7 @@ pub fn waitForReplPromptReturn(
     // against returning before the typed input has echoed and reset the screen.
     const quiet_ms: i64 = 1000;
     const min_wait_ms: i64 = 500;
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const deadline = started + @as(i64, @intCast(wait_ms));
 
     var last_text = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch
@@ -764,10 +757,10 @@ pub fn waitForReplPromptReturn(
     defer ctx.allocator.free(last_text);
     var last_change_ms = started;
 
-    while (std.time.milliTimestamp() < deadline) {
+    while (app_io.milliTimestamp() < deadline) {
         if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
-        std.Thread.sleep(150 * std.time.ns_per_ms);
-        const now = std.time.milliTimestamp();
+        app_io.sleep(150 * std.time.ns_per_ms);
+        const now = app_io.milliTimestamp();
 
         const text = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch continue;
         if (std.mem.eql(u8, last_text, text)) {
@@ -786,13 +779,12 @@ pub fn waitForReplPromptReturn(
         }
     }
 
-    const note = try std.fmt.allocPrint(
-        ctx.allocator,
+    const note = try ctx.allocator.print(
         "\n[{s} REPL still busy after {d} ms; treat this as in progress, not a final result]",
         .{ repl.label(), wait_ms },
     );
     defer ctx.allocator.free(note);
-    const combined = try std.fmt.allocPrint(ctx.allocator, "{s}{s}", .{ last_text, note });
+    const combined = try ctx.allocator.print("{s}{s}", .{ last_text, note });
     return tool_output.truncateTailOwned(ctx.allocator, ctx.settings, combined);
 }
 
@@ -875,7 +867,7 @@ fn hasPendingAgentCommand(snapshot: []const u8) bool {
     if (nonce.len == 0) return false;
 
     var buf: [64]u8 = undefined;
-    const end_marker = std.fmt.bufPrint(&buf, "__WISPTERM_AGENT_END_{s}__", .{nonce}) catch return false;
+    const end_marker = std.mem.print(&buf, "__WISPTERM_AGENT_END_{s}__", .{nonce}) catch return false;
     return findCompletedEnd(snapshot[last_start..], end_marker) == null;
 }
 
@@ -902,7 +894,7 @@ fn unixSessionExecTool(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []c
         const reason = bl_reason orelse if (gate.dangerous)
             DANGEROUS_COMMAND_APPROVAL_REASON
         else
-            std.fmt.bufPrint(&reason_buf, "Type command into opened {s} terminal", .{kind.label()}) catch "Type command into terminal";
+            std.mem.print(&reason_buf, "Type command into opened {s} terminal", .{kind.label()}) catch "Type command into terminal";
         if (!ctx.requestApproval(kind.toolName(), command, reason)) {
             return tool_output.deniedResult(ctx.allocator, command, if (kind == .ssh) "operator rejected SSH PTY command" else "operator rejected WSL PTY command");
         }
@@ -913,7 +905,7 @@ fn unixSessionExecTool(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []c
     const surface = terminal_tools.resolveSurfaceId(snapshot, surface_id, terminal_tools.selectedWriteContext(ctx)) orelse return terminal_tools.allocNoSurfaceError(ctx.allocator, snapshot, surface_id);
     if (try terminal_tools.ensureWriteContext(ctx, surface)) |message| return message;
     if (!kind.matches(surface)) {
-        return std.fmt.allocPrint(ctx.allocator, "Target surface is not an opened {s} session.", .{kind.label()});
+        return ctx.allocator.print("Target surface is not an opened {s} session.", .{kind.label()});
     }
     if (try shellExecAgentAppRefusal(ctx.allocator, kind, surface)) |message| return message;
     if (try shellExecInteractiveAgentCommandRefusal(ctx.allocator, kind, command)) |message| return message;
@@ -930,7 +922,7 @@ fn unixSessionExecTool(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []c
         }
     }
 
-    const nonce = std.time.milliTimestamp();
+    const nonce = app_io.milliTimestamp();
     // Keep the agent's injected command out of the user's shell history. We
     // enable ignore-space (zsh HIST_IGNORE_SPACE / bash HISTCONTROL=ignorespace)
     // and prefix the whole line with a single leading space. An interactive
@@ -944,12 +936,12 @@ fn unixSessionExecTool(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []c
     defer ctx.allocator.free(wrapped);
 
     if (!host.writeSurface(host.ctx, surface.id, surface.ptr, wrapped)) {
-        return std.fmt.allocPrint(ctx.allocator, "Failed to write to {s} terminal surface.", .{kind.label()});
+        return ctx.allocator.print("Failed to write to {s} terminal surface.", .{kind.label()});
     }
 
-    const start_marker = try std.fmt.allocPrint(ctx.allocator, "__WISPTERM_AGENT_START_{d}__", .{nonce});
+    const start_marker = try ctx.allocator.print("__WISPTERM_AGENT_START_{d}__", .{nonce});
     defer ctx.allocator.free(start_marker);
-    const end_marker = try std.fmt.allocPrint(ctx.allocator, "__WISPTERM_AGENT_END_{d}__", .{nonce});
+    const end_marker = try ctx.allocator.print("__WISPTERM_AGENT_END_{d}__", .{nonce});
     defer ctx.allocator.free(end_marker);
     return waitForSentinelResult(ctx, host, surface, kind.label(), start_marker, end_marker, timeout_ms);
 }
@@ -962,9 +954,8 @@ fn allocUnixSessionCommand(allocator: std.mem.Allocator, nonce: i64, command: []
     // with a delimiter we own, then source it in the current shell so `cd`
     // and exports persist. START/END stay as sentinels; `$?` is printed
     // directly (no `__wispterm_agent_status`). A PTY already merges stderr.
-    const body = std.mem.trimRight(u8, command, "\r\n");
-    return std.fmt.allocPrint(
-        allocator,
+    const body = std.mem.trimEnd(u8, command, "\r\n");
+    return allocator.print(
         " setopt hist_ignore_space 2>/dev/null; HISTCONTROL=ignorespace; cat > /tmp/.wispterm-agent-{d}.sh <<'WISPTERM_CMD_{d}'\n{s}\nWISPTERM_CMD_{d}\nprintf '\\n__WISPTERM_AGENT_START_{d}__\\n'; . /tmp/.wispterm-agent-{d}.sh; printf '\\n__WISPTERM_AGENT_END_{d}__:%s\\n' \"$?\"; rm -f /tmp/.wispterm-agent-{d}.sh\r",
         .{ nonce, nonce, body, nonce, nonce, nonce, nonce, nonce },
     );
@@ -975,14 +966,14 @@ fn allocUnixSessionCommand(allocator: std.mem.Allocator, nonce: i64, command: []
 /// waits/re-checks instead of re-running the command (which duplicates side
 /// effects, e.g. a second git clone).
 fn allocStillRunningBusyGuard(allocator: std.mem.Allocator, label: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "A previous command is still running in this {s} terminal. Do not start another command. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt it first with terminal_repl_exec repl=plain code=<ctrl-c>.", .{label});
+    return allocator.print("A previous command is still running in this {s} terminal. Do not start another command. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt it first with terminal_repl_exec repl=plain code=<ctrl-c>.", .{label});
 }
 
 fn allocStillRunningTimeout(allocator: std.mem.Allocator, label: []const u8, elapsed_s: i64, snapshot: ?[]const u8) ![]u8 {
     if (snapshot) |text| {
-        return std.fmt.allocPrint(allocator, "The {s} command has not returned after {d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.\nLatest snapshot:\n{s}", .{ label, elapsed_s, text });
+        return allocator.print("The {s} command has not returned after {d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.\nLatest snapshot:\n{s}", .{ label, elapsed_s, text });
     }
-    return std.fmt.allocPrint(allocator, "The {s} command has not returned after {d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.", .{ label, elapsed_s });
+    return allocator.print("The {s} command has not returned after {d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.", .{ label, elapsed_s });
 }
 
 fn waitForSentinelResult(
@@ -994,12 +985,12 @@ fn waitForSentinelResult(
     end_marker: []const u8,
     timeout_ms: u32,
 ) ![]u8 {
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const deadline = started + @as(i64, @intCast(@max(timeout_ms, 1000)));
     var last: ?[]u8 = null;
     defer if (last) |text| ctx.allocator.free(text);
 
-    while (std.time.milliTimestamp() < deadline) {
+    while (app_io.milliTimestamp() < deadline) {
         if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
         if (last) |old| ctx.allocator.free(old);
         last = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch null;
@@ -1008,10 +999,10 @@ fn waitForSentinelResult(
                 return extractUnixCommandResult(ctx.allocator, text, start_marker, end_marker);
             }
         }
-        std.Thread.sleep(100 * std.time.ns_per_ms);
+        app_io.sleep(100 * std.time.ns_per_ms);
     }
 
-    const elapsed_s = @divFloor(std.time.milliTimestamp() - started, 1000);
+    const elapsed_s = @divFloor(app_io.milliTimestamp() - started, 1000);
     return allocStillRunningTimeout(ctx.allocator, label, elapsed_s, last);
 }
 
@@ -1049,10 +1040,10 @@ fn extractUnixCommandResult(allocator: std.mem.Allocator, text: []const u8, star
     // Take the last START before the completed END.
     const start = std.mem.lastIndexOf(u8, text[0..end], start_marker) orelse {
         const body = std.mem.trim(u8, text[0..end], " \t\r\n");
-        return std.fmt.allocPrint(allocator, "exit_status={s}\n{s}", .{ status, body });
+        return allocator.print("exit_status={s}\n{s}", .{ status, body });
     };
     const body = std.mem.trim(u8, text[start + start_marker.len .. end], " \t\r\n");
-    return std.fmt.allocPrint(allocator, "exit_status={s}\n{s}", .{ status, body });
+    return allocator.print("exit_status={s}\n{s}", .{ status, body });
 }
 
 pub const DANGEROUS_COMMAND_APPROVAL_REASON = "Destructive command (delete/rename/format) - confirm to run";
@@ -1080,7 +1071,7 @@ pub fn isDangerousCommand(command: []const u8) bool {
         "mkswap",
     };
     for (patterns) |needle| {
-        if (std.ascii.indexOfIgnoreCase(command, needle) != null) return true;
+        if (std.ascii.findIgnoreCase(command, needle) != null) return true;
     }
     // Bare destructive verbs, matched as whole words so "rm file", "mv a b"
     // (rename) and "format c:" trigger while "confirm", "perform", "arm" and
@@ -1971,11 +1962,11 @@ test "runArgv returns when a grandchild keeps stdout open" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const argv = [_][]const u8{ "sh", "-c", "( sleep 30 ) & printf done; exit 0" };
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const result = try runArgv(a, &argv, null, 4096, 10_000, null);
     defer a.free(result.stdout);
     defer a.free(result.stderr);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try std.testing.expect(std.mem.indexOf(u8, result.stdout, "done") != null);
     try std.testing.expect(!result.timed_out);
     try std.testing.expectEqual(@as(i32, 0), result.exit_code);
@@ -1986,11 +1977,11 @@ test "runArgv times out a child that never exits" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const argv = [_][]const u8{ "sh", "-c", "sleep 30" };
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const result = try runArgv(a, &argv, null, 4096, 150, null);
     defer a.free(result.stdout);
     defer a.free(result.stderr);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try std.testing.expect(result.timed_out);
     try std.testing.expectEqual(@as(i32, 124), result.exit_code);
     try std.testing.expect(elapsed < 5000);
@@ -2015,11 +2006,11 @@ test "runArgv cancels via ToolContext without waiting for the timeout" {
         .cancelled = cancelledTrue,
     };
     const argv = [_][]const u8{ "sh", "-c", "sleep 30" };
-    const started = std.time.milliTimestamp();
+    const started = app_io.milliTimestamp();
     const result = try runArgv(a, &argv, null, 4096, 10_000, &ctx);
     defer a.free(result.stdout);
     defer a.free(result.stderr);
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = app_io.milliTimestamp() - started;
     try std.testing.expect(result.timed_out);
     try std.testing.expectEqual(@as(i32, 124), result.exit_code);
     try std.testing.expect(elapsed < 5000);

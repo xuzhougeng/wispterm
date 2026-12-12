@@ -1,4 +1,5 @@
 //! Read-only model for the in-app Memory Center.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const agent_memory = @import("agent/memory.zig");
 const dirs = @import("platform/dirs.zig");
@@ -72,7 +73,7 @@ pub fn load(gpa: std.mem.Allocator) !Snapshot {
 }
 
 fn rowDesc(_: void, a: Row, b: Row) bool {
-    if (a.source != b.source) return @intFromEnum(a.source) < @intFromEnum(b.source);
+    if (a.source != b.source) return @backingInt(a.source) < @backingInt(b.source);
     return std.mem.order(u8, a.sort_key, b.sort_key) == .gt;
 }
 
@@ -100,21 +101,21 @@ fn loadRemembered(gpa: std.mem.Allocator, arena: std.mem.Allocator, rows: *std.A
     defer gpa.free(memory_root);
     const projects_root = try std.fs.path.join(gpa, &.{ memory_root, "projects" });
     defer gpa.free(projects_root);
-    var dir = std.fs.openDirAbsolute(projects_root, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), projects_root, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
 
     var it = dir.iterate();
-    while (try it.next()) |ent| {
+    while (try it.next(app_io.io())) |ent| {
         if (ent.kind != .directory) continue;
         const project_dir = try std.fs.path.join(gpa, &.{ projects_root, ent.name });
         defer gpa.free(project_dir);
         const entries = try agent_memory.loadDirEntries(gpa, project_dir);
         defer agent_memory.freeEntries(gpa, entries);
         if (entries.len == 0) continue;
-        const scope = try std.fmt.allocPrint(arena, "project:{s}", .{ent.name});
+        const scope = try arena.print("project:{s}", .{ent.name});
         try appendRememberedRows(arena, rows, scope, entries);
     }
 }
@@ -124,16 +125,16 @@ fn loadDigest(gpa: std.mem.Allocator, arena: std.mem.Allocator, rows: *std.Array
     defer gpa.free(memory_root);
     const daily_dir = try std.fs.path.join(gpa, &.{ memory_root, "daily" });
     defer gpa.free(daily_dir);
-    var dir = std.fs.openDirAbsolute(daily_dir, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = std.Io.Dir.openDirAbsolute(app_io.io(), daily_dir, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
 
     var it = dir.iterate();
-    while (try it.next()) |ent| {
+    while (try it.next(app_io.io())) |ent| {
         if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".json")) continue;
-        const bytes = dir.readFileAlloc(gpa, ent.name, MAX_DAILY_BYTES) catch continue;
+        const bytes = dir.readFileAlloc(app_io.io(), ent.name, gpa, .limited(MAX_DAILY_BYTES)) catch continue;
         defer gpa.free(bytes);
         const daily = std.json.parseFromSliceLeaky(digest_store.Daily, arena, bytes, .{
             .ignore_unknown_fields = true,
@@ -153,15 +154,15 @@ fn loadDigest(gpa: std.mem.Allocator, arena: std.mem.Allocator, rows: *std.Array
 fn digestDetail(arena: std.mem.Allocator, daily: digest_store.Daily) ![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     if (daily.model.len > 0) {
-        const head = try std.fmt.allocPrint(arena, "{d} sessions, {d} projects, {s}", .{ daily.sessions.len, daily.projects.len, daily.model });
+        const head = try arena.print("{d} sessions, {d} projects, {s}", .{ daily.sessions.len, daily.projects.len, daily.model });
         try out.appendSlice(arena, head);
     } else {
-        const head = try std.fmt.allocPrint(arena, "{d} sessions, {d} projects", .{ daily.sessions.len, daily.projects.len });
+        const head = try arena.print("{d} sessions, {d} projects", .{ daily.sessions.len, daily.projects.len });
         try out.appendSlice(arena, head);
     }
     const srcs = try digest_store.aggregateSources(arena, daily.sessions);
     for (srcs) |src| {
-        const part = try std.fmt.allocPrint(arena, " · {s}×{d}", .{ src.source_id, src.session_count });
+        const part = try arena.print(" · {s}×{d}", .{ src.source_id, src.session_count });
         try out.appendSlice(arena, part);
     }
     return out.items;

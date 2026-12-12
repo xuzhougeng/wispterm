@@ -1,13 +1,14 @@
+const winapi = @import("winapi.zig");
 const std = @import("std");
 
 const windows = std.os.windows;
-const kernel32 = windows.kernel32;
+const kernel32 = winapi;
 
 pub const DirectoryWatcher = struct {
     dir_handle: windows.HANDLE,
     event: windows.HANDLE,
-    overlapped: windows.OVERLAPPED,
-    buf: [4096]u8 align(@alignOf(windows.FILE_NOTIFY_INFORMATION)),
+    overlapped: winapi.OVERLAPPED,
+    buf: [4096]u8 align(@alignOf(u32)),
     active: bool,
     /// Whether the overlapped read has been issued. It is issued on the first
     /// `hasChanged`, never in `initPath`: the kernel keeps `&self.buf` and
@@ -32,9 +33,9 @@ pub const DirectoryWatcher = struct {
         const dir_handle = kernel32.CreateFileW(
             dir_path_z,
             file_list_directory,
-            windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE,
+            winapi.FILE_SHARE_READ | winapi.FILE_SHARE_WRITE | winapi.FILE_SHARE_DELETE,
             null,
-            windows.OPEN_EXISTING,
+            winapi.OPEN_EXISTING,
             file_flag_backup_semantics | file_flag_overlapped,
             null,
         );
@@ -76,8 +77,8 @@ pub const DirectoryWatcher = struct {
             self.dir_handle,
             &self.buf,
             self.buf.len,
-            windows.FALSE,
-            .{ .last_write = true, .file_name = true, .size = true },
+            0,
+            0x10 | 0x01 | 0x08, // FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NAME | SIZE
             null,
             &self.overlapped,
             null,

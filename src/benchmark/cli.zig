@@ -4,6 +4,7 @@
 //! The bench binary links ghostty-vt for the TerminalStream case; this module
 //! stays free of GUI/app dependencies.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Benchmark = @import("Benchmark.zig");
 const options_mod = @import("options.zig");
@@ -30,14 +31,16 @@ pub fn run(allocator: std.mem.Allocator, raw_args: []const []const u8) !void {
         return;
     }
     if (opts.list) {
-        try listCases(std.fs.File.stdout().deprecatedWriter());
+        var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+        try listCases(&output.interface);
         return;
     }
 
     const duration_ms: u64 = if (opts.duration_ms == 0) 1000 else opts.duration_ms;
     const mode: Benchmark.RunMode = .{ .duration = duration_ms * std.time.ns_per_ms };
 
-    const stdout = std.fs.File.stdout().deprecatedWriter();
+    var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+    const stdout = &output.interface;
     try stdout.print(
         "wispterm-bench: duration={d}ms optimize={s}\n",
         .{ duration_ms, @tagName(@import("builtin").mode) },
@@ -117,7 +120,7 @@ fn writeReport(
         .runner = "cli",
         .backend = e.backend,
         .scenarios = results,
-        .timestamp_ms = std.time.milliTimestamp(),
+        .timestamp_ms = app_io.milliTimestamp(),
     };
 
     const json = try report.formatJson(allocator, rep);
@@ -138,7 +141,7 @@ fn listCases(w: anytype) !void {
 }
 
 fn stdoutAll(s: []const u8) !void {
-    try std.fs.File.stdout().deprecatedWriter().writeAll(s);
+    try std.Io.File.stdout().writeStreamingAll(app_io.io(), s);
 }
 
 test "cli: all_cases lists terminal-stream" {

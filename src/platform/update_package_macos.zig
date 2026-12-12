@@ -38,7 +38,7 @@ fn assetNameForArch(
 ) ![]const u8 {
     if (package.platform != .macos) return error.UnsupportedReleasePackage;
     const arch_label = architectureLabel(arch) orelse return error.UnsupportedMacosArchitecture;
-    return std.fmt.bufPrint(buf, "wispterm-macos-{s}-{s}.dmg", .{ arch_label, tag_name });
+    return std.mem.print(buf, "wispterm-macos-{s}-{s}.dmg", .{ arch_label, tag_name });
 }
 
 fn matchesAssetNameForArch(

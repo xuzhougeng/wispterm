@@ -587,7 +587,7 @@ const WideGrid = struct {
     fn continuesFromPrev(_: @This(), _: usize) bool {
         return false;
     }
-    fn isSpacer(self: @This(), _: usize, col: usize) bool {
+    pub fn isSpacer(self: @This(), _: usize, col: usize) bool {
         return self.spacer[col];
     }
 };

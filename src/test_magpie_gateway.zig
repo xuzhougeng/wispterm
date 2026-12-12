@@ -1,28 +1,30 @@
 //! Opt-in probe for magpie-agents' isolated gateway test. No personal config.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const magpie = @import("assistant/profile/magpie.zig");
 const codec = @import("renderer/overlays/profile_codec.zig");
 const protocol = @import("assistant/conversation/protocol.zig");
 const http = @import("platform/http_client.zig");
 
-pub fn main() !void {
+pub fn main(context: std.process.Init) !void {
+    app_io.init(context);
     const a = std.heap.page_allocator;
-    const path = try std.process.getEnvVarOwned(a, "MAGPIE_TEST_CONFIG");
+    const path = try app_io.environ().getAlloc(a, "MAGPIE_TEST_CONFIG");
     defer a.free(path);
     const profile = magpie.loadFromPath(a, path) orelse return error.InactiveFixture;
     const api = protocol.ApiProtocol.parse(codec.aiProfileField(&profile, .protocol));
     const url = try protocol.apiEndpoint(a, codec.aiProfileField(&profile, .base_url), api);
     defer a.free(url);
-    const auth = try std.fmt.allocPrint(a, "Bearer {s}", .{codec.aiProfileField(&profile, .api_key)});
+    const auth = try a.print("Bearer {s}", .{codec.aiProfileField(&profile, .api_key)});
     defer a.free(auth);
-    const expected_vision = std.process.getEnvVarOwned(a, "MAGPIE_TEST_VISION") catch null;
+    const expected_vision = app_io.environ().getAlloc(a, "MAGPIE_TEST_VISION") catch null;
     defer if (expected_vision) |expected| a.free(expected);
     if (expected_vision) |expected| {
         if (!std.mem.eql(u8, expected, codec.aiProfileField(&profile, .vision))) return error.UnexpectedVisionSetting;
     }
     // Stands in for `/effort` or the header chip: a level the model lists
     // replaces the default for this request; any other level is refused.
-    const requested_effort = std.process.getEnvVarOwned(a, "MAGPIE_TEST_REASONING_EFFORT") catch null;
+    const requested_effort = app_io.environ().getAlloc(a, "MAGPIE_TEST_REASONING_EFFORT") catch null;
     defer if (requested_effort) |requested| a.free(requested);
     var effort = codec.aiProfileField(&profile, .reasoning_effort);
     if (requested_effort) |requested| {

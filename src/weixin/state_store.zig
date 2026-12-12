@@ -1,5 +1,6 @@
 //! Persists the WeChat direct binding to a 0600 JSON file. Secrets never go in
 //! config; they live here in the app state dir.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
 const types = @import("types.zig");
@@ -42,7 +43,7 @@ pub fn load(allocator: std.mem.Allocator, path: []const u8) !Loaded {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
 
-    const data = std.fs.cwd().readFileAlloc(arena.allocator(), path, 1 << 20) catch |err| switch (err) {
+    const data = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena.allocator(), .limited(1 << 20)) catch |err| switch (err) {
         error.FileNotFound => return .{ .arena = arena, .binding = .{} },
         else => return err,
     };
@@ -68,20 +69,20 @@ pub fn load(allocator: std.mem.Allocator, path: []const u8) !Loaded {
 }
 
 fn renameCorrupt(allocator: std.mem.Allocator, path: []const u8) void {
-    const corrupt = std.fmt.allocPrint(allocator, "{s}.corrupt-{d}", .{ path, std.time.milliTimestamp() }) catch return;
+    const corrupt = allocator.print("{s}.corrupt-{d}", .{ path, app_io.milliTimestamp() }) catch return;
     defer allocator.free(corrupt);
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.renameAbsolute(path, corrupt) catch {
-            std.fs.cwd().rename(path, corrupt) catch {};
+        std.Io.Dir.renameAbsolute(path, corrupt, app_io.io()) catch {
+            std.Io.Dir.cwd().rename(path, .cwd(), corrupt, app_io.io()) catch {};
         };
     } else {
-        std.fs.cwd().rename(path, corrupt) catch {};
+        std.Io.Dir.cwd().rename(path, .cwd(), corrupt, app_io.io()) catch {};
     }
 }
 
 test "round-trips binding through a file" {
     const tmp_path = "zig-cache-tmp-weixin-state.json";
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(app_io.io(), tmp_path) catch {};
 
     try save(std.testing.allocator, tmp_path, .{
         .bot_token = "tok-123",
@@ -108,26 +109,26 @@ test "load returns empty binding when file is absent" {
 test "load renames corrupt binding and returns empty" {
     const allocator = std.testing.allocator;
     const dir_name = "zig-cache-tmp-weixin-corrupt";
-    std.fs.cwd().deleteTree(dir_name) catch {};
-    defer std.fs.cwd().deleteTree(dir_name) catch {};
-    try std.fs.cwd().makePath(dir_name);
+    std.Io.Dir.cwd().deleteTree(app_io.io(), dir_name) catch {};
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), dir_name) catch {};
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir_name);
 
     const path = try std.fs.path.join(allocator, &.{ dir_name, "weixin.json" });
     defer allocator.free(path);
 
-    try std.fs.cwd().writeFile(.{ .sub_path = path, .data = "{ broken" });
+    try std.Io.Dir.cwd().writeFile(app_io.io(), .{ .sub_path = path, .data = "{ broken" });
 
     var loaded = try load(allocator, path);
     defer loaded.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 0), loaded.binding.bot_token.len);
 
-    try std.testing.expectError(error.FileNotFound, std.fs.cwd().access(path, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(app_io.io(), path, .{}));
 
     var found_corrupt = false;
-    var dir = try std.fs.cwd().openDir(dir_name, .{ .iterate = true });
-    defer dir.close();
+    var dir = try std.Io.Dir.cwd().openDir(app_io.io(), dir_name, .{ .iterate = true });
+    defer dir.close(app_io.io());
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (std.mem.startsWith(u8, entry.name, "weixin.json.corrupt-")) {
             found_corrupt = true;
             break;

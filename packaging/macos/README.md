@@ -32,7 +32,7 @@ Set these environment variables before running the same build step:
 ```sh
 export WISPTERM_MACOS_SIGN_IDENTITY="Developer ID Application: Example, Inc. (TEAMID)"
 export WISPTERM_MACOS_NOTARY_PROFILE="wispterm-notarytool"
-zig build macos-dist -Dtarget=aarch64-macos -Doptimize=ReleaseFast
+zig build macos-dist -Dtarget=aarch64-macos -Doptimize=fast
 ```
 
 Create the notarytool profile outside the repo:

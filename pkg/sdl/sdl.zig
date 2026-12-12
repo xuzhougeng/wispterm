@@ -1,3 +1,1 @@
-pub const c = @cImport({
-    @cInclude("SDL3/SDL.h");
-});
+pub const c = @import("sdl_c");

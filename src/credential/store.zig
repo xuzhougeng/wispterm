@@ -8,6 +8,7 @@
 //!
 //! The first version of this store was plain `name = secret` lines; such a
 //! file is encrypted in place the first time it is loaded.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_dirs = @import("../platform/dirs.zig");
@@ -105,7 +106,7 @@ fn sealWithKey(allocator: std.mem.Allocator, key: vault_key.Key, plaintext: []co
     const raw = try allocator.alloc(u8, Aead.nonce_length + plaintext.len + Aead.tag_length);
     defer allocator.free(raw);
     const nonce = raw[0..Aead.nonce_length];
-    std.crypto.random.bytes(nonce);
+    app_io.io().random(nonce);
     const ciphertext = raw[Aead.nonce_length..][0..plaintext.len];
     const tag = raw[Aead.nonce_length + plaintext.len ..][0..Aead.tag_length];
     Aead.encrypt(ciphertext, tag, plaintext, "", nonce.*, key);
@@ -195,7 +196,7 @@ pub fn load(allocator: std.mem.Allocator) !Vault {
     if (builtin.is_test) return Vault.init(allocator);
     const p = try path(allocator);
     defer allocator.free(p);
-    const content = std.fs.cwd().readFileAlloc(allocator, p, MAX_BYTES) catch |err| switch (err) {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), p, allocator, .limited(MAX_BYTES)) catch |err| switch (err) {
         error.FileNotFound => return Vault.init(allocator),
         else => return err,
     };
@@ -221,7 +222,7 @@ pub fn fileFingerprint(allocator: std.mem.Allocator) Fingerprint {
     if (builtin.is_test) return out;
     const p = path(allocator) catch return out;
     defer allocator.free(p);
-    const content = std.fs.cwd().readFileAlloc(allocator, p, MAX_BYTES) catch return out;
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), p, allocator, .limited(MAX_BYTES)) catch return out;
     defer allocator.free(content);
     std.crypto.hash.sha2.Sha256.hash(content, &out, .{});
     return out;
@@ -234,7 +235,7 @@ pub fn save(allocator: std.mem.Allocator, entries: []const Entry) !void {
     const json = try serialize(allocator, entries);
     defer allocator.free(json);
     try platform_atomic_file.writeFileReplaceSafeWithOptions(p, json, .{
-        .mode = if (builtin.os.tag == .windows) std.fs.File.default_mode else 0o600,
+        .mode = if (builtin.os.tag == .windows) 0o666 else 0o600,
     });
 }
 

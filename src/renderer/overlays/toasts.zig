@@ -234,7 +234,7 @@ test "update prompt state clears URL when new prompt omits one" {
 
 test "text toast truncates stored text to fixed buffer" {
     var toast: TextToast = .{};
-    const long_message = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789--" ** 3;
+    const long_message = @import("../../test_data.zig").repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789--", 3);
 
     toast.show(long_message, 5000, COPY_TOAST_DURATION_MS);
 
@@ -245,12 +245,12 @@ test "text toast truncates stored text to fixed buffer" {
 test "toasts truncate on a UTF-8 boundary" {
     var toast: TextToast = .{};
     // 54 three-byte characters = 162 bytes; the buffer holds 160.
-    toast.show("\u{5df2}" ** 54, 0, 1000);
+    toast.show(@import("../../test_data.zig").repeat("\u{5df2}", 54), 0, 1000);
     const shown = toast.text().?;
     try std.testing.expectEqual(@as(usize, 159), shown.len);
     try std.testing.expect(std.unicode.utf8ValidateSlice(shown));
 
     var transfer: TransferToast = .{};
-    transfer.show(.download, .in_progress, "\u{6587}" ** 80, 0, 1000);
+    transfer.show(.download, .in_progress, @import("../../test_data.zig").repeat("\u{6587}", 80), 0, 1000);
     try std.testing.expect(std.unicode.utf8ValidateSlice(transfer.text().?));
 }

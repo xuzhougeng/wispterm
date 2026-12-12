@@ -11,6 +11,7 @@
 //! Do NOT put tests here that can live in test_fast.zig (no libc needed) or
 //! test_main.zig (full app graph, Windows/macOS CI).
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 // Suppress unused build_options import expected by some imported modules.
 pub const build_options = @import("build_options");
@@ -35,7 +36,7 @@ test "pdf_render_linux rasterizes a generated two-page PDF via poppler" {
     const alloc = std.testing.allocator;
 
     // Skip cleanly on hosts without poppler-utils.
-    const probe = std.process.Child.run(.{ .allocator = alloc, .argv = &.{ "pdftoppm", "-v" } }) catch return error.SkipZigTest;
+    const probe = std.process.run(alloc, app_io.io(), .{ .argv = &.{ "pdftoppm", "-v" } }) catch return error.SkipZigTest;
     alloc.free(probe.stdout);
     alloc.free(probe.stderr);
 
@@ -107,21 +108,21 @@ test "skill_local_fs aggHashHex matches the POSIX find|sha256sum recipe byte-for
     defer tmp.cleanup();
     // A skill dir with a top-level file, nested files, and a dotfile — exercises
     // bytewise path sorting and recursion, exactly what the shell pipeline sees.
-    try tmp.dir.makePath("skill/refs");
-    try tmp.dir.writeFile(.{ .sub_path = "skill/SKILL.md", .data = "# title\nbody\n" });
-    try tmp.dir.writeFile(.{ .sub_path = "skill/z.txt", .data = "zzz" });
-    try tmp.dir.writeFile(.{ .sub_path = "skill/refs/a.md", .data = "alpha" });
-    try tmp.dir.writeFile(.{ .sub_path = "skill/refs/b.md", .data = "beta\n" });
-    try tmp.dir.writeFile(.{ .sub_path = "skill/.keep", .data = "" });
+    try tmp.dir.createDirPath(app_io.io(), "skill/refs");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "skill/SKILL.md", .data = "# title\nbody\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "skill/z.txt", .data = "zzz" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "skill/refs/a.md", .data = "alpha" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "skill/refs/b.md", .data = "beta\n" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "skill/.keep", .data = "" });
     // A whitespace name: default `xargs` word-splits it, so the shell drops it
     // from the aggregate — the native scan must drop it too (parity).
-    try tmp.dir.writeFile(.{ .sub_path = "skill/a b.txt", .data = "ws" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "skill/a b.txt", .data = "ws" });
 
-    const skill_abs = try tmp.dir.realpathAlloc(a, "skill");
+    const skill_abs = try tmp.dir.realPathFileAlloc(app_io.io(), "skill", a);
     defer a.free(skill_abs);
 
     // Run the exact recipe the scan command uses for a skill_md target dir.
-    const script = try std.fmt.allocPrint(a,
+    const script = try a.print(
         \\HASHCMD="";
         \\if command -v sha256sum >/dev/null 2>&1; then HASHCMD="sha256sum";
         \\elif command -v shasum >/dev/null 2>&1; then HASHCMD="shasum -a 256"; fi;
@@ -131,20 +132,20 @@ test "skill_local_fs aggHashHex matches the POSIX find|sha256sum recipe byte-for
     defer a.free(script);
 
     const argv = [_][]const u8{ "sh", "-c", script };
-    var child = std.process.Child.init(&argv, a);
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &argv };
+    spawn_options.stdout = .pipe;
+    spawn_options.stderr = .ignore;
+    var child = try std.process.spawn(app_io.io(), spawn_options);
     const stdout = child.stdout.?;
-    const raw = try stdout.readToEndAlloc(a, 4096);
+    const raw = try app_io.readToEndAlloc(stdout, a, 4096);
     defer a.free(raw);
-    _ = child.wait() catch {};
+    _ = child.wait(app_io.io()) catch {};
 
     const shell_hex = std.mem.trim(u8, raw, " \t\r\n");
     if (std.mem.eql(u8, shell_hex, "NOHASH")) return error.SkipZigTest; // no hash tool
 
-    var dir = try tmp.dir.openDir("skill", .{ .iterate = true });
-    defer dir.close();
+    var dir = try tmp.dir.openDir(app_io.io(), "skill", .{ .iterate = true });
+    defer dir.close(app_io.io());
     const native = try skill_local_fs.aggHashHex(a, dir);
 
     try std.testing.expectEqualStrings(shell_hex, &native);

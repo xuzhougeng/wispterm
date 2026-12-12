@@ -980,6 +980,9 @@ background-opacity = 0.18
 background-image-mode = fill
 # Keep the toolbar buttons drawn so the pixel checks see them without hovering.
 window-show-toolbar = always
+# The fixture double-clicks rows in the 240 px left panel and measures
+# Copilot opening independently on the right. Pin that layout explicitly.
+file-explorer-position = left
 "@ | Set-Content -LiteralPath $configPath -Encoding UTF8
 
 $oldAppData = $env:APPDATA

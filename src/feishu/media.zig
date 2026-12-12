@@ -3,6 +3,7 @@
 //! Security: token 不打印、不记录。
 //! 上传依赖 multipart/form-data；核心编码抽为纯函数 buildMultipart 以便离线测试。
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 
@@ -105,9 +106,9 @@ pub fn uploadImage(alloc: std.mem.Allocator, token: []const u8, image_bytes: []c
     const mp = try buildMultipart(a, &parts);
     // mp is arena-owned, no manual free needed
 
-    const ct = try std.fmt.allocPrint(a, "multipart/form-data; boundary={s}", .{mp.boundary});
+    const ct = try a.print("multipart/form-data; boundary={s}", .{mp.boundary});
 
-    const url = try std.fmt.allocPrint(a, "{s}/open-apis/im/v1/images", .{types.apiBase()});
+    const url = try a.print("{s}/open-apis/im/v1/images", .{types.apiBase()});
     const resp_bytes = try httpsPostMultipart(alloc, a, url, token, mp.body, ct);
 
     const Resp = struct {
@@ -151,9 +152,9 @@ pub fn uploadFile(
     };
     const mp = try buildMultipart(a, &parts);
 
-    const ct = try std.fmt.allocPrint(a, "multipart/form-data; boundary={s}", .{mp.boundary});
+    const ct = try a.print("multipart/form-data; boundary={s}", .{mp.boundary});
 
-    const url = try std.fmt.allocPrint(a, "{s}/open-apis/im/v1/files", .{types.apiBase()});
+    const url = try a.print("{s}/open-apis/im/v1/files", .{types.apiBase()});
     const resp_bytes = try httpsPostMultipart(alloc, a, url, token, mp.body, ct);
 
     const Resp = struct {
@@ -198,8 +199,7 @@ pub fn downloadResource(
         .image => "image",
         .file => "file",
     };
-    const url = try std.fmt.allocPrint(
-        a,
+    const url = try a.print(
         "{s}/open-apis/im/v1/messages/{s}/resources/{s}?type={s}",
         .{ types.apiBase(), message_id, file_key, kind_str },
     );
@@ -222,11 +222,11 @@ fn httpsPostMultipart(
     body: []const u8,
     content_type: []const u8,
 ) ![]u8 {
-    var client: std.http.Client = .{ .allocator = client_alloc };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = client_alloc };
     defer client.deinit();
 
     // Build "Bearer <token>" in arena; never store or print token itself.
-    const auth = try std.fmt.allocPrint(resp_arena, "Bearer {s}", .{token});
+    const auth = try resp_arena.print("Bearer {s}", .{token});
 
     var out: std.Io.Writer.Allocating = .init(resp_arena);
     const response = try client.fetch(.{
@@ -254,10 +254,10 @@ fn httpsGetWithBearer(
     url: []const u8,
     token: []const u8,
 ) ![]u8 {
-    var client: std.http.Client = .{ .allocator = client_alloc };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = client_alloc };
     defer client.deinit();
 
-    const auth = try std.fmt.allocPrint(resp_arena, "Bearer {s}", .{token});
+    const auth = try resp_arena.print("Bearer {s}", .{token});
 
     var out: std.Io.Writer.Allocating = .init(resp_arena);
     const response = try client.fetch(.{
@@ -302,7 +302,7 @@ test "buildMultipart: single text field" {
     // field value present
     try std.testing.expect(std.mem.indexOf(u8, body, "message") != null);
     // terminator
-    const terminator = try std.fmt.allocPrint(std.testing.allocator, "--{s}--\r\n", .{bnd});
+    const terminator = try std.testing.allocator.print("--{s}--\r\n", .{bnd});
     defer std.testing.allocator.free(terminator);
     try std.testing.expect(std.mem.indexOf(u8, body, terminator) != null);
 }
@@ -321,7 +321,7 @@ test "buildMultipart: binary part with filename" {
 
     // Both part separators present (2 parts = 2 --boundary lines before terminator)
     var count: usize = 0;
-    const delim = try std.fmt.allocPrint(std.testing.allocator, "--{s}\r\n", .{bnd});
+    const delim = try std.testing.allocator.print("--{s}\r\n", .{bnd});
     defer std.testing.allocator.free(delim);
     var search = body;
     while (std.mem.indexOf(u8, search, delim)) |idx| {
@@ -339,7 +339,7 @@ test "buildMultipart: binary part with filename" {
     // binary bytes survive verbatim
     try std.testing.expect(std.mem.indexOf(u8, body, binary_data) != null);
     // terminator
-    const terminator = try std.fmt.allocPrint(std.testing.allocator, "--{s}--\r\n", .{bnd});
+    const terminator = try std.testing.allocator.print("--{s}--\r\n", .{bnd});
     defer std.testing.allocator.free(terminator);
     try std.testing.expect(std.mem.endsWith(u8, body, terminator));
 }

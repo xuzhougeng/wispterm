@@ -1,4 +1,5 @@
 //! Bounded, cancellable ICMP probe through the operating system's ping tool.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const process_runner = @import("../process_runner.zig");
@@ -42,7 +43,7 @@ pub fn parseReply(output: []const u8) ?Sample {
 pub fn probe(allocator: std.mem.Allocator, host: []const u8, cancel: *const process_runner.CancelToken) Result {
     if (!validHost(host)) return .unavailable;
     if (cancel.isCancelled()) return .cancelled;
-    var env = std.process.getEnvMap(allocator) catch return .unavailable;
+    var env = app_io.environ().createMap(allocator) catch return .unavailable;
     defer env.deinit();
     env.put("LC_ALL", "C") catch return .unavailable;
     const argv: []const []const u8 = switch (builtin.os.tag) {

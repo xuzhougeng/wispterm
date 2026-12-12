@@ -496,7 +496,7 @@ pub const Session = struct {
         if (id_end == line.len) return null;
         const id = std.fmt.parseInt(usize, line[1..id_end], 10) catch return null;
 
-        const rest = std.mem.trimLeft(u8, line[id_end..], " \r\t");
+        const rest = std.mem.trimStart(u8, line[id_end..], " \r\t");
         const cmd = lastTokenBefore(rest, rest.len) orelse return null;
         const path = std.mem.trim(u8, rest[0..cmd.start], " \r\t");
         if (path.len == 0) return null;
@@ -621,7 +621,7 @@ pub const Session = struct {
 
     fn appendPrivateMode(self: *Session, out: *std.ArrayListUnmanaged(u8), mode: usize, enabled: bool) Allocator.Error!void {
         var buf: [32]u8 = undefined;
-        const seq = std.fmt.bufPrint(&buf, "\x1b[?{d}{c}", .{ mode, @as(u8, if (enabled) 'h' else 'l') }) catch unreachable;
+        const seq = std.mem.print(&buf, "\x1b[?{d}{c}", .{ mode, @as(u8, if (enabled) 'h' else 'l') }) catch unreachable;
         try out.appendSlice(self.alloc, seq);
     }
 
@@ -632,7 +632,7 @@ pub const Session = struct {
         y: usize,
     ) Allocator.Error!void {
         var buf: [48]u8 = undefined;
-        const seq = std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ y + 1, x + 1 }) catch unreachable;
+        const seq = std.mem.print(&buf, "\x1b[{d};{d}H", .{ y + 1, x + 1 }) catch unreachable;
         try out.appendSlice(self.alloc, seq);
     }
 
@@ -666,7 +666,7 @@ pub const Session = struct {
         if (parsed.scroll_top) |top| {
             if (parsed.scroll_bottom) |bottom| {
                 var buf: [48]u8 = undefined;
-                const seq = std.fmt.bufPrint(&buf, "\x1b[{d};{d}r", .{ top + 1, bottom + 1 }) catch unreachable;
+                const seq = std.mem.print(&buf, "\x1b[{d};{d}r", .{ top + 1, bottom + 1 }) catch unreachable;
                 try out.appendSlice(self.alloc, seq);
             }
         }
@@ -677,7 +677,7 @@ pub const Session = struct {
             while (it.next()) |field| {
                 const col = parseOptionalInt(field) orelse continue;
                 var buf: [32]u8 = undefined;
-                const seq = std.fmt.bufPrint(&buf, "\x1b[{d}G\x1bH", .{col + 1}) catch unreachable;
+                const seq = std.mem.print(&buf, "\x1b[{d}G\x1bH", .{col + 1}) catch unreachable;
                 try out.appendSlice(self.alloc, seq);
             }
         }
@@ -692,7 +692,7 @@ pub const Session = struct {
             };
             if (style) |value| {
                 var buf: [16]u8 = undefined;
-                const seq = std.fmt.bufPrint(&buf, "\x1b[{d} q", .{value}) catch unreachable;
+                const seq = std.mem.print(&buf, "\x1b[{d} q", .{value}) catch unreachable;
                 try out.appendSlice(self.alloc, seq);
             }
         }
@@ -832,9 +832,9 @@ pub const Session = struct {
     fn capturePaneScreen(self: *Session, pane_id: usize, screen: CaptureScreen, saved_grid: bool) Allocator.Error!void {
         var buf: [64]u8 = undefined;
         const s = if (saved_grid)
-            std.fmt.bufPrint(&buf, "capture-pane -p -e -q -a -t %{d}\n", .{pane_id}) catch unreachable
+            std.mem.print(&buf, "capture-pane -p -e -q -a -t %{d}\n", .{pane_id}) catch unreachable
         else
-            std.fmt.bufPrint(&buf, "capture-pane -p -e -q -t %{d}\n", .{pane_id}) catch unreachable;
+            std.mem.print(&buf, "capture-pane -p -e -q -t %{d}\n", .{pane_id}) catch unreachable;
         try self.enqueueCommand(s, .{ .capture = .{ .pane_id = pane_id, .screen = screen } });
     }
 
@@ -878,8 +878,7 @@ pub const Session = struct {
         }
         errdefer self.removePendingPaneState(pane_id);
 
-        const command = try std.fmt.allocPrint(
-            self.alloc,
+        const command = try self.alloc.print(
             "display-message -p -t %{d} -F \"{s}\"\n",
             .{ pane_id, pane_state_format },
         );
@@ -902,7 +901,7 @@ pub const Session = struct {
 
     fn enqueueResize(self: *Session) Allocator.Error!void {
         var buf: [64]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "refresh-client -C {d}x{d}\n", .{ self.cols, self.rows }) catch unreachable;
+        const s = std.mem.print(&buf, "refresh-client -C {d}x{d}\n", .{ self.cols, self.rows }) catch unreachable;
         try self.enqueueCommand(s, .ignore);
     }
 
@@ -916,7 +915,7 @@ pub const Session = struct {
         errdefer self.cmds.items.len = old_len;
 
         var head: [48]u8 = undefined;
-        const h = std.fmt.bufPrint(&head, "send-keys -t %{d}", .{pane_id}) catch unreachable;
+        const h = std.mem.print(&head, "send-keys -t %{d}", .{pane_id}) catch unreachable;
         try self.cmds.appendSlice(self.alloc, h);
 
         var i: usize = 0;
@@ -933,7 +932,7 @@ pub const Session = struct {
                 }
             }
             var hb: [16]u8 = undefined;
-            const hs = std.fmt.bufPrint(&hb, " 0x{x}", .{codepoint}) catch unreachable;
+            const hs = std.mem.print(&hb, " 0x{x}", .{codepoint}) catch unreachable;
             try self.cmds.appendSlice(self.alloc, hs);
             i += advance;
         }
@@ -947,7 +946,7 @@ pub const Session = struct {
             .vertical => "-v",
         };
         var buf: [48]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "split-window {s} -t %{d}\n", .{ flag, pane_id }) catch unreachable;
+        const s = std.mem.print(&buf, "split-window {s} -t %{d}\n", .{ flag, pane_id }) catch unreachable;
         try self.enqueueCommand(s, .ignore);
     }
 
@@ -957,13 +956,13 @@ pub const Session = struct {
 
     pub fn killWindow(self: *Session, id: usize) Allocator.Error!void {
         var buf: [48]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "kill-window -t @{d}\n", .{id}) catch unreachable;
+        const s = std.mem.print(&buf, "kill-window -t @{d}\n", .{id}) catch unreachable;
         try self.enqueueCommand(s, .ignore);
     }
 
     pub fn killPane(self: *Session, pane_id: usize) Allocator.Error!void {
         var buf: [48]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "kill-pane -t %{d}\n", .{pane_id}) catch unreachable;
+        const s = std.mem.print(&buf, "kill-pane -t %{d}\n", .{pane_id}) catch unreachable;
         try self.enqueueCommand(s, .ignore);
     }
 };
@@ -1015,11 +1014,11 @@ fn parseWhitespaceWindowListLine(line: []const u8) ?WindowListLine {
     const sp1 = std.mem.indexOfScalar(u8, line, ' ') orelse return null;
     const id = std.fmt.parseInt(usize, line[1..sp1], 10) catch return null;
 
-    const rest1 = std.mem.trimLeft(u8, line[sp1 + 1 ..], " ");
+    const rest1 = std.mem.trimStart(u8, line[sp1 + 1 ..], " ");
     const sp2 = std.mem.indexOfScalar(u8, rest1, ' ') orelse return null;
     const active = std.mem.eql(u8, rest1[0..sp2], "1");
 
-    const rest2 = std.mem.trimLeft(u8, rest1[sp2 + 1 ..], " ");
+    const rest2 = std.mem.trimStart(u8, rest1[sp2 + 1 ..], " ");
     const sp3 = std.mem.indexOfScalar(u8, rest2, ' ');
     const layout_str = if (sp3) |idx| rest2[0..idx] else rest2;
     if (layout_str.len == 0) return null;
@@ -1027,7 +1026,7 @@ fn parseWhitespaceWindowListLine(line: []const u8) ?WindowListLine {
         .id = id,
         .active = active,
         .layout_str = layout_str,
-        .name = if (sp3) |idx| std.mem.trimLeft(u8, rest2[idx + 1 ..], " ") else null,
+        .name = if (sp3) |idx| std.mem.trimStart(u8, rest2[idx + 1 ..], " ") else null,
     };
 }
 

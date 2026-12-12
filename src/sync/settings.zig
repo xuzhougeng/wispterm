@@ -9,6 +9,7 @@
 //!   drive (sync/merge.zig), no payloads or secrets.
 //!
 //! Every function takes the state directory explicitly so tests use a temp dir.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const crypto = @import("crypto.zig");
@@ -122,7 +123,7 @@ pub fn load(allocator: std.mem.Allocator, dir: []const u8) !Loaded {
     errdefer loaded.deinit();
     const a = loaded.arena.allocator();
     const p = try std.fs.path.join(a, &.{ dir, SETTINGS_BASENAME });
-    const bytes = std.fs.cwd().readFileAlloc(a, p, MAX_STATE_BYTES) catch |err| switch (err) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), p, a, .limited(MAX_STATE_BYTES)) catch |err| switch (err) {
         error.FileNotFound => return loaded,
         else => return err,
     };
@@ -139,27 +140,27 @@ pub fn save(allocator: std.mem.Allocator, dir: []const u8, value: Settings) !voi
 /// Forget this computer's sync setup (settings, sealed secrets, bases). The
 /// drive is not touched.
 pub fn forget(dir: []const u8) void {
-    std.fs.cwd().deleteTree(dir) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), dir) catch {};
 }
 
 fn writeStateFile(allocator: std.mem.Allocator, dir: []const u8, basename: []const u8, data: []const u8) !void {
-    try std.fs.cwd().makePath(dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
     const p = try std.fs.path.join(allocator, &.{ dir, basename });
     defer allocator.free(p);
     try platform_atomic_file.writeFileReplaceSafeWithOptions(p, data, .{
-        .mode = if (builtin.os.tag == .windows) std.fs.File.default_mode else 0o600,
+        .mode = if (builtin.os.tag == .windows) 0o666 else 0o600,
     });
 }
 
 fn baseBasename(buf: []u8, kind: Kind) []const u8 {
-    return std.fmt.bufPrint(buf, "base-{s}.json", .{@tagName(kind)}) catch unreachable;
+    return std.mem.print(buf, "base-{s}.json", .{@tagName(kind)}) catch unreachable;
 }
 
 /// The kind's base; missing or unreadable = empty (first sync).
 pub fn loadBase(arena: std.mem.Allocator, dir: []const u8, kind: Kind) merge.Base {
     var name_buf: [64]u8 = undefined;
     const p = std.fs.path.join(arena, &.{ dir, baseBasename(&name_buf, kind) }) catch return .{};
-    const bytes = std.fs.cwd().readFileAlloc(arena, p, MAX_STATE_BYTES) catch return .{};
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), p, arena, .limited(MAX_STATE_BYTES)) catch return .{};
     return merge.parseBase(arena, bytes) catch .{};
 }
 
@@ -175,7 +176,7 @@ pub fn clearBases(allocator: std.mem.Allocator, dir: []const u8) void {
         var name_buf: [64]u8 = undefined;
         const p = std.fs.path.join(allocator, &.{ dir, baseBasename(&name_buf, kind) }) catch continue;
         defer allocator.free(p);
-        std.fs.cwd().deleteFile(p) catch {};
+        std.Io.Dir.cwd().deleteFile(app_io.io(), p) catch {};
     }
 }
 
@@ -224,7 +225,7 @@ test "sync settings round-trip and keep secrets sealed" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir);
 
     {
@@ -247,7 +248,7 @@ test "sync settings round-trip and keep secrets sealed" {
         .key_sealed = sealed_key,
         .key_salt = "c2FsdA==",
     });
-    const raw = try tmp.dir.readFileAlloc(allocator, "settings.json", 1 << 20);
+    const raw = try tmp.dir.readFileAlloc(app_io.io(), "settings.json", allocator, .limited(1 << 20));
     defer allocator.free(raw);
     try std.testing.expect(std.mem.indexOf(u8, raw, "app-password") == null);
 
@@ -266,7 +267,7 @@ test "sync settings bases are per kind and default to empty" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();

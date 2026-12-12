@@ -126,8 +126,8 @@ pub const Session = struct {
     pub fn cycleFocus(self: *Session, delta: isize) void {
         if (delta == 0) return;
         const n: isize = @intCast(std.meta.tags(Focus).len);
-        const cur: isize = @intCast(@intFromEnum(self.focus));
-        self.focus = @enumFromInt(@as(usize, @intCast(@mod(cur + delta, n))));
+        const cur: isize = @intCast(@backingInt(self.focus));
+        self.focus = @fromBackingInt(@intCast(@as(usize, @intCast(@mod(cur + delta, n)))));
     }
 
     pub fn moveSelection(self: *Session, delta: isize) void {
@@ -373,7 +373,7 @@ pub fn formatDateKey(key: DateKey, buf: []u8) []const u8 {
     const year = key / 10000;
     const month = (key / 100) % 100;
     const day = key % 100;
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ year, month, day }) catch buf[0..0];
+    return std.mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ year, month, day }) catch buf[0..0];
 }
 
 pub fn formatPreview(allocator: std.mem.Allocator, record: agent_history.SessionRecord) ![]u8 {

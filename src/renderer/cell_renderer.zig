@@ -185,7 +185,7 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
         var dirty_row_idx: usize = 0;
         while (dirty_it.next()) |row_pin| : (dirty_row_idx += 1) {
             const rac = row_pin.rowAndCell();
-            if (rac.row.dirty or row_pin.node.data.dirty) {
+            if (rac.row.dirty or row_pin.node.page().dirty) {
                 if (!snapshot_rows_only) dirty_row_start = dirty_row_idx;
                 snapshot_rows_only = true;
                 dirty_row_end = dirty_row_idx + 1;
@@ -274,7 +274,7 @@ pub fn updateTerminalCells(rend: *Renderer, terminal: *ghostty_vt.Terminal) bool
             // must be cleared too, as Ghostty's render state does; left set,
             // every later frame re-snapshotted the whole page and reported
             // full damage.
-            row_pin.node.data.dirty = false;
+            row_pin.node.page().dirty = false;
         }
     }
 
@@ -698,9 +698,9 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
     );
     var row_idx: usize = 0;
     while (row_it.next()) |row_pin| {
-        const p = &row_pin.node.data;
+        const p = row_pin.node.page();
         const rac = row_pin.rowAndCell();
-        if (!snapshot_all and !rac.row.dirty and !row_pin.node.data.dirty) {
+        if (!snapshot_all and !rac.row.dirty and !row_pin.node.page().dirty) {
             row_idx += 1;
             continue;
         }
@@ -714,7 +714,7 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
             var bg_color: ?[3]f32 = null;
 
             switch (cell.content_tag) {
-                .bg_color_palette => bg_color = font.indexToRgb(cell.content.color_palette),
+                .bg_color_palette => bg_color = font.indexToRgb(cell.content.color_palette.data),
                 .bg_color_rgb => {
                     const rgb = cell.content.color_rgb;
                     bg_color = .{
@@ -730,7 +730,7 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
             if (cell.hasStyling()) {
                 const style = p.styles.get(p.memory, cell.style_id);
                 inverse = style.flags.inverse;
-                switch (style.fg_color) {
+                switch (style.fg_color.value()) {
                     .none => {},
                     .palette => |idx| fg_color = font.indexToRgb(idx),
                     .rgb => |rgb| fg_color = .{
@@ -739,7 +739,7 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
                         @as(f32, @floatFromInt(rgb.b)) / 255.0,
                     },
                 }
-                switch (style.bg_color) {
+                switch (style.bg_color.value()) {
                     .none => {},
                     .palette => |idx| bg_color = font.indexToRgb(idx),
                     .rgb => |rgb| bg_color = .{
@@ -764,7 +764,7 @@ fn snapshotCells(rend: *Renderer, terminal: *ghostty_vt.Terminal, snapshot_all: 
                     .codepoint = cell.codepoint(),
                     .fg = fg_color,
                     .bg = bg_color,
-                    .wide = @enumFromInt(@intFromEnum(cell.wide)),
+                    .wide = @fromBackingInt(@backingInt(cell.wide)),
                 };
 
                 // Store grapheme cluster data for multi-codepoint sequences

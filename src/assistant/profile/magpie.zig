@@ -1,4 +1,5 @@
 //! Read-only Magpie connection. Kept outside native settings and ai_profiles.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const dirs = @import("../../platform/dirs.zig");
@@ -43,7 +44,7 @@ pub fn load(allocator: std.mem.Allocator) ?codec.AiProfile {
 }
 
 pub fn loadFromPath(allocator: std.mem.Allocator, path: []const u8) ?codec.AiProfile {
-    const content = std.fs.cwd().readFileAlloc(allocator, path, max_file_bytes) catch return null;
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(max_file_bytes)) catch return null;
     defer allocator.free(content);
     return parse(allocator, content);
 }
@@ -109,7 +110,7 @@ pub fn parse(allocator: std.mem.Allocator, content: []const u8) ?codec.AiProfile
     // input window to truncate output or silently discard conversation history.
     profile.context_window = context_limit;
     var tokens_buf: [16]u8 = undefined;
-    codec.setProfileDefault(&profile, .max_tokens, std.fmt.bufPrint(&tokens_buf, "{d}", .{max_tokens}) catch unreachable);
+    codec.setProfileDefault(&profile, .max_tokens, std.mem.print(&tokens_buf, "{d}", .{max_tokens}) catch unreachable);
     // The gateway can route to image-capable models; a missing capability field
     // must not disable image attachment for every Magpie profile.
     const vision = switch (c.vision) {
@@ -176,7 +177,7 @@ pub fn append(profile: codec.AiProfile, out: []codec.AiProfile, count: usize) us
         }
         if (!collision) return count + 1;
         suffix += 1;
-        codec.setProfileDefault(&out[count], .name, std.fmt.bufPrint(&name_buf, "Magpie ({d})", .{suffix}) catch unreachable);
+        codec.setProfileDefault(&out[count], .name, std.mem.print(&name_buf, "Magpie ({d})", .{suffix}) catch unreachable);
     }
 }
 
@@ -211,18 +212,18 @@ test "Magpie connect switch disconnect reads a file without changing personal pr
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir);
     const path = try std.fs.path.join(a, &.{ dir, "magpie.json" });
     defer a.free(path);
     try std.testing.expect(loadFromPath(a, path) == null);
-    var profiles: [3]codec.AiProfile = .{codec.AiProfile{}} ** 3;
+    var profiles: [3]codec.AiProfile = @splat(codec.AiProfile{});
     codec.setProfileDefault(&profiles[0], .name, "Magpie");
     codec.setProfileDefault(&profiles[0], .model, "personal");
     for ([_][]const u8{ "p/first", "p/second" }) |model| {
-        const content = try std.fmt.allocPrint(a, "{{\"baseURL\":\"http://localhost:3425/v1\",\"apiKey\":\"test-key\",\"model\":\"{s}\"}}", .{model});
+        const content = try a.print("{{\"baseURL\":\"http://localhost:3425/v1\",\"apiKey\":\"test-key\",\"model\":\"{s}\"}}", .{model});
         defer a.free(content);
-        try tmp.dir.writeFile(.{ .sub_path = "magpie.json", .data = content });
+        try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "magpie.json", .data = content });
         const count = append(loadFromPath(a, path) orelse return error.ExpectedProfile, &profiles, 1);
         try std.testing.expectEqual(@as(usize, 2), count);
         try std.testing.expectEqual(@as(?usize, 1), managedIndex(profiles[0..count]));
@@ -230,7 +231,7 @@ test "Magpie connect switch disconnect reads a file without changing personal pr
         try std.testing.expectEqualStrings(model, codec.aiProfileField(&profiles[1], .model));
         try std.testing.expectEqualStrings("personal", codec.aiProfileField(&profiles[0], .model));
     }
-    try tmp.dir.writeFile(.{ .sub_path = "magpie.json", .data = "{}" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "magpie.json", .data = "{}" });
     try std.testing.expect(loadFromPath(a, path) == null);
     try std.testing.expect(managedIndex(profiles[0..1]) == null);
     try std.testing.expectEqual(@as(usize, 1), append(profiles[1], profiles[0..1], 1));
@@ -253,7 +254,7 @@ test "Magpie vision accepts explicit booleans and profile-style switches" {
         .{ .json = "{}", .expected = null },
         .{ .json = "[]", .expected = null },
     }) |case| {
-        const json = try std.fmt.allocPrint(a, "{{\"baseURL\":\"http://localhost/v1\",\"apiKey\":\"fixture\",\"model\":\"provider/opaque-model\",\"vision\":{s}}}", .{case.json});
+        const json = try a.print("{{\"baseURL\":\"http://localhost/v1\",\"apiKey\":\"fixture\",\"model\":\"provider/opaque-model\",\"vision\":{s}}}", .{case.json});
         defer a.free(json);
         const profile = parse(a, json);
         if (case.expected) |expected| {
@@ -301,7 +302,7 @@ test "Magpie unknown models preserve provider reasoning defaults and ignore stal
 test "Magpie rejects invalid options and caps overrides at advertised model limits" {
     const a = std.testing.allocator;
     for ([_][]const u8{ "\"maxTokens\":0", "\"protocol\":\"codex\"", "\"thinking\":12", "\"reasoningEffort\":\"bad value\"", "\"maxTokens\":-1", "\"maxTokens\":4294967296" }) |option| {
-        const json = try std.fmt.allocPrint(a, "{{\"baseURL\":\"http://localhost/v1\",\"apiKey\":\"k\",\"model\":\"m\",{s}}}", .{option});
+        const json = try a.print("{{\"baseURL\":\"http://localhost/v1\",\"apiKey\":\"k\",\"model\":\"m\",{s}}}", .{option});
         defer a.free(json);
         try std.testing.expect(parse(a, json) == null);
     }
@@ -325,7 +326,7 @@ test "Magpie offers sessions only the model's levels, or auto when unknown" {
         .{ .options = "\"thinking\":true", .expected = "auto, medium" },
         .{ .options = "\"thinking\":false,\"modelInfo\":{\"id\":\"m\",\"efforts\":[\"high\"]}", .expected = "" },
     }) |case| {
-        const json = try std.fmt.allocPrint(a, "{{\"baseURL\":\"http://localhost/v1\",\"apiKey\":\"fixture\",\"model\":\"m\",{s}}}", .{case.options});
+        const json = try a.print("{{\"baseURL\":\"http://localhost/v1\",\"apiKey\":\"fixture\",\"model\":\"m\",{s}}}", .{case.options});
         defer a.free(json);
         const p = parse(a, json) orelse return error.ExpectedProfile;
         try std.testing.expectEqualStrings(case.expected, p.efforts.join(&buf));

@@ -94,10 +94,10 @@ fn readLenDelim(buf: []const u8, i: *usize) ![]const u8 {
 
 test "pbbp2 rejects an over-long varint and an over-long length prefix" {
     var i: usize = 0;
-    try std.testing.expectError(error.Truncated, readVarint(&([_]u8{0xff} ** 11 ++ [_]u8{0x01}), &i));
+    try std.testing.expectError(error.Truncated, readVarint(&(@as([11]u8, @splat(0xff)) ++ [_]u8{0x01}), &i));
     i = 0;
     // Length prefix 0xffffffffffffffff (10-byte varint) with no payload.
-    const huge = [_]u8{0xff} ** 9 ++ [_]u8{0x01};
+    const huge = @as([9]u8, @splat(0xff)) ++ [_]u8{0x01};
     try std.testing.expectError(error.Truncated, readLenDelim(&huge, &i));
 }
 

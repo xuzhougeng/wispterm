@@ -4,6 +4,7 @@
 //! a popup picker. Pure model + a concurrency-safe Session that runs the (local)
 //! library scan off the UI thread. UI strings live in i18n; transfer/diff live in
 //! sibling modules.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const scan = @import("scan.zig");
 const install = @import("install.zig");
@@ -719,7 +720,7 @@ pub const OpWork = struct {
 pub const Session = struct {
     allocator: std.mem.Allocator,
     model: PanelModel,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     closing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     scan_generation: u64 = 0,
     scan_thread: ?std.Thread = null,
@@ -902,7 +903,7 @@ fn ownedLib(allocator: std.mem.Allocator, names: []const []const u8) ![]LibraryS
     for (names, 0..) |n, i| {
         out[i] = .{
             .name = try allocator.dupe(u8, n),
-            .rel_path = try std.fmt.allocPrint(allocator, "{s}/SKILL.md", .{n}),
+            .rel_path = try allocator.print("{s}/SKILL.md", .{n}),
             .agg_hash = try allocator.dupe(u8, "h"),
         };
     }
@@ -1079,8 +1080,8 @@ test "skill_center: InstallPickState toggle/setAll/selectedEntries" {
     var entries = try a.alloc(install.SkillEntry, 2);
     inline for (.{ "a", "b" }, 0..) |nm, i| {
         var files = try a.alloc([]u8, 1);
-        files[0] = try std.fmt.allocPrint(a, "skills/{s}/SKILL.md", .{nm});
-        entries[i] = .{ .name = try a.dupe(u8, nm), .root_path = try std.fmt.allocPrint(a, "skills/{s}", .{nm}), .files = files };
+        files[0] = try a.print("skills/{s}/SKILL.md", .{nm});
+        entries[i] = .{ .name = try a.dupe(u8, nm), .root_path = try a.print("skills/{s}", .{nm}), .files = files };
     }
     const checked = try a.alloc(bool, 2);
     checked[0] = false;
@@ -1168,18 +1169,18 @@ test "skill_center: tool import confirm overlay stores staged import" {
 }
 
 const ToolImportStagePaths = struct {
-    stage_root: []u8,
-    staged_binary_path: []u8,
+    stage_root: [:0]u8,
+    staged_binary_path: [:0]u8,
 };
 
 fn createToolImportStageForTest(allocator: std.mem.Allocator, tmp: *std.testing.TmpDir, name: []const u8) !ToolImportStagePaths {
-    try tmp.dir.makePath("stage/bin");
-    const rel = try std.fmt.allocPrint(allocator, "stage/bin/{s}", .{name});
+    try tmp.dir.createDirPath(app_io.io(), "stage/bin");
+    const rel = try allocator.print("stage/bin/{s}", .{name});
     defer allocator.free(rel);
-    try tmp.dir.writeFile(.{ .sub_path = rel, .data = "staged-bytes" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = rel, .data = "staged-bytes" });
     return .{
-        .stage_root = try tmp.dir.realpathAlloc(allocator, "stage"),
-        .staged_binary_path = try tmp.dir.realpathAlloc(allocator, rel),
+        .stage_root = try tmp.dir.realPathFileAlloc(app_io.io(), "stage", allocator),
+        .staged_binary_path = try tmp.dir.realPathFileAlloc(app_io.io(), rel, allocator),
     };
 }
 
@@ -1203,7 +1204,7 @@ test "skill_center: tool import preview clearOverlay removes staged dir" {
         .ai_review_required = false,
     });
     model.clearOverlay();
-    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(stage.stage_root, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.accessAbsolute(app_io.io(), stage.stage_root, .{}));
 }
 
 test "skill_center: tool import confirm clearOverlay removes staged dir" {
@@ -1224,7 +1225,7 @@ test "skill_center: tool import confirm clearOverlay removes staged dir" {
         .warning_text = "Inspect this executable.",
     });
     model.clearOverlay();
-    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(stage.stage_root, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.accessAbsolute(app_io.io(), stage.stage_root, .{}));
 }
 
 test "skill_center: taking tool import confirm preserves staged dir for caller" {
@@ -1247,10 +1248,10 @@ test "skill_center: taking tool import confirm preserves staged dir for caller" 
 
     var confirm = model.takeToolImportConfirm() orelse return error.ExpectedToolImportConfirm;
     try std.testing.expect(model.overlay == .none);
-    try std.fs.accessAbsolute(stage.stage_root, .{});
+    try std.Io.Dir.accessAbsolute(app_io.io(), stage.stage_root, .{});
 
     confirm.deinit(a);
-    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(stage.stage_root, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.accessAbsolute(app_io.io(), stage.stage_root, .{}));
 }
 
 test "skill_center: tool import preview deinit removes staged dir" {
@@ -1274,7 +1275,7 @@ test "skill_center: tool import preview deinit removes staged dir" {
             .ai_review_required = false,
         });
     }
-    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(stage.stage_root, .{}));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.accessAbsolute(app_io.io(), stage.stage_root, .{}));
 }
 
 test "skill_center: Session.finishScan publishes then discards stale (no leak)" {

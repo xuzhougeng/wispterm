@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const release_package = @import("../release_package.zig");
 
@@ -14,7 +15,7 @@ pub fn currentPackage(
     webview_enabled: bool,
     gpu_backend: []const u8,
 ) !release_package.Package {
-    const exe_path = try std.fs.selfExePathAlloc(allocator);
+    const exe_path = try std.process.executablePathAlloc(app_io.io(), allocator);
     defer allocator.free(exe_path);
     const exe_dir = std.fs.path.dirname(exe_path) orelse
         return release_package.Package.init(.windows, runtimeFlavor(gpu_backend, webview_enabled, false));
@@ -30,8 +31,8 @@ pub fn currentPackage(
 fn payloadExists(allocator: std.mem.Allocator, exe_dir: []const u8, name: []const u8) bool {
     const path = std.fs.path.join(allocator, &.{ exe_dir, name }) catch return false;
     defer allocator.free(path);
-    var file = std.fs.openFileAbsolute(path, .{}) catch return false;
-    file.close();
+    var file = std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch return false;
+    file.close(app_io.io());
     return true;
 }
 
@@ -55,7 +56,7 @@ fn assetNameParts(package: release_package.Package) ?AssetNameParts {
 
 pub fn assetName(tag_name: []const u8, package: release_package.Package, buf: []u8) ![]const u8 {
     const parts = assetNameParts(package) orelse return error.UnsupportedReleasePackage;
-    return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ parts.prefix, tag_name, parts.suffix });
+    return std.mem.print(buf, "{s}{s}{s}", .{ parts.prefix, tag_name, parts.suffix });
 }
 
 pub fn matchesAssetName(name: []const u8, tag_name: []const u8, package: release_package.Package) bool {

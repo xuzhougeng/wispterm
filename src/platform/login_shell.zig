@@ -53,7 +53,7 @@ pub fn bashReexecCommand(buf: []u8, arg0: []const u8, argc: usize) ?[:0]const u8
     const base = loginShellBasename(arg0) orelse return null;
     if (!std.mem.eql(u8, base, "bash")) return null;
     if (std.mem.indexOfScalar(u8, arg0, '\'') != null) return null;
-    return std.fmt.bufPrintZ(buf, "exec '{s}'", .{arg0}) catch null;
+    return std.mem.printSentinel(buf, "exec '{s}'", .{arg0}, 0) catch null;
 }
 
 test "loginShellBasename recognises known interactive shells" {

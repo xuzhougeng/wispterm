@@ -5,6 +5,7 @@
 //! are mutex-guarded so the event pump can push while the render thread pops.
 //! Task C3: SDL input events are now routed into the neutral input queues so
 //! the terminal is interactive (keyboard, mouse, wheel, file-drop).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const update_pill_state = @import("../update_pill_state.zig");
 const builtin = @import("builtin");
@@ -38,7 +39,7 @@ const ResizeCallback = *const fn (width: i32, height: i32) void;
 fn EventQueue(comptime T: type) type {
     return struct {
         const CAPACITY = 256;
-        mutex: std.Thread.Mutex = .{},
+        mutex: app_io.Mutex = .{},
         buf: [CAPACITY]T = undefined,
         read: usize = 0,
         write: usize = 0,
@@ -183,7 +184,7 @@ pub const Window = struct {
         );
         defer std.heap.c_allocator.free(title_utf8);
         // Null-terminate
-        const title_z = try std.heap.c_allocator.dupeZ(u8, title_utf8);
+        const title_z = try std.heap.c_allocator.dupeSentinel(u8, title_utf8, 0);
         defer std.heap.c_allocator.free(title_z);
 
         const flags: c.SDL_WindowFlags =

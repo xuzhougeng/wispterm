@@ -2,6 +2,7 @@
 //! across sessions. Pure serialization/validation lives in window_state_codec.zig;
 //! this module is the I/O layer (state file + display validation).
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_display = @import("display.zig");
 const platform_dirs = @import("dirs.zig");
@@ -42,7 +43,7 @@ pub fn stateFilePath(allocator: std.mem.Allocator) ?[]const u8 {
 fn loadPersisted(allocator: std.mem.Allocator) codec.PersistedState {
     const path = stateFilePath(allocator) orelse return .{};
     defer allocator.free(path);
-    const data = std.fs.cwd().readFileAlloc(allocator, path, 4096) catch return .{};
+    const data = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(4096)) catch return .{};
     defer allocator.free(data);
     return codec.parse(data);
 }
@@ -57,10 +58,10 @@ fn savePersisted(allocator: std.mem.Allocator, state: codec.PersistedState) void
     // loop), and the bring-up crash fuse writes its marker through here before
     // then — without this, createFile fails and the marker is silently lost,
     // so the fuse never engages and the app crashes again (issue #259).
-    if (std.fs.path.dirname(path)) |dir| std.fs.cwd().makePath(dir) catch {};
-    if (std.fs.cwd().createFile(path, .{})) |file| {
-        defer file.close();
-        file.writeAll(content) catch {};
+    if (std.fs.path.dirname(path)) |dir| std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch {};
+    if (std.Io.Dir.cwd().createFile(app_io.io(), path, .{})) |file| {
+        defer file.close(app_io.io());
+        file.writeStreamingAll(app_io.io(), content) catch {};
     } else |_| {}
 }
 
@@ -244,7 +245,7 @@ test "savePersisted creates the config directory on a fresh profile" {
     // bring-up crash fuse writes its marker here *before* the window loop runs
     // ensureConfigExists, so savePersisted must create the directory itself or
     // the marker is silently lost and the fuse never engages (issue #259).
-    const base = try tmp.dir.realpathAlloc(allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(base);
     const config_dir = try std.fs.path.join(allocator, &.{ base, "missing", "wispterm" });
     defer allocator.free(config_dir);
@@ -264,7 +265,7 @@ test "d3d11 fallback marker persists independently from d3d bringup" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const base = try tmp.dir.realpathAlloc(allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(base);
     const config_dir = try std.fs.path.join(allocator, &.{ base, "d3d11-fallback", "wispterm" });
     defer allocator.free(config_dir);

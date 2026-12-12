@@ -1,6 +1,7 @@
 //! Native tool `wispterm_config`: inspect and edit WispTerm's main config file.
 //! It is intentionally narrower than edit_file: only known single-value config
 //! keys are accepted, and values are lightly type-checked before writing.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Config = @import("../config.zig");
 const types = @import("../assistant/conversation/types.zig");
@@ -245,11 +246,11 @@ fn valueFromJsonOwned(allocator: std.mem.Allocator, root: std.json.Value) ![]u8 
         .string => |s| allocator.dupe(u8, s),
         .bool => |b| allocator.dupe(u8, if (b) "true" else "false"),
         .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32))
-            std.fmt.allocPrint(allocator, "{d}", .{n})
+            allocator.print("{d}", .{n})
         else
             error.InvalidValue,
         .float => |n| if (n >= 0)
-            std.fmt.allocPrint(allocator, "{d}", .{n})
+            allocator.print("{d}", .{n})
         else
             error.InvalidValue,
         else => error.InvalidValue,
@@ -295,7 +296,7 @@ pub fn listText(allocator: std.mem.Allocator, query: ?[]const u8) ![]u8 {
     const path = try Config.configFilePath(allocator);
     defer allocator.free(path);
 
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch |err| switch (err) {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => "",
         else => return err,
     };
@@ -342,7 +343,7 @@ fn approve(ctx: *ToolContext, action: []const u8, key: []const u8, value: []cons
         .confirm, .auto => {},
     }
     var buf: [256]u8 = undefined;
-    const summary = std.fmt.bufPrint(&buf, "wispterm_config {s} {s} {s}", .{ action, key, value }) catch "wispterm_config change";
+    const summary = std.mem.print(&buf, "wispterm_config {s} {s} {s}", .{ action, key, value }) catch "wispterm_config change";
     return ctx.requestApproval("wispterm_config", summary, "Change WispTerm configuration");
 }
 
@@ -351,7 +352,7 @@ fn configPathText(allocator: std.mem.Allocator) ![]const u8 {
 }
 
 fn errText(allocator: std.mem.Allocator, err: anyerror) ![]u8 {
-    return std.fmt.allocPrint(allocator, "WispTerm config error: {s}", .{@errorName(err)});
+    return allocator.print("WispTerm config error: {s}", .{@errorName(err)});
 }
 
 pub fn run(ctx: *ToolContext, arguments_json: []const u8) ![]u8 {
@@ -368,7 +369,7 @@ pub fn run(ctx: *ToolContext, arguments_json: []const u8) ![]u8 {
     const key_raw = tool_args.string(value, "key") orelse return ctx.allocator.dupe(u8, "set/remove requires a \"key\".");
     const key = std.mem.trim(u8, key_raw, " \t\r\n");
     if (!isAllowedKey(key)) {
-        return std.fmt.allocPrint(ctx.allocator, "Unsupported key \"{s}\". This tool only edits known single-value WispTerm config keys.", .{key});
+        return ctx.allocator.print("Unsupported key \"{s}\". This tool only edits known single-value WispTerm config keys.", .{key});
     }
 
     if (std.mem.eql(u8, action, "set")) {
@@ -383,7 +384,7 @@ pub fn run(ctx: *ToolContext, arguments_json: []const u8) ![]u8 {
         const path = try configPathText(ctx.allocator);
         defer ctx.allocator.free(path);
         const shown: []const u8 = if (findSpec(key)) |spec| (if (spec.secret) "(hidden)" else normalized) else normalized;
-        return std.fmt.allocPrint(ctx.allocator, "Set {s} = {s} in {s}. Existing config hot-reload will apply it.", .{ key, shown, path });
+        return ctx.allocator.print("Set {s} = {s} in {s}. Existing config hot-reload will apply it.", .{ key, shown, path });
     }
 
     if (std.mem.eql(u8, action, "remove")) {
@@ -394,10 +395,10 @@ pub fn run(ctx: *ToolContext, arguments_json: []const u8) ![]u8 {
         Config.removeConfigKeys(ctx.allocator, keys[0..]) catch |err| return errText(ctx.allocator, err);
         const path = try configPathText(ctx.allocator);
         defer ctx.allocator.free(path);
-        return std.fmt.allocPrint(ctx.allocator, "Removed active {s} from {s}; the default will apply after hot-reload.", .{ key, path });
+        return ctx.allocator.print("Removed active {s} from {s}; the default will apply after hot-reload.", .{ key, path });
     }
 
-    return std.fmt.allocPrint(ctx.allocator, "Unknown action \"{s}\". Use: list, set, remove.", .{action});
+    return ctx.allocator.print("Unknown action \"{s}\". Use: list, set, remove.", .{action});
 }
 
 fn allowApprove(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) bool {
@@ -408,8 +409,8 @@ fn notCancelled(_: *anyopaque) bool {
     return false;
 }
 
-fn setupTempConfig(a: std.mem.Allocator, tmp: *std.testing.TmpDir) ![]u8 {
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+fn setupTempConfig(a: std.mem.Allocator, tmp: *std.testing.TmpDir) ![:0]u8 {
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     dirs.setTestConfigDirOverride(dir_path);
     return dir_path;
 }

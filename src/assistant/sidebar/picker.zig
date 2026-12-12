@@ -16,10 +16,10 @@ pub const Row = struct {
 
 threadlocal var g_visible: bool = false;
 threadlocal var g_id_bufs: [MAX_ROWS][MAX_ID_BYTES]u8 = undefined;
-threadlocal var g_id_lens: [MAX_ROWS]usize = [_]usize{0} ** MAX_ROWS;
+threadlocal var g_id_lens: [MAX_ROWS]usize = @splat(0);
 threadlocal var g_title_bufs: [MAX_ROWS][MAX_TITLE_BYTES]u8 = undefined;
-threadlocal var g_title_lens: [MAX_ROWS]usize = [_]usize{0} ** MAX_ROWS;
-threadlocal var g_updated: [MAX_ROWS]i64 = [_]i64{0} ** MAX_ROWS;
+threadlocal var g_title_lens: [MAX_ROWS]usize = @splat(0);
+threadlocal var g_updated: [MAX_ROWS]i64 = @splat(0);
 threadlocal var g_count: usize = 0;
 threadlocal var g_selected: usize = 0;
 
@@ -102,15 +102,15 @@ pub fn formatRelativeTime(now_ms: i64, then_ms: i64, buf: []u8) []const u8 {
     const diff = now_ms - then_ms;
     if (diff < 60_000) return "just now";
     const min = @divTrunc(diff, 60_000);
-    if (min < 60) return std.fmt.bufPrint(buf, "{d}m ago", .{min}) catch "just now";
+    if (min < 60) return std.mem.print(buf, "{d}m ago", .{min}) catch "just now";
     const hr = @divTrunc(min, 60);
-    if (hr < 24) return std.fmt.bufPrint(buf, "{d}h ago", .{hr}) catch "just now";
+    if (hr < 24) return std.mem.print(buf, "{d}h ago", .{hr}) catch "just now";
     const days = @divTrunc(hr, 24);
-    if (days < 30) return std.fmt.bufPrint(buf, "{d}d ago", .{days}) catch "just now";
+    if (days < 30) return std.mem.print(buf, "{d}d ago", .{days}) catch "just now";
     const months = @divTrunc(days, 30);
-    if (months < 12) return std.fmt.bufPrint(buf, "{d}mo ago", .{months}) catch "just now";
+    if (months < 12) return std.mem.print(buf, "{d}mo ago", .{months}) catch "just now";
     const years = @divTrunc(days, 365);
-    return std.fmt.bufPrint(buf, "{d}y ago", .{years}) catch "just now";
+    return std.mem.print(buf, "{d}y ago", .{years}) catch "just now";
 }
 
 test "nextIndex clamps to [0, n)" {

@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const rule_mod = @import("rule.zig");
 
@@ -27,7 +28,7 @@ pub const FormState = struct {
     focus: usize = 0,
     rule: rule_mod.Rule,
     profile_bufs: [PROFILE_LIST_MAX][rule_mod.PROFILE_MAX]u8 = undefined,
-    profile_lens: [PROFILE_LIST_MAX]usize = .{0} ** PROFILE_LIST_MAX,
+    profile_lens: [PROFILE_LIST_MAX]usize = @splat(0),
     profile_count: usize = 0,
     profile_index: usize = 0,
 
@@ -138,7 +139,7 @@ pub const ConfirmState = struct {
     pub fn init(allocator: std.mem.Allocator, index: usize, name: []const u8) !ConfirmState {
         return .{
             .index = index,
-            .text = try std.fmt.allocPrint(allocator, "Delete {s}? Enter confirms, Esc cancels.", .{name}),
+            .text = try allocator.print("Delete {s}? Enter confirms, Esc cancels.", .{name}),
         };
     }
 
@@ -233,7 +234,7 @@ pub const PanelModel = struct {
 
 pub const Session = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     model: PanelModel,
 
     pub fn create(allocator: std.mem.Allocator) !Session {

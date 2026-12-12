@@ -6,13 +6,14 @@
 //!
 //! Based on Alacritty's crossfont implementation.
 
+const winapi = @import("winapi.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 // Windows API imports
 const windows = std.os.windows;
-const HRESULT = windows.HRESULT;
-const BOOL = windows.BOOL;
+const HRESULT = i32;
+const BOOL = i32;
 const GUID = windows.GUID;
 const UINT32 = u32;
 const UINT16 = u16;
@@ -624,14 +625,14 @@ pub const FontDiscovery = struct {
 
     pub fn init() !FontDiscovery {
         // Load dwrite.dll
-        const dwrite_dll = windows.kernel32.LoadLibraryW(
+        const dwrite_dll = winapi.LoadLibraryW(
             std.unicode.utf8ToUtf16LeStringLiteral("dwrite.dll"),
         ) orelse return error.DWriteLoadFailed;
-        errdefer _ = windows.kernel32.FreeLibrary(dwrite_dll);
+        errdefer _ = winapi.FreeLibrary(dwrite_dll);
 
         // Get DWriteCreateFactory
         const create_factory: DWriteCreateFactoryFn = @ptrCast(
-            windows.kernel32.GetProcAddress(dwrite_dll, "DWriteCreateFactory") orelse
+            winapi.GetProcAddress(dwrite_dll, "DWriteCreateFactory") orelse
                 return error.DWriteCreateFactoryNotFound,
         );
 
@@ -656,7 +657,7 @@ pub const FontDiscovery = struct {
     pub fn deinit(self: *FontDiscovery) void {
         self.system_collection.release();
         self.factory.release();
-        _ = windows.kernel32.FreeLibrary(self.dwrite_dll);
+        _ = winapi.FreeLibrary(self.dwrite_dll);
     }
 
     /// Find a font family by name

@@ -9,12 +9,12 @@
 //! runs one full payload through `nextSlice`. Setup/teardown are excluded from
 //! the timed window by `Benchmark.run`.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ghostty_vt = @import("ghostty-vt");
 const Benchmark = @import("Benchmark.zig");
 
-const Handler = @typeInfo(@TypeOf(ghostty_vt.Terminal.vtHandler)).@"fn".return_type.?;
-const Stream = ghostty_vt.Stream(Handler);
+const Stream = ghostty_vt.TerminalStream;
 
 pub const Spec = struct {
     cols: usize = 120,
@@ -27,7 +27,6 @@ pub const TerminalStream = @This();
 
 allocator: std.mem.Allocator,
 terminal: ghostty_vt.Terminal,
-handler: Handler,
 stream: Stream,
 payload: []u8,
 spec: Spec,
@@ -40,25 +39,22 @@ pub fn create(allocator: std.mem.Allocator, spec: Spec) !*TerminalStream {
     self.* = .{
         .allocator = allocator,
         .terminal = undefined,
-        .handler = undefined,
         .stream = undefined,
         .payload = &.{},
         .spec = spec,
     };
-    self.terminal = try ghostty_vt.Terminal.init(allocator, .{
+    self.terminal = try ghostty_vt.Terminal.init(app_io.io(), allocator, .{
         .cols = @intCast(spec.cols),
         .rows = @intCast(spec.rows),
     });
     errdefer self.terminal.deinit(allocator);
 
-    self.handler = self.terminal.vtHandler();
-    self.stream = Stream.initAlloc(self.terminal.screens.active.alloc, self.handler);
+    self.stream = self.terminal.vtStream();
     return self;
 }
 
 pub fn destroy(self: *TerminalStream) void {
     self.stream.deinit();
-    self.handler.deinit();
     self.terminal.deinit(self.allocator);
     if (self.payload.len > 0) self.allocator.free(self.payload);
     self.allocator.destroy(self);

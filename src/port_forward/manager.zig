@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const rule_mod = @import("rule.zig");
@@ -152,7 +153,7 @@ const StopList = struct {
 
 pub const Manager = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     entries: std.ArrayListUnmanaged(Entry) = .empty,
     next_entry_id: u64 = 1,
     next_generation: u64 = 1,
@@ -186,7 +187,7 @@ pub const Manager = struct {
         const path = try self.storagePathSnapshot() orelse return false;
         defer self.allocator.free(path);
 
-        const content = std.fs.cwd().readFileAlloc(self.allocator, path, 1024 * 1024) catch |err| switch (err) {
+        const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, self.allocator, .limited(1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => return err,
         };
@@ -205,7 +206,7 @@ pub const Manager = struct {
         self.encode(self.allocator, &out) catch return false;
 
         if (std.fs.path.dirname(path)) |dir| {
-            std.fs.cwd().makePath(dir) catch return false;
+            std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch return false;
         }
         platform_atomic_file.writeFileReplaceSafe(path, out.items) catch return false;
         return true;
@@ -563,7 +564,7 @@ pub const Manager = struct {
 
         const child = spawnForward(self.allocator, &pending.rule, &conn) catch |err| {
             var buf: [REASON_MAX]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "spawn failed: {}", .{err}) catch "spawn failed";
+            const msg = std.mem.print(&buf, "spawn failed: {}", .{err}) catch "spawn failed";
             _ = self.completePendingStartFailure(pending, .error_, msg);
             return false;
         };
@@ -684,7 +685,7 @@ fn buildSshArgv(allocator: std.mem.Allocator, rule: *const rule_mod.Rule, conn: 
     }
     if (conn.network_proxy.kind != .none) try appendSshOption(allocator, &argv, conn.network_proxy.option());
     if (conn.proxyJump().len > 0) {
-        try appendSshOption(allocator, &argv, try std.fmt.allocPrint(allocator, "ProxyJump={s}", .{conn.proxyJump()}));
+        try appendSshOption(allocator, &argv, try allocator.print("ProxyJump={s}", .{conn.proxyJump()}));
     }
     if (conn.port().len > 0) {
         try argv.append(allocator, "-p");
@@ -717,28 +718,24 @@ fn spawnForward(allocator: std.mem.Allocator, rule: *const rule_mod.Rule, conn: 
 
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |path| allocator.free(path);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return error.AskPassUnavailable;
-        env_map = try std.process.getEnvMap(allocator);
+        env_map = try app_io.environ().createMap(allocator);
         if (env_map) |*map| {
             try platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password());
         }
     }
 
-    var child = std.process.Child.init(argv, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Inherit;
-    child.create_no_window = true;
-    if (env_map) |*map| child.env_map = map;
-    try child.spawn();
-    child.waitForSpawn() catch |err| {
-        stopRealChild(&child);
-        return err;
-    };
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .inherit;
+    spawn_options.create_no_window = true;
+    if (env_map) |*map| spawn_options.environ_map = map;
+    const child = try std.process.spawn(app_io.io(), spawn_options);
     return child;
 }
 
@@ -771,20 +768,12 @@ fn stopRealChild(child: *std.process.Child) void {
     if (childHasExitedReal(child)) {
         cleanupExitedChild(child);
     } else {
-        _ = child.kill() catch |err| {
-            switch (err) {
-                error.AlreadyTerminated => cleanupExitedChild(child),
-                else => {
-                    if (childHasExitedReal(child)) cleanupExitedChild(child);
-                },
-            }
-        };
+        child.kill(app_io.io());
     }
 }
 
 fn cleanupExitedChild(child: *std.process.Child) void {
-    if (builtin.os.tag != .windows) child.term = .{ .Unknown = 0 };
-    _ = child.wait() catch {};
+    platform_process.finishReapedChild(child);
 }
 
 fn childHasExited(child: *const ChildState) bool {
@@ -802,7 +791,7 @@ fn takeExitedChildFromEntry(entry: *Entry) ?ExitedChild {
 }
 
 fn childHasExitedReal(child: *const std.process.Child) bool {
-    return switch (platform_process.childExited(child.id, 0)) {
+    return switch (platform_process.childExited(child.id.?, 0)) {
         .running => false,
         .exited, .gone => true,
     };
@@ -838,7 +827,7 @@ fn decodeEntriesBounded(allocator: std.mem.Allocator, content: []const u8) !std.
 
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (line.len == 0 or line[0] == '#') continue;
         if (rule_mod.decodeRuleLine(line)) |rule| {
             if (entries.items.len >= MAX_RULES) return error.TooManyRules;
@@ -875,7 +864,7 @@ test "port_forward_manager: save and load from explicit path" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const tmp_root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const tmp_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(tmp_root);
     const storage_path = try std.fs.path.join(std.testing.allocator, &.{ tmp_root, "nested", "port_forwards" });
     defer std.testing.allocator.free(storage_path);

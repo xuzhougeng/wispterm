@@ -11,19 +11,20 @@
 //! VERSION_4 callback is decoded by `notify_tray_callback.zig` (wParam is
 //! the mouse point, not the icon id).
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_window = @import("window.zig");
 const tray_callback = @import("notify_tray_callback.zig");
 
 const NativeHandle = platform_window.NativeHandle;
 const windows = std.os.windows;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 const DWORD = windows.DWORD;
 const HWND = windows.HWND;
 const HINSTANCE = windows.HINSTANCE;
-const WPARAM = windows.WPARAM;
+const WPARAM = usize;
 const LPARAM = windows.LPARAM;
-const LRESULT = windows.LRESULT;
+const LRESULT = isize;
 const UINT = u32;
 const WCHAR = u16;
 const HICON = *opaque {};
@@ -175,7 +176,7 @@ const APP_ICON_RESOURCE_ID: usize = 1;
 /// popup so the shell can still activate us), whether we own that HWND, the
 /// cached main-window handle, and the icon handle.
 const TrayState = struct {
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     icon_added: bool = false,
     class_registered: bool = false,
     callback_hwnd: ?HWND = null,

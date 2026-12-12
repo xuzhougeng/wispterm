@@ -46,7 +46,7 @@ pub const EffortLevels = struct {
         var len: usize = 0;
         for (0..self.count) |i| {
             const sep: []const u8 = if (i == 0) "" else ", ";
-            const part = std.fmt.bufPrint(buf[len..], "{s}{s}", .{ sep, self.at(i) }) catch break;
+            const part = std.mem.print(buf[len..], "{s}{s}", .{ sep, self.at(i) }) catch break;
             len += part.len;
         }
         return buf[0..len];
@@ -79,7 +79,7 @@ test "effort levels stop at the fixed capacity" {
     var levels: EffortLevels = .{};
     for (0..MAX_LEVELS + 2) |i| {
         var name: [8]u8 = undefined;
-        levels.append(std.fmt.bufPrint(&name, "l{d}", .{i}) catch unreachable);
+        levels.append(std.mem.print(&name, "l{d}", .{i}) catch unreachable);
     }
     try std.testing.expectEqual(@as(usize, MAX_LEVELS), levels.count);
 }

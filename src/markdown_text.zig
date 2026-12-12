@@ -77,7 +77,7 @@ pub const Link = struct {
 pub fn nextSourceLine(text: []const u8, start: usize) SourceLine {
     if (start >= text.len) return .{ .line = "", .next = text.len };
     const line_end = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
-    const raw = std.mem.trimRight(u8, text[start..line_end], "\r");
+    const raw = std.mem.trimEnd(u8, text[start..line_end], "\r");
     return .{
         .line = raw,
         .next = if (line_end < text.len) line_end + 1 else text.len,
@@ -143,7 +143,7 @@ pub fn looksLikeTableRow(line: []const u8) bool {
 
 pub fn isTableSeparatorLine(line: []const u8) bool {
     if (!looksLikeTableRow(line)) return false;
-    var cells: [TABLE_MAX_COLS][]const u8 = .{""} ** TABLE_MAX_COLS;
+    var cells: [TABLE_MAX_COLS][]const u8 = @splat("");
     const count = parseTableRowCells(line, &cells);
     if (count == 0) return false;
 
@@ -163,7 +163,7 @@ pub fn headingBody(line: []const u8) ?Heading {
     var level: usize = 0;
     while (level < line.len and line[level] == '#' and level < 6) : (level += 1) {}
     if (level == 0 or level >= line.len or line[level] != ' ') return null;
-    return .{ .level = level, .body = std.mem.trimLeft(u8, line[level + 1 ..], " \t") };
+    return .{ .level = level, .body = std.mem.trimStart(u8, line[level + 1 ..], " \t") };
 }
 
 pub fn htmlHeadingBody(line: []const u8) ?Heading {
@@ -202,7 +202,7 @@ pub fn isHorizontalRule(line: []const u8) bool {
 
 pub fn listBody(line: []const u8) ?List {
     if (line.len >= 2 and (line[0] == '-' or line[0] == '*' or line[0] == '+') and isSpace(line[1])) {
-        const body = std.mem.trimLeft(u8, line[2..], " \t");
+        const body = std.mem.trimStart(u8, line[2..], " \t");
         if (std.mem.startsWith(u8, body, "[ ] ")) return .{ .marker = "[ ] ", .body = body[4..] };
         if (body.len >= 4 and body[0] == '[' and (body[1] == 'x' or body[1] == 'X') and body[2] == ']' and isSpace(body[3])) {
             return .{ .marker = "[x] ", .body = body[4..] };
@@ -215,7 +215,7 @@ pub fn listBody(line: []const u8) ?List {
     if (i > 0 and i + 1 < line.len and (line[i] == '.' or line[i] == ')') and isSpace(line[i + 1])) {
         return .{
             .marker = line[0 .. i + 2],
-            .body = std.mem.trimLeft(u8, line[i + 2 ..], " \t"),
+            .body = std.mem.trimStart(u8, line[i + 2 ..], " \t"),
         };
     }
     return null;
@@ -359,7 +359,7 @@ pub const CleanedLine = struct {
 /// prepareMarkdownLine duplicates these text branches (it also adds colors and
 /// line heights); both must be updated together when new constructs are added.
 pub fn cleanedLine(buf: []u8, raw_line: []const u8, in_code: bool) CleanedLine {
-    const trimmed = std.mem.trimLeft(u8, raw_line, " \t");
+    const trimmed = std.mem.trimStart(u8, raw_line, " \t");
     if (isFence(trimmed)) return .{ .style = .fence, .fence_label = fenceLanguage(trimmed) };
     if (in_code) return .{ .style = .code, .text = raw_line };
     if (trimmed.len == 0) return .{ .style = .blank };
@@ -371,7 +371,7 @@ pub fn cleanedLine(buf: []u8, raw_line: []const u8, in_code: bool) CleanedLine {
         return .{ .style = .heading, .text = cleanInline(buf, heading.body), .heading_level = @intCast(heading.level) };
     }
     if (std.mem.startsWith(u8, trimmed, ">")) {
-        return .{ .style = .quote, .text = cleanInline(buf, std.mem.trimLeft(u8, trimmed[1..], " \t")) };
+        return .{ .style = .quote, .text = cleanInline(buf, std.mem.trimStart(u8, trimmed[1..], " \t")) };
     }
     if (listBody(trimmed)) |list| {
         const body = cleanInline(buf, list.body);
@@ -399,7 +399,7 @@ pub fn appendTableBlockDisplay(
         const info = nextSourceLine(text, cursor);
         cursor = info.next;
         if (isTableSeparatorLine(info.line)) continue;
-        var cells: [TABLE_MAX_COLS][]const u8 = .{""} ** TABLE_MAX_COLS;
+        var cells: [TABLE_MAX_COLS][]const u8 = @splat("");
         const count = parseTableRowCells(info.line, &cells);
         for (0..count) |i| {
             if (i > 0) try out.appendSlice(allocator, " | ");
@@ -445,7 +445,7 @@ pub fn tableRowDisplayOffsetWithin(text: []const u8, start: usize, end: usize, r
 }
 
 fn tableRowDisplayLen(line: []const u8) usize {
-    var cells: [TABLE_MAX_COLS][]const u8 = .{""} ** TABLE_MAX_COLS;
+    var cells: [TABLE_MAX_COLS][]const u8 = @splat("");
     const count = parseTableRowCells(line, &cells);
     var total: usize = 0;
     for (0..count) |i| {
@@ -500,7 +500,7 @@ pub fn codeBlockContentRange(text: []const u8, fence_start: usize) Range {
     var cursor = start;
     while (cursor < text.len) {
         const info = nextSourceLine(text, cursor);
-        if (isFence(std.mem.trimLeft(u8, info.line, " \t"))) return .{ .start = start, .end = cursor };
+        if (isFence(std.mem.trimStart(u8, info.line, " \t"))) return .{ .start = start, .end = cursor };
         cursor = info.next;
     }
     return .{ .start = start, .end = text.len };
@@ -580,7 +580,7 @@ test "table recognition rejects mismatched and invalid delimiters" {
 }
 
 test "long UTF-8 table cells are fully copied and offsets agree" {
-    const content = "长路径😀/" ** 100;
+    const content = @import("test_data.zig").repeat("长路径😀/", 100);
     const text = "| path |\n| --- |\n| `" ++ content ++ "` |\n";
     const out = try allocDisplayText(testing.allocator, text);
     defer testing.allocator.free(out);

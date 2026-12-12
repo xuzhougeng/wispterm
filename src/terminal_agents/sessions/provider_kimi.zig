@@ -154,15 +154,16 @@ fn parseWireMetadata(allocator: std.mem.Allocator, wire_jsonl: []const u8, meta:
             if (std.mem.eql(u8, event_type, "content.part")) {
                 const part = objectObject(event, "part") orelse continue;
                 if (std.mem.eql(u8, objectString(part, "type") orelse "", "text") and
-                    (objectString(part, "text") orelse "").len > 0)
+                    (objectString(part, "text") orelse @as([]const u8, "")).len > 0)
                 {
                     added = 1;
                 }
             } else if (std.mem.eql(u8, event_type, "tool.call")) {
-                if ((objectString(event, "name") orelse objectString(event, "description") orelse "").len > 0) added = 1;
+                const name = objectString(event, "name") orelse objectString(event, "description") orelse "";
+                if (name.len > 0) added = 1;
             } else if (std.mem.eql(u8, event_type, "tool.result")) {
                 if (eventResultValue(event)) |value| {
-                    if ((firstText(value) orelse "").len > 0) added = 1;
+                    if ((firstText(value) orelse @as([]const u8, "")).len > 0) added = 1;
                 }
             }
         }
@@ -311,7 +312,7 @@ fn countToolCalls(message: std.json.ObjectMap) u32 {
     for (calls.array.items) |item| {
         if (item != .object) continue;
         const function = objectObject(item.object, "function") orelse continue;
-        if ((objectString(function, "name") orelse "").len > 0) count += 1;
+        if ((objectString(function, "name") orelse @as([]const u8, "")).len > 0) count += 1;
     }
     return count;
 }
@@ -322,7 +323,7 @@ fn eventResultValue(event: std.json.ObjectMap) ?std.json.Value {
         .string => value,
         .object => |obj| blk: {
             if (obj.get("output")) |output| {
-                if ((firstText(output) orelse "").len > 0) break :blk output;
+                if ((firstText(output) orelse @as([]const u8, "")).len > 0) break :blk output;
             }
             break :blk obj.get("note");
         },
@@ -536,11 +537,11 @@ test "ai_history_provider_kimi: transcript reads current and migrated records wi
 pub fn kimiStatePath(allocator: std.mem.Allocator, source_path: []const u8) !?[]u8 {
     const posix_marker = "/agents/main/wire.jsonl";
     if (std.mem.lastIndexOf(u8, source_path, posix_marker)) |index| {
-        return try std.fmt.allocPrint(allocator, "{s}/state.json", .{source_path[0..index]});
+        return try allocator.print("{s}/state.json", .{source_path[0..index]});
     }
     const windows_marker = "\\agents\\main\\wire.jsonl";
     if (std.mem.lastIndexOf(u8, source_path, windows_marker)) |index| {
-        return try std.fmt.allocPrint(allocator, "{s}\\state.json", .{source_path[0..index]});
+        return try allocator.print("{s}\\state.json", .{source_path[0..index]});
     }
     return null;
 }
@@ -548,11 +549,11 @@ pub fn kimiStatePath(allocator: std.mem.Allocator, source_path: []const u8) !?[]
 pub fn kimiIndexPath(allocator: std.mem.Allocator, source_path: []const u8) !?[]u8 {
     const posix_marker = "/sessions/";
     if (std.mem.lastIndexOf(u8, source_path, posix_marker)) |index| {
-        return try std.fmt.allocPrint(allocator, "{s}/session_index.jsonl", .{source_path[0..index]});
+        return try allocator.print("{s}/session_index.jsonl", .{source_path[0..index]});
     }
     const windows_marker = "\\sessions\\";
     if (std.mem.lastIndexOf(u8, source_path, windows_marker)) |index| {
-        return try std.fmt.allocPrint(allocator, "{s}\\session_index.jsonl", .{source_path[0..index]});
+        return try allocator.print("{s}\\session_index.jsonl", .{source_path[0..index]});
     }
     return null;
 }

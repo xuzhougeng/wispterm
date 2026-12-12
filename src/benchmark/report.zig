@@ -79,28 +79,28 @@ pub const Report = struct {
 
 /// Render the report as a single-line JSON object (deterministic field order).
 pub fn formatJson(allocator: std.mem.Allocator, r: Report) ![]u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
+    var buf = std.Io.Writer.Allocating.init(allocator);
+    defer buf.deinit();
 
-    var w = buf.writer(allocator);
+    const w = &buf.writer;
     try w.writeAll("{");
-    try writeJsonField(&w, "app_version", r.app_version);
+    try writeJsonField(w, "app_version", r.app_version);
     try w.writeAll(",");
-    try writeJsonField(&w, "os", r.os);
+    try writeJsonField(w, "os", r.os);
     try w.writeAll(",");
-    try writeJsonField(&w, "cpu_arch", r.cpu_arch);
+    try writeJsonField(w, "cpu_arch", r.cpu_arch);
     try w.print(",\"logical_cores\":{d}", .{r.logical_cores});
     try w.writeAll(",");
-    try writeJsonField(&w, "runner", r.runner);
+    try writeJsonField(w, "runner", r.runner);
     try w.writeAll(",");
-    try writeJsonField(&w, "backend", r.backend);
+    try writeJsonField(w, "backend", r.backend);
     try w.print(",\"timestamp_ms\":{d}", .{r.timestamp_ms});
 
     if (r.gpu) |g| {
         try w.writeAll(",\"gpu\":{");
-        try writeJsonField(&w, "backend", g.backend);
+        try writeJsonField(w, "backend", g.backend);
         try w.writeAll(",");
-        try writeJsonField(&w, "adapter", g.adapter);
+        try writeJsonField(w, "adapter", g.adapter);
         try w.print(",\"vendor_id\":{d},\"device_id\":{d}}}", .{ g.vendor_id, g.device_id });
     }
     if (r.window) |win| {
@@ -113,9 +113,9 @@ pub fn formatJson(allocator: std.mem.Allocator, r: Report) ![]u8 {
     for (r.scenarios, 0..) |s, i| {
         if (i > 0) try w.writeAll(",");
         try w.writeAll("{");
-        try writeJsonField(&w, "name", s.name);
+        try writeJsonField(w, "name", s.name);
         try w.writeAll(",");
-        try writeJsonField(&w, "unit", s.unit.name());
+        try writeJsonField(w, "unit", s.unit.name());
         try w.print(",\"value\":{d}", .{s.value});
         if (s.unit == .latency_ns) {
             try w.print(",\"p50_ns\":{d},\"p95_ns\":{d},\"max_ns\":{d}", .{ s.p50_ns, s.p95_ns, s.max_ns });
@@ -124,16 +124,16 @@ pub fn formatJson(allocator: std.mem.Allocator, r: Report) ![]u8 {
     }
     try w.writeAll("]}");
 
-    return buf.toOwnedSlice(allocator);
+    return buf.toOwnedSlice();
 }
 
 /// Render a paste-ready GitHub Markdown summary (key=value table + scenario
 /// table). Designed to be readable in an issue/comment.
 pub fn formatMarkdown(allocator: std.mem.Allocator, r: Report) ![]u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
+    var buf = std.Io.Writer.Allocating.init(allocator);
+    defer buf.deinit();
 
-    var w = buf.writer(allocator);
+    const w = &buf.writer;
     try w.print("## WispTerm performance report\n\n", .{});
     try w.print("- **version:** {s}\n", .{r.app_version});
     try w.print("- **os:** {s}\n", .{r.os});
@@ -153,16 +153,16 @@ pub fn formatMarkdown(allocator: std.mem.Allocator, r: Report) ![]u8 {
     try w.writeAll("\n| scenario | unit | value | fps | p50 | p95 | max | samples | duration_ms |\n");
     try w.writeAll("|---|---|---|---|---|---|---|---|---|\n");
     for (r.scenarios) |s| {
-        const p50 = if (s.unit == .latency_ns) try std.fmt.allocPrint(allocator, "{d} ns", .{s.p50_ns}) else try allocator.dupe(u8, "-");
+        const p50 = if (s.unit == .latency_ns) try allocator.print("{d} ns", .{s.p50_ns}) else try allocator.dupe(u8, "-");
         defer allocator.free(p50);
-        const p95 = if (s.unit == .latency_ns) try std.fmt.allocPrint(allocator, "{d} ns", .{s.p95_ns}) else try allocator.dupe(u8, "-");
+        const p95 = if (s.unit == .latency_ns) try allocator.print("{d} ns", .{s.p95_ns}) else try allocator.dupe(u8, "-");
         defer allocator.free(p95);
-        const mx = if (s.unit == .latency_ns) try std.fmt.allocPrint(allocator, "{d} ns", .{s.max_ns}) else try allocator.dupe(u8, "-");
+        const mx = if (s.unit == .latency_ns) try allocator.print("{d} ns", .{s.max_ns}) else try allocator.dupe(u8, "-");
         defer allocator.free(mx);
         // FPS is only meaningful for latency scenarios, where `value` is the
         // mean frame ns; throughput scenarios already report a rate in `value`.
         const fps = if (s.unit == .latency_ns and s.value > 0)
-            try std.fmt.allocPrint(allocator, "{d:.1}", .{1_000_000_000.0 / s.value})
+            try allocator.print("{d:.1}", .{1_000_000_000.0 / s.value})
         else
             try allocator.dupe(u8, "-");
         defer allocator.free(fps);
@@ -171,7 +171,7 @@ pub fn formatMarkdown(allocator: std.mem.Allocator, r: Report) ![]u8 {
         });
     }
 
-    return buf.toOwnedSlice(allocator);
+    return buf.toOwnedSlice();
 }
 
 fn writeJsonField(w: anytype, key: []const u8, value: []const u8) !void {

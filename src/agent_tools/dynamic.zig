@@ -39,7 +39,7 @@ pub fn run(ctx: *ToolContext, tool: types.DynamicBinaryTool, args: []const []con
     for (args, 0..) |arg, i| argv[i + 1] = arg;
 
     const result = agent_exec.runArgv(ctx.allocator, argv, cwd, ctx.settings.output_limit, timeout_ms, ctx) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "Binary tool {s} failed: {}", .{ tool.function_name, err });
+        return ctx.allocator.print("Binary tool {s} failed: {}", .{ tool.function_name, err });
     };
     defer ctx.allocator.free(result.stdout);
     defer ctx.allocator.free(result.stderr);

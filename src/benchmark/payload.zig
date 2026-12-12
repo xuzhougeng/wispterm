@@ -18,7 +18,7 @@ pub fn generateScrollFlood(allocator: std.mem.Allocator, cols: usize, payload_by
     var written: usize = 0;
     var color: u8 = 0;
     while (written < payload_bytes) {
-        const sgr = try std.fmt.allocPrint(allocator, "\x1b[3{d}m", .{color});
+        const sgr = try allocator.print("\x1b[3{d}m", .{color});
         defer allocator.free(sgr);
         try buf.appendSlice(allocator, sgr);
         color = (color + 1) % 8;
@@ -52,7 +52,7 @@ pub fn generateUnicode(allocator: std.mem.Allocator, cols: usize, payload_bytes:
     var written: usize = 0;
     var color: u8 = 0;
     while (written < payload_bytes) {
-        const sgr = try std.fmt.allocPrint(allocator, "\x1b[3{d}m", .{color});
+        const sgr = try allocator.print("\x1b[3{d}m", .{color});
         defer allocator.free(sgr);
         try buf.appendSlice(allocator, sgr);
         color = (color + 1) % 8;

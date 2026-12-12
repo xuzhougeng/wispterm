@@ -20,8 +20,8 @@ pub fn cmdToStr(c: Cmd) []const u8 {
 }
 
 pub fn cmdFromStr(s: []const u8) ?Cmd {
-    inline for (std.meta.fields(Cmd)) |f| {
-        const c: Cmd = @enumFromInt(f.value);
+    inline for (@typeInfo(Cmd).@"enum".field_names) |f_name| {
+        const c: Cmd = @field(Cmd, f_name);
         if (std.mem.eql(u8, s, cmdToStr(c))) return c;
     }
     return null;

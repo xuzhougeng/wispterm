@@ -549,17 +549,17 @@ test "platform pty command exposes command lifecycle API" {
     try std.testing.expect(!@hasDecl(CommandType, "start"));
 
     const wait_info = @typeInfo(@TypeOf(CommandType.wait)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), wait_info.params.len);
-    try std.testing.expect(wait_info.params[0].type.? == *CommandType);
-    try std.testing.expect(wait_info.params[1].type.? == bool);
+    try std.testing.expectEqual(@as(usize, 2), wait_info.param_types.len);
+    try std.testing.expect(wait_info.param_types[0].? == *CommandType);
+    try std.testing.expect(wait_info.param_types[1].? == bool);
 
     const reap_info = @typeInfo(@TypeOf(CommandType.waitUntilReaped)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), reap_info.params.len);
-    try std.testing.expect(reap_info.params[0].type.? == *CommandType);
+    try std.testing.expectEqual(@as(usize, 2), reap_info.param_types.len);
+    try std.testing.expect(reap_info.param_types[0].? == *CommandType);
 
     const deinit_info = @typeInfo(@TypeOf(CommandType.deinit)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), deinit_info.params.len);
-    try std.testing.expect(deinit_info.params[0].type.? == *CommandType);
+    try std.testing.expectEqual(@as(usize, 1), deinit_info.param_types.len);
+    try std.testing.expect(deinit_info.param_types[0].? == *CommandType);
 }
 
 test "platform pty command resolves shell aliases to native command lines" {

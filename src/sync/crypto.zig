@@ -8,6 +8,7 @@
 //! are XChaCha20-Poly1305 sealed with their logical name as associated data, so
 //! a file renamed or swapped on the drive fails to open instead of being read
 //! as another kind.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const Aead = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
@@ -39,13 +40,13 @@ pub const KdfParams = struct {
 
 pub fn deriveKey(allocator: std.mem.Allocator, passphrase: []const u8, salt: []const u8, params: KdfParams) !Key {
     var key: Key = undefined;
-    try argon2.kdf(allocator, &key, passphrase, salt, .{ .t = params.t, .m = params.m, .p = params.p }, .argon2id);
+    try argon2.kdf(allocator, &key, passphrase, salt, .{ .t = params.t, .m = params.m, .p = params.p }, .argon2id, app_io.io());
     return key;
 }
 
 pub fn randomSalt() [SALT_LEN]u8 {
     var salt: [SALT_LEN]u8 = undefined;
-    std.crypto.random.bytes(&salt);
+    app_io.io().random(&salt);
     return salt;
 }
 
@@ -54,7 +55,7 @@ pub fn seal(allocator: std.mem.Allocator, key: Key, name: []const u8, plaintext:
     const out = try allocator.alloc(u8, MAGIC.len + Aead.nonce_length + plaintext.len + Aead.tag_length);
     @memcpy(out[0..MAGIC.len], MAGIC);
     const nonce = out[MAGIC.len..][0..Aead.nonce_length];
-    std.crypto.random.bytes(nonce);
+    app_io.io().random(nonce);
     const ciphertext = out[MAGIC.len + Aead.nonce_length ..][0..plaintext.len];
     const tag = out[MAGIC.len + Aead.nonce_length + plaintext.len ..][0..Aead.tag_length];
     Aead.encrypt(ciphertext, tag, plaintext, name, nonce.*, key);
@@ -135,7 +136,7 @@ test "sync crypto seals with the file name as associated data" {
 
 test "sync crypto derives the same key from the same passphrase and salt" {
     const allocator = std.testing.allocator;
-    const salt = [_]u8{1} ** SALT_LEN;
+    const salt = @as([SALT_LEN]u8, @splat(1));
     const a = try deriveKey(allocator, "correct horse", &salt, KdfParams.testing);
     const b = try deriveKey(allocator, "correct horse", &salt, KdfParams.testing);
     const c = try deriveKey(allocator, "wrong horse", &salt, KdfParams.testing);

@@ -28,9 +28,9 @@ pub fn cycle(session: *Session) void {
     // Short: the wide header's status slot is ~200px at 1x.
     var buf: [64]u8 = undefined;
     const status = if (levels.count == 1)
-        std.fmt.bufPrint(&buf, "Effort: {s} (only level)", .{level})
+        std.mem.print(&buf, "Effort: {s} (only level)", .{level})
     else
-        std.fmt.bufPrint(&buf, "Effort: {s}", .{level});
+        std.mem.print(&buf, "Effort: {s}", .{level});
     session.setStatusLocked(status catch "Effort changed");
 }
 
@@ -47,11 +47,11 @@ pub fn runCommandLocked(session: *Session, arg: []const u8) bool {
     const msg = if (session.effort_levels.count == 0)
         "This session has no switchable reasoning levels. Magpie sessions list their model's levels unless thinking is off; personal profiles set effort in the profile form."
     else if (level.len == 0)
-        std.fmt.bufPrint(&msg_buf, "Reasoning effort: {s}. Available for this model: {s}. Use /effort <level> to switch this session.", .{ session.reasoningEffort(), levels }) catch "Reasoning effort"
+        std.mem.print(&msg_buf, "Reasoning effort: {s}. Available for this model: {s}. Use /effort <level> to switch this session.", .{ session.reasoningEffort(), levels }) catch "Reasoning effort"
     else if (selectLocked(session, level))
-        std.fmt.bufPrint(&msg_buf, "Reasoning effort set to {s} for this session.", .{level}) catch "Reasoning effort set."
+        std.mem.print(&msg_buf, "Reasoning effort set to {s} for this session.", .{level}) catch "Reasoning effort set."
     else
-        std.fmt.bufPrint(&msg_buf, "{s} is not available for this model. Available: {s}.", .{ level, levels }) catch "Reasoning effort not available.";
+        std.mem.print(&msg_buf, "{s} is not available for this model. Available: {s}.", .{ level, levels }) catch "Reasoning effort not available.";
     session.appendLocalToolMessageLocked(msg) catch {
         session.setStatusLocked("Out of memory");
         return true;
@@ -66,7 +66,7 @@ const codec = @import("../../renderer/overlays/profile_codec.zig");
 const ai_chat_request = @import("request.zig");
 
 fn testMagpieSession(allocator: std.mem.Allocator, protocol: []const u8) !*Session {
-    const json = try std.fmt.allocPrint(allocator,
+    const json = try allocator.print(
         \\{{"baseURL":"http://127.0.0.1:3425/v1","apiKey":"fixture","model":"p/reasoner","protocol":"{s}","agent":false,"modelInfo":{{"id":"p/reasoner","context":400000,"output":128000,"efforts":["low","medium","high"]}}}}
     , .{protocol});
     defer allocator.free(json);
@@ -104,6 +104,18 @@ fn testRequestJson(allocator: std.mem.Allocator, session: *Session) ![]u8 {
 
 test "the effort chosen for a Magpie session is sent to the gateway" {
     const a = std.testing.allocator;
+    // Building the request also reads the thread's MCP catalog. Keep the
+    // fixture independent of locally configured servers and their tools.
+    const dirs = @import("../../platform/dirs.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    dirs.setTestConfigDirOverride(dir);
+    defer dirs.setTestConfigDirOverride(null);
+    ai_chat.deinitMcpTools(a);
+    defer ai_chat.deinitMcpTools(a);
+
     for ([_]struct { protocol: []const u8, level: []const u8, wire: []const u8 }{
         .{ .protocol = "chat_completions", .level = "high", .wire = "\"reasoning_effort\":\"high\"" },
         .{ .protocol = "responses", .level = "low", .wire = "\"reasoning\":{\"effort\":\"low\"}" },

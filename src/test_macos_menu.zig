@@ -14,7 +14,7 @@ const keybind = @import("keybind.zig");
 threadlocal var g_last_action: i32 = -100;
 
 fn testActionHandler(action: keybind.Action) void {
-    g_last_action = @intCast(@intFromEnum(action));
+    g_last_action = @intCast(@backingInt(action));
 }
 
 fn installFreshMenu() void {
@@ -113,7 +113,7 @@ test "menu_macos: View > Open Command Center carries the toggle_command_palette 
     const view_idx = try requireSubmenuTitled("Open Command Center");
     const item_idx = try findItemIndex(view_idx, "Open Command Center");
     try std.testing.expectEqual(
-        @as(i32, @intCast(@intFromEnum(keybind.Action.toggle_command_palette))),
+        @as(i32, @intCast(@backingInt(keybind.Action.toggle_command_palette))),
         menu_macos.wispterm_macos_menu_item_action_for_test(view_idx, item_idx),
     );
     const key_ptr = menu_macos.wispterm_macos_menu_item_key_equivalent_for_test(view_idx, item_idx);
@@ -131,7 +131,7 @@ test "menu_macos: View > Toggle Tab Sidebar carries toggle_sidebar and ⌘⇧B" 
     const view_idx = try requireSubmenuTitled("Open Command Center");
     const item_idx = try findItemIndex(view_idx, "Toggle Tab Sidebar");
     try std.testing.expectEqual(
-        @as(i32, @intCast(@intFromEnum(keybind.Action.toggle_sidebar))),
+        @as(i32, @intCast(@backingInt(keybind.Action.toggle_sidebar))),
         menu_macos.wispterm_macos_menu_item_action_for_test(view_idx, item_idx),
     );
     const key_ptr = menu_macos.wispterm_macos_menu_item_key_equivalent_for_test(view_idx, item_idx);
@@ -148,7 +148,7 @@ test "menu_macos: WispTerm > Settings carries open_settings and ⌘," {
     const wispterm_idx = try requireSubmenuTitled("About WispTerm");
     const item_idx = try findItemIndex(wispterm_idx, "Settings…");
     try std.testing.expectEqual(
-        @as(i32, @intCast(@intFromEnum(keybind.Action.open_settings))),
+        @as(i32, @intCast(@backingInt(keybind.Action.open_settings))),
         menu_macos.wispterm_macos_menu_item_action_for_test(wispterm_idx, item_idx),
     );
     const key_ptr = menu_macos.wispterm_macos_menu_item_key_equivalent_for_test(wispterm_idx, item_idx);
@@ -165,7 +165,7 @@ test "menu_macos: File > Close Tab uses the standard ⌘W shortcut" {
     const file_idx = try requireSubmenuTitled("New Tab");
     const item_idx = try findItemIndex(file_idx, "Close Tab");
     try std.testing.expectEqual(
-        @as(i32, @intCast(@intFromEnum(keybind.Action.close_panel_or_tab))),
+        @as(i32, @intCast(@backingInt(keybind.Action.close_panel_or_tab))),
         menu_macos.wispterm_macos_menu_item_action_for_test(file_idx, item_idx),
     );
     const key_ptr = menu_macos.wispterm_macos_menu_item_key_equivalent_for_test(file_idx, item_idx);
@@ -184,7 +184,7 @@ test "menu_macos: invoking Open Command Center fires the action callback with th
     g_last_action = -100;
     menu_macos.wispterm_macos_menu_invoke_for_test(view_idx, item_idx);
     try std.testing.expectEqual(
-        @as(i32, @intCast(@intFromEnum(keybind.Action.toggle_command_palette))),
+        @as(i32, @intCast(@backingInt(keybind.Action.toggle_command_palette))),
         g_last_action,
     );
 }
@@ -197,7 +197,7 @@ test "menu_macos: invoking Toggle Tab Sidebar fires the action callback" {
     g_last_action = -100;
     menu_macos.wispterm_macos_menu_invoke_for_test(view_idx, item_idx);
     try std.testing.expectEqual(
-        @as(i32, @intCast(@intFromEnum(keybind.Action.toggle_sidebar))),
+        @as(i32, @intCast(@backingInt(keybind.Action.toggle_sidebar))),
         g_last_action,
     );
 }
@@ -257,9 +257,9 @@ test "menu_macos: action item modifiers track keybind.Set.defaults (Ctrl→Cmd d
 test "menu_macos: ⌘Q / ⌘H / ⌥⌘H match the system Quit / Hide / Hide Others items" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     installFreshMenu();
-    const quit: i32 = @intFromEnum(menu_macos.SystemAction.quit);
-    const hide: i32 = @intFromEnum(menu_macos.SystemAction.hide);
-    const hide_others: i32 = @intFromEnum(menu_macos.SystemAction.hide_others);
+    const quit: i32 = @backingInt(menu_macos.SystemAction.quit);
+    const hide: i32 = @backingInt(menu_macos.SystemAction.hide);
+    const hide_others: i32 = @backingInt(menu_macos.SystemAction.hide_others);
     const none: i32 = -1;
 
     try std.testing.expectEqual(quit, menu_macos.wispterm_macos_menu_system_action_for_key_for_test("q", menu_macos.ModCmd));

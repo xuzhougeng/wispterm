@@ -32,13 +32,13 @@ pub fn parsePdfInfoPages(text: []const u8) ?u32 {
 
 /// True when poppler stderr indicates an encrypted document.
 pub fn stderrIndicatesPassword(stderr: []const u8) bool {
-    return std.ascii.indexOfIgnoreCase(stderr, "password") != null or
-        std.ascii.indexOfIgnoreCase(stderr, "encrypted") != null;
+    return std.ascii.findIgnoreCase(stderr, "password") != null or
+        std.ascii.findIgnoreCase(stderr, "encrypted") != null;
 }
 
 /// "N/M" footer indicator (1-based page display).
 pub fn formatPageIndicator(buf: []u8, page_index: u32, page_count: u32) []const u8 {
-    return std.fmt.bufPrint(buf, "{d}/{d}", .{ page_index + 1, page_count }) catch buf[0..0];
+    return std.mem.print(buf, "{d}/{d}", .{ page_index + 1, page_count }) catch buf[0..0];
 }
 
 /// argv for rendering a single 0-based page as PNG on stdout. Slices in the
@@ -51,14 +51,14 @@ pub fn pdftoppmArgv(
     page_index: u32,
     target_width: u32,
 ) [PDFTOPPM_ARGC][]const u8 {
-    var fbs = std.io.fixedBufferStream(num_buf);
-    const w = fbs.writer();
-    const page_start = fbs.pos;
+    var fbs = std.Io.Writer.fixed(num_buf);
+    const w = &fbs;
+    const page_start = fbs.end;
     w.print("{d}", .{page_index + 1}) catch unreachable;
-    const page = num_buf[page_start..fbs.pos];
-    const width_start = fbs.pos;
+    const page = num_buf[page_start..fbs.end];
+    const width_start = fbs.end;
     w.print("{d}", .{target_width}) catch unreachable;
-    const width = num_buf[width_start..fbs.pos];
+    const width = num_buf[width_start..fbs.end];
     return .{
         "pdftoppm", "-png",
         "-cropbox", "-f",

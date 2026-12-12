@@ -129,7 +129,7 @@ fn buildLines(gpa: std.mem.Allocator, messages: []const ai_types.TranscriptMessa
         const body = try truncateMiddle(gpa, redacted, max_chars_per_message);
         defer gpa.free(body);
 
-        const line = try std.fmt.allocPrint(gpa, "[{s}] {s}\n", .{ @tagName(msg.role), body });
+        const line = try gpa.print("[{s}] {s}\n", .{ @tagName(msg.role), body });
         try lines.append(gpa, line);
     }
     return lines.toOwnedSlice(gpa);
@@ -158,7 +158,7 @@ fn truncateMiddle(gpa: std.mem.Allocator, text: []const u8, max_chars: usize) ![
     const tail_len = max_chars - head_len;
     const head_end = snapToCharBoundary(text, head_len);
     const tail_start = snapToCharBoundary(text, text.len - tail_len);
-    return std.fmt.allocPrint(gpa, "{s}{s}{s}", .{
+    return gpa.print("{s}{s}{s}", .{
         text[0..head_end],
         marker,
         text[tail_start..],
@@ -250,7 +250,7 @@ pub fn summarizeSession(
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
         const parsed = parseJsonObjectLenient(arena_state.allocator(), JsonMapResult, raw) catch |err| retry: {
-            const retry_text = try std.fmt.allocPrint(gpa, "{s}\n（上次输出无法解析为 JSON：{s}。请只输出合法 JSON。）", .{ user_text, @errorName(err) });
+            const retry_text = try gpa.print("{s}\n（上次输出无法解析为 JSON：{s}。请只输出合法 JSON。）", .{ user_text, @errorName(err) });
             defer gpa.free(retry_text);
             const retry_raw = try completer.complete(gpa, PROMPT_A_SYSTEM, retry_text);
             gpa.free(raw);
@@ -275,22 +275,21 @@ fn joinLines(gpa: std.mem.Allocator, lines: []const []u8) ![]u8 {
 
 fn buildRollingUserText(gpa: std.mem.Allocator, rolling: ?[]const u8, chunk_text: []const u8) ![]u8 {
     if (rolling) |r| {
-        return std.fmt.allocPrint(gpa, "【目前为止的滚动摘要】\n{s}\n\n【新增对话】\n{s}", .{ r, chunk_text });
+        return gpa.print("【目前为止的滚动摘要】\n{s}\n\n【新增对话】\n{s}", .{ r, chunk_text });
     }
-    return std.fmt.allocPrint(gpa, "【新增对话】\n{s}", .{chunk_text});
+    return gpa.print("【新增对话】\n{s}", .{chunk_text});
 }
 
 fn buildFinalUserText(gpa: std.mem.Allocator, old_summary: ?[]const u8, rolling: ?[]const u8, chunk_text: []const u8) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(gpa);
-    const w = out.writer(gpa);
     if (old_summary) |old| {
-        if (old.len != 0) try w.print("【旧摘要】\n{s}\n\n", .{old});
+        if (old.len != 0) try out.print(gpa, "【旧摘要】\n{s}\n\n", .{old});
     }
     if (rolling) |r| {
-        try w.print("【滚动摘要】\n{s}\n\n", .{r});
+        try out.print(gpa, "【滚动摘要】\n{s}\n\n", .{r});
     }
-    try w.print("【新增对话】\n{s}", .{chunk_text});
+    try out.print(gpa, "【新增对话】\n{s}", .{chunk_text});
     return out.toOwnedSlice(gpa);
 }
 
@@ -381,7 +380,7 @@ fn completeAndParse(arena: std.mem.Allocator, gpa: std.mem.Allocator, completer:
     defer gpa.free(raw);
 
     return parseJsonObjectLenient(arena, T, raw) catch |err| {
-        const retry_text = try std.fmt.allocPrint(gpa, "{s}\n（上次输出无法解析为 JSON：{s}。请只输出合法 JSON。）", .{ user_text, @errorName(err) });
+        const retry_text = try gpa.print("{s}\n（上次输出无法解析为 JSON：{s}。请只输出合法 JSON。）", .{ user_text, @errorName(err) });
         defer gpa.free(retry_text);
         const retry_raw = try completer.complete(gpa, system_prompt, retry_text);
         gpa.free(raw);
@@ -879,8 +878,8 @@ test "memory_digest_digest: reduceDay buckets over 50 sessions by project and sy
     var id_bufs: [60][16]u8 = undefined;
     for (0..60) |i| {
         const project = if (i < 30) "proj-a" else "proj-b";
-        const slug = try std.fmt.bufPrint(&slug_bufs[i], "{s}", .{project});
-        const id = try std.fmt.bufPrint(&id_bufs[i], "s{d}", .{i});
+        const slug = try std.mem.print(&slug_bufs[i], "{s}", .{project});
+        const id = try std.mem.print(&id_bufs[i], "s{d}", .{i});
         sessions[i] = testDailySession(slug, id, "t", "sum", "completed");
     }
 

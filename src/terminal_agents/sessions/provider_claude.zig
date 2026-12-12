@@ -8,12 +8,21 @@ pub fn parseMetadata(
     source_path: []const u8,
     jsonl: []const u8,
 ) ParseError!types.SessionMeta {
+    return parseMetadataWithScratch(allocator, allocator, source_path, jsonl);
+}
+
+fn parseMetadataWithScratch(
+    allocator: std.mem.Allocator,
+    json_scratch: std.mem.Allocator,
+    source_path: []const u8,
+    jsonl: []const u8,
+) ParseError!types.SessionMeta {
     var meta = try initMetadata(allocator, source_path);
     errdefer freeMetadata(allocator, meta);
 
     var lines = std.mem.splitScalar(u8, jsonl, '\n');
     while (lines.next()) |line| {
-        var parsed = (try parseLine(allocator, line)) orelse continue;
+        var parsed = (try parseLine(json_scratch, line)) orelse continue;
         defer parsed.deinit();
 
         if (parsed.value != .object) continue;
@@ -427,53 +436,6 @@ fn daysFromCivil(year_in: i64, month: i64, day: i64) i64 {
     return era * 146097 + doe - 719468;
 }
 
-const MaxAllocAllocator = struct {
-    child: std.mem.Allocator,
-    max_alloc_len: usize,
-    allowed_large_allocs: usize = 0,
-
-    fn allocator(self: *MaxAllocAllocator) std.mem.Allocator {
-        return .{
-            .ptr = self,
-            .vtable = &.{
-                .alloc = alloc,
-                .resize = resize,
-                .remap = remap,
-                .free = free,
-            },
-        };
-    }
-
-    fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
-        const self: *MaxAllocAllocator = @ptrCast(@alignCast(ctx));
-        if (n > self.max_alloc_len and !self.consumeLargeAllocBudget()) return null;
-        return self.child.rawAlloc(n, alignment, ra);
-    }
-
-    fn resize(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) bool {
-        const self: *MaxAllocAllocator = @ptrCast(@alignCast(ctx));
-        if (new_len > self.max_alloc_len and !self.consumeLargeAllocBudget()) return false;
-        return self.child.rawResize(buf, alignment, new_len, ra);
-    }
-
-    fn remap(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) ?[*]u8 {
-        const self: *MaxAllocAllocator = @ptrCast(@alignCast(ctx));
-        if (new_len > self.max_alloc_len and !self.consumeLargeAllocBudget()) return null;
-        return self.child.rawRemap(buf, alignment, new_len, ra);
-    }
-
-    fn free(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, ra: usize) void {
-        const self: *MaxAllocAllocator = @ptrCast(@alignCast(ctx));
-        self.child.rawFree(buf, alignment, ra);
-    }
-
-    fn consumeLargeAllocBudget(self: *MaxAllocAllocator) bool {
-        if (self.allowed_large_allocs == 0) return false;
-        self.allowed_large_allocs -= 1;
-        return true;
-    }
-};
-
 test "ai_history_provider_claude: parses metadata from project transcript" {
     const allocator = std.testing.allocator;
     const jsonl =
@@ -513,13 +475,13 @@ test "ai_history_provider_claude: skips isMeta and folds tool result messages" {
 }
 
 test "ai_history_provider_claude: metadata counts array tool results without joining content" {
-    var guarded = MaxAllocAllocator{
-        .child = std.testing.allocator,
-        .max_alloc_len = 2048,
-        .allowed_large_allocs = 12,
-    };
-    const allocator = guarded.allocator();
-    const block = "x" ** 512;
+    // Give the JSON parser its own scratch allocator. Its arena growth and
+    // remaps depend on the target. Metadata fits in 1 KiB, whereas joining
+    // the six tool blocks would require over 3 KiB.
+    var storage: [1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    const allocator = fixed.allocator();
+    const block = @import("../../test_data.zig").repeat("x", 512);
     const jsonl =
         \\{"sessionId":"claude-abc","cwd":"/home/me/project","timestamp":"2026-05-31T10:00:00.000Z","type":"user","message":{"role":"user","content":"Title text"}}
         \\{"sessionId":"claude-abc","cwd":"/home/me/project","timestamp":"2026-05-31T10:01:00.000Z","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"
@@ -538,11 +500,10 @@ test "ai_history_provider_claude: metadata counts array tool results without joi
         \\
     ;
 
-    const meta = try parseMetadata(allocator, "/home/me/.claude/projects/project/claude-abc.jsonl", jsonl);
+    const meta = try parseMetadataWithScratch(allocator, std.testing.allocator, "/home/me/.claude/projects/project/claude-abc.jsonl", jsonl);
     defer freeMetadata(allocator, meta);
     try std.testing.expectEqualStrings("Title text", meta.title);
     try std.testing.expectEqual(@as(u32, 2), meta.message_count);
-    try std.testing.expectEqual(@as(usize, 0), guarded.allowed_large_allocs);
 }
 
 test "ai_history_provider_claude: joins text blocks from tool result arrays" {

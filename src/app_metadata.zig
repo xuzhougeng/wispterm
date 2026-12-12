@@ -9,7 +9,7 @@ pub const version = build_options.app_version;
 pub const release_notes = build_options.release_notes;
 
 pub fn versionLine(buf: []u8) ![]const u8 {
-    return std.fmt.bufPrint(buf, "{s} {s}", .{ name, version });
+    return std.mem.print(buf, "{s} {s}", .{ name, version });
 }
 
 pub fn printVersion(writer: anytype) !void {

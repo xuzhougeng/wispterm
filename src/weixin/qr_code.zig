@@ -496,6 +496,6 @@ test "qr_code: grows through supported versions" {
 test "qr_code: rejects empty and oversized payloads" {
     try std.testing.expectError(EncodeError.EmptyPayload, encodeText(std.testing.allocator, ""));
 
-    const payload = [_]u8{'x'} ** 400;
+    const payload = @as([400]u8, @splat('x'));
     try std.testing.expectError(EncodeError.PayloadTooLong, encodeText(std.testing.allocator, &payload));
 }

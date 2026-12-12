@@ -19,6 +19,8 @@
 //! Only installs that look like a signed portable release take part: the
 //! running wispterm.exe is validly signed and `version.txt` sits beside it.
 //! Anything else (a dev build, macOS, Linux) keeps the manual download flow.
+const winapi = @import("platform/winapi.zig");
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const update_stage = @import("update_stage.zig");
@@ -73,7 +75,7 @@ pub const StageRequest = struct {
 
 pub const Controller = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     phase: Phase = .idle,
     outcome: Outcome = .none,
     thread: ?std.Thread = null,
@@ -140,19 +142,19 @@ pub const Controller = struct {
 
     fn detectLocked(self: *Controller) !bool {
         if (builtin.os.tag != .windows) return false;
-        const exe = try std.fs.selfExePathAlloc(self.allocator);
+        const exe = try std.process.executablePathAlloc(app_io.io(), self.allocator);
         var keep = false;
         defer if (!keep) self.allocator.free(exe);
         if (!std.ascii.eqlIgnoreCase(std.fs.path.basename(exe), main_exe_name)) return false;
         const dir_path = std.fs.path.dirname(exe) orelse return false;
 
-        var install = try std.fs.openDirAbsolute(dir_path, .{});
-        defer install.close();
-        install.access("version.txt", .{}) catch return false;
+        var install = try std.Io.Dir.openDirAbsolute(app_io.io(), dir_path, .{});
+        defer install.close(app_io.io());
+        install.access(app_io.io(), "version.txt", .{}) catch return false;
         var subject_buf: [authenticode.subject_buffer_len]u8 = undefined;
         if (authenticode.signerSubject(exe, &subject_buf) == null) return false;
         // Not ours to write (Program Files): the manual flow applies.
-        install.makePath(update_stage.staging_dir_name) catch return false;
+        install.createDirPath(app_io.io(), update_stage.staging_dir_name) catch return false;
 
         self.install_dir = try self.allocator.dupe(u8, dir_path);
         self.exe_path = exe;
@@ -302,28 +304,28 @@ pub const Controller = struct {
         const asset_name = self.asset_name_buf[0..self.asset_name_len];
         const url = self.asset_url_buf[0..self.asset_url_len];
 
-        var install = try std.fs.openDirAbsolute(self.install_dir, .{});
-        defer install.close();
-        try install.makePath(update_stage.staging_dir_name);
-        var staging = try install.openDir(update_stage.staging_dir_name, .{ .iterate = true });
-        defer staging.close();
+        var install = try std.Io.Dir.openDirAbsolute(app_io.io(), self.install_dir, .{});
+        defer install.close(app_io.io());
+        try install.createDirPath(app_io.io(), update_stage.staging_dir_name);
+        var staging = try install.openDir(app_io.io(), update_stage.staging_dir_name, .{ .iterate = true });
+        defer staging.close(app_io.io());
 
         // A release staged earlier and never installed is replaced.
-        staging.deleteTree(tag) catch {};
-        staging.deleteFile(asset_name) catch {};
+        staging.deleteTree(app_io.io(), tag) catch {};
+        staging.deleteFile(app_io.io(), asset_name) catch {};
 
         const zip_path = try std.fs.path.join(self.allocator, &.{ self.install_dir, update_stage.staging_dir_name, asset_name });
         defer self.allocator.free(zip_path);
         try update_install.downloadAsset(self.allocator, url, zip_path);
-        defer staging.deleteFile(asset_name) catch {};
+        defer staging.deleteFile(app_io.io(), asset_name) catch {};
         try update_stage.verifySha256(staging, asset_name, self.digest);
 
-        try staging.makePath(tag);
-        var staged = try staging.openDir(tag, .{ .iterate = true });
-        defer staged.close();
-        errdefer staging.deleteTree(tag) catch {};
+        try staging.createDirPath(app_io.io(), tag);
+        var staged = try staging.openDir(app_io.io(), tag, .{ .iterate = true });
+        defer staged.close(app_io.io());
+        errdefer staging.deleteTree(app_io.io(), tag) catch {};
         try update_stage.extractZip(staging, asset_name, staged);
-        staged.access(main_exe_name, .{}) catch return error.UpdateMissingProgram;
+        staged.access(app_io.io(), main_exe_name, .{}) catch return error.UpdateMissingProgram;
 
         try self.verifySignatures(staged, tag);
     }
@@ -332,7 +334,7 @@ pub const Controller = struct {
     /// (named wispterm*) by the publisher of the running program. Bundled
     /// Microsoft binaries (conpty.dll, OpenConsole.exe, WebView2Loader.dll)
     /// keep Microsoft's signature.
-    fn verifySignatures(self: *Controller, staged: std.fs.Dir, tag: []const u8) !void {
+    fn verifySignatures(self: *Controller, staged: std.Io.Dir, tag: []const u8) !void {
         const files = try update_stage.listStagedFiles(self.allocator, staged, main_exe_name);
         defer update_stage.freePaths(self.allocator, files);
         for (files) |rel| {
@@ -349,12 +351,12 @@ pub const Controller = struct {
     }
 
     fn swapLocked(self: *Controller) !update_stage.Journal {
-        var install = try std.fs.openDirAbsolute(self.install_dir, .{ .iterate = true });
-        defer install.close();
+        var install = try std.Io.Dir.openDirAbsolute(app_io.io(), self.install_dir, .{ .iterate = true });
+        defer install.close(app_io.io());
         const staged_rel = try std.fs.path.join(self.allocator, &.{ update_stage.staging_dir_name, self.tag_buf[0..self.tag_len] });
         defer self.allocator.free(staged_rel);
-        var staged = try install.openDir(staged_rel, .{ .iterate = true });
-        defer staged.close();
+        var staged = try install.openDir(app_io.io(), staged_rel, .{ .iterate = true });
+        defer staged.close(app_io.io());
         return update_stage.swapIn(self.allocator, staged, install, main_exe_name);
     }
 
@@ -385,10 +387,10 @@ pub const Controller = struct {
         };
         defer journal.deinit();
         errdefer {
-            var install = std.fs.openDirAbsolute(self.install_dir, .{}) catch null;
+            var install = std.Io.Dir.openDirAbsolute(app_io.io(), self.install_dir, .{}) catch null;
             if (install) |*dir| {
                 journal.rollback(dir.*) catch |err| std.debug.print("Update: rollback incomplete: {}\n", .{err});
-                dir.close();
+                dir.close(app_io.io());
             }
         }
         try launchAndAwait(self.allocator, self.exe_path);
@@ -410,36 +412,36 @@ fn isOwnBinary(rel: []const u8) bool {
 /// then ended, and the caller rolls back.
 fn launchAndAwait(allocator: std.mem.Allocator, exe: []const u8) !void {
     const pid = currentPid();
-    var marker_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var marker_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const marker = try markerPath(allocator, &marker_buf, pid);
-    std.fs.deleteFileAbsolute(marker) catch {};
-    defer std.fs.deleteFileAbsolute(marker) catch {};
+    std.Io.Dir.deleteFileAbsolute(app_io.io(), marker) catch {};
+    defer std.Io.Dir.deleteFileAbsolute(app_io.io(), marker) catch {};
 
-    var env = try std.process.getEnvMap(allocator);
+    var env = try app_io.environ().createMap(allocator);
     defer env.deinit();
     try env.put(started_env, marker);
     var pid_buf: [16]u8 = undefined;
-    try env.put(replaces_env, try std.fmt.bufPrint(&pid_buf, "{d}", .{pid}));
+    try env.put(replaces_env, try std.mem.print(&pid_buf, "{d}", .{pid}));
 
     const cwd = std.fs.path.dirname(exe);
-    var child = std.process.Child.init(&.{exe}, allocator);
-    child.env_map = &env;
-    child.cwd = cwd;
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{exe} };
+    spawn_options.environ_map = &env;
+    if (cwd) |path| spawn_options.cwd = .{ .path = path };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .ignore;
+    var child = try std.process.spawn(app_io.io(), spawn_options);
 
     var waited: u64 = 0;
     while (waited < start_wait_ms) : (waited += 50) {
-        if (std.fs.accessAbsolute(marker, .{})) |_| return else |_| {}
+        if (std.Io.Dir.accessAbsolute(app_io.io(), marker, .{})) |_| return else |_| {}
         if (childExited(&child)) {
-            if (std.fs.accessAbsolute(marker, .{})) |_| return else |_| {}
+            if (std.Io.Dir.accessAbsolute(app_io.io(), marker, .{})) |_| return else |_| {}
             return error.NewVersionExited;
         }
-        std.Thread.sleep(50 * std.time.ns_per_ms);
+        app_io.sleep(50 * std.time.ns_per_ms);
     }
-    _ = child.kill() catch {};
+    child.kill(app_io.io());
     return error.NewVersionSilent;
 }
 
@@ -447,7 +449,7 @@ fn markerPath(allocator: std.mem.Allocator, buf: []u8, pid: u32) ![]const u8 {
     const tmp = try platform_dirs.tempDir(allocator);
     defer allocator.free(tmp);
     var name_buf: [48]u8 = undefined;
-    const name = try std.fmt.bufPrint(&name_buf, "wispterm-update-started-{d}", .{pid});
+    const name = try std.mem.print(&name_buf, "wispterm-update-started-{d}", .{pid});
     const joined = try std.fs.path.join(allocator, &.{ tmp, name });
     defer allocator.free(joined);
     if (joined.len > buf.len) return error.NameTooLong;
@@ -457,7 +459,7 @@ fn markerPath(allocator: std.mem.Allocator, buf: []u8, pid: u32) ![]const u8 {
 
 fn currentPid() u32 {
     return switch (builtin.os.tag) {
-        .windows => std.os.windows.GetCurrentProcessId(),
+        .windows => winapi.GetCurrentProcessId(),
         else => @intCast(std.c.getpid()),
     };
 }
@@ -465,7 +467,7 @@ fn currentPid() u32 {
 fn childExited(child: *std.process.Child) bool {
     if (builtin.os.tag != .windows) return false;
     const WAIT_OBJECT_0: u32 = 0;
-    return std.os.windows.kernel32.WaitForSingleObject(child.id, 0) == WAIT_OBJECT_0;
+    return winapi.WaitForSingleObject(child.id.?, 0) == WAIT_OBJECT_0;
 }
 
 /// Startup half of the relaunch, called early in main on every launch:
@@ -479,47 +481,47 @@ pub fn onStartup(allocator: std.mem.Allocator) void {
 }
 
 fn reportStarted(allocator: std.mem.Allocator) void {
-    const marker = std.process.getEnvVarOwned(allocator, started_env) catch return;
+    const marker = app_io.environ().getAlloc(allocator, started_env) catch return;
     defer allocator.free(marker);
     clearEnv(started_env);
     if (!std.fs.path.isAbsolute(marker)) return;
-    var f = std.fs.createFileAbsolute(marker, .{}) catch return;
-    defer f.close();
+    var f = std.Io.Dir.createFileAbsolute(app_io.io(), marker, .{}) catch return;
+    defer f.close(app_io.io());
     var buf: [16]u8 = undefined;
-    f.writeAll(std.fmt.bufPrint(&buf, "{d}", .{currentPid()}) catch return) catch {};
+    f.writeStreamingAll(app_io.io(), std.mem.print(&buf, "{d}", .{currentPid()}) catch return) catch {};
 }
 
 fn awaitPredecessor(allocator: std.mem.Allocator) void {
-    const value = std.process.getEnvVarOwned(allocator, replaces_env) catch return;
+    const value = app_io.environ().getAlloc(allocator, replaces_env) catch return;
     defer allocator.free(value);
     clearEnv(replaces_env);
     const pid = std.fmt.parseInt(u32, value, 10) catch return;
     if (pid == 0) return;
     const win = struct {
         const SYNCHRONIZE: u32 = 0x00100000;
-        extern "kernel32" fn OpenProcess(access: u32, inherit: std.os.windows.BOOL, pid: u32) callconv(.winapi) ?std.os.windows.HANDLE;
+        extern "kernel32" fn OpenProcess(access: u32, inherit: i32, pid: u32) callconv(.winapi) ?std.os.windows.HANDLE;
     };
-    const handle = win.OpenProcess(win.SYNCHRONIZE, std.os.windows.FALSE, pid) orelse return;
+    const handle = win.OpenProcess(win.SYNCHRONIZE, 0, pid) orelse return;
     defer std.os.windows.CloseHandle(handle);
-    _ = std.os.windows.kernel32.WaitForSingleObject(handle, predecessor_wait_ms);
+    _ = winapi.WaitForSingleObject(handle, predecessor_wait_ms);
 }
 
 /// Keep the markers out of the environment our shells inherit.
 fn clearEnv(comptime name: []const u8) void {
     if (builtin.os.tag != .windows) return;
     const wide = std.unicode.utf8ToUtf16LeStringLiteral(name);
-    _ = std.os.windows.kernel32.SetEnvironmentVariableW(wide, null);
+    _ = winapi.SetEnvironmentVariableW(wide, null);
 }
 
 /// Remove what the last update moved aside and the staging folder. Only when
 /// a staging folder exists, so ordinary launches do not walk the install.
 fn cleanupInstall(allocator: std.mem.Allocator) void {
-    const exe = std.fs.selfExePathAlloc(allocator) catch return;
+    const exe = std.process.executablePathAlloc(app_io.io(), allocator) catch return;
     defer allocator.free(exe);
     const dir_path = std.fs.path.dirname(exe) orelse return;
-    var install = std.fs.openDirAbsolute(dir_path, .{ .iterate = true }) catch return;
-    defer install.close();
-    install.access(update_stage.staging_dir_name, .{}) catch return;
+    var install = std.Io.Dir.openDirAbsolute(app_io.io(), dir_path, .{ .iterate = true }) catch return;
+    defer install.close(app_io.io());
+    install.access(app_io.io(), update_stage.staging_dir_name, .{}) catch return;
     update_stage.removeAsideFiles(allocator, install);
     update_stage.removeStaging(install);
 }

@@ -74,9 +74,9 @@ pub const FontDiscovery = struct {
     ) !?*FallbackFont {
         _ = self;
         _ = style;
-        const family_z = try std.heap.c_allocator.dupeZ(u8, family_name);
+        const family_z = try std.heap.c_allocator.dupeSentinel(u8, family_name, 0);
         defer std.heap.c_allocator.free(family_z);
-        const handle = wispterm_coretext_find_font(family_z.ptr, @intCast(@intFromEnum(weight))) orelse return null;
+        const handle = wispterm_coretext_find_font(family_z.ptr, @intCast(@backingInt(weight))) orelse return null;
         return try FallbackFont.wrap(handle);
     }
 
@@ -170,7 +170,7 @@ pub fn fontFilePathAlloc(allocator: std.mem.Allocator, font: *FallbackFont) ?Fon
     const raw_path = wispterm_coretext_font_copy_path(font.handle) orelse return null;
     defer wispterm_coretext_free(raw_path);
 
-    const path = allocator.dupeZ(u8, std.mem.span(raw_path)) catch return null;
+    const path = allocator.dupeSentinel(u8, std.mem.span(raw_path), 0) catch return null;
     return .{
         .path = path,
         .face_index = 0,

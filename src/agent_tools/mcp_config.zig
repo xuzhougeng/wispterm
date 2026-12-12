@@ -7,6 +7,7 @@
 //! `setEnabled`) take a plain allocator so they're unit-testable against a temp
 //! config dir; `run` wraps them with argument parsing, the approval gate, and
 //! the cache reload.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("../assistant/conversation/types.zig");
 const mcp_registry = @import("../tools/mcp_registry.zig");
@@ -58,7 +59,7 @@ pub fn addServer(allocator: std.mem.Allocator, name: []const u8, command: []cons
     try list.append(allocator, .{ .name = @constCast(name), .command = @constCast(command), .args = argv, .enabled = enabled });
 
     try mcp_registry.saveConfigFile(allocator, list.items);
-    return std.fmt.allocPrint(allocator, "{s} MCP server \"{s}\" ({s}).", .{ if (replaced) "Updated" else "Added", name, if (enabled) "enabled" else "disabled" });
+    return allocator.print("{s} MCP server \"{s}\" ({s}).", .{ if (replaced) "Updated" else "Added", name, if (enabled) "enabled" else "disabled" });
 }
 
 /// Remove a server by name. Returns a message noting whether it existed.
@@ -76,9 +77,9 @@ pub fn removeServer(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
         }
         try list.append(allocator, s);
     }
-    if (!found) return std.fmt.allocPrint(allocator, "No MCP server named \"{s}\".", .{name});
+    if (!found) return allocator.print("No MCP server named \"{s}\".", .{name});
     try mcp_registry.saveConfigFile(allocator, list.items);
-    return std.fmt.allocPrint(allocator, "Removed MCP server \"{s}\".", .{name});
+    return allocator.print("Removed MCP server \"{s}\".", .{name});
 }
 
 /// Enable or disable an existing server by name.
@@ -93,9 +94,9 @@ pub fn setEnabled(allocator: std.mem.Allocator, name: []const u8, enabled: bool)
             found = true;
         }
     }
-    if (!found) return std.fmt.allocPrint(allocator, "No MCP server named \"{s}\".", .{name});
+    if (!found) return allocator.print("No MCP server named \"{s}\".", .{name});
     try mcp_registry.saveConfigFile(allocator, servers);
-    return std.fmt.allocPrint(allocator, "{s} MCP server \"{s}\".", .{ if (enabled) "Enabled" else "Disabled", name });
+    return allocator.print("{s} MCP server \"{s}\".", .{ if (enabled) "Enabled" else "Disabled", name });
 }
 
 /// Parse the `args` field as either a JSON array of strings or a single
@@ -129,7 +130,7 @@ fn approve(ctx: *ToolContext, action: []const u8, name: []const u8) bool {
         .confirm, .auto => {},
     }
     var buf: [256]u8 = undefined;
-    const summary = std.fmt.bufPrint(&buf, "mcp_config {s} {s}", .{ action, name }) catch "mcp_config change";
+    const summary = std.mem.print(&buf, "mcp_config {s} {s}", .{ action, name }) catch "mcp_config change";
     return ctx.requestApproval("mcp_config", summary, "Change MCP server configuration");
 }
 
@@ -156,7 +157,7 @@ fn approveAdd(ctx: *ToolContext, name: []const u8, command: []const u8, argv: []
 }
 
 fn errText(allocator: std.mem.Allocator, err: anyerror) ![]u8 {
-    return std.fmt.allocPrint(allocator, "MCP config error: {s}", .{@errorName(err)});
+    return allocator.print("MCP config error: {s}", .{@errorName(err)});
 }
 
 /// Tool entrypoint. `list` is read-only; `add`/`remove`/`enable`/`disable`
@@ -202,15 +203,15 @@ pub fn run(ctx: *ToolContext, arguments_json: []const u8) ![]u8 {
         return msg;
     }
 
-    return std.fmt.allocPrint(ctx.allocator, "Unknown action \"{s}\". Use: list, add, remove, enable, disable.", .{action});
+    return ctx.allocator.print("Unknown action \"{s}\". Use: list, add, remove, enable, disable.", .{action});
 }
 
 // --- tests: core ops against a temp config dir (no ToolContext needed) -------
 
 const dirs = @import("../platform/dirs.zig");
 
-fn setupTempConfig(a: std.mem.Allocator, tmp: *std.testing.TmpDir) ![]u8 {
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+fn setupTempConfig(a: std.mem.Allocator, tmp: *std.testing.TmpDir) ![:0]u8 {
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     dirs.setTestConfigDirOverride(dir_path);
     return dir_path;
 }

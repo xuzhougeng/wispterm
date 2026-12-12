@@ -7,6 +7,7 @@
 //!     printed, logged or written to disk.
 //!   • Only host+path of the wss URL may appear in logs.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 
@@ -28,8 +29,6 @@ pub fn needsRefresh(expiry_s: i64, now_s: i64) bool {
 /// Builds the `content` JSON string for a text message, e.g.
 /// `{"text":"hello \"world\""}`.  Caller owns the returned slice.
 pub fn buildTextContent(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
-    // std.json.Stringify.valueAlloc is the correct 0.15.2 API for alloc-based
-    // JSON serialisation (see src/weixin/ilink_codec.zig for precedent).
     return std.json.Stringify.valueAlloc(alloc, .{ .text = text }, .{});
 }
 
@@ -79,7 +78,7 @@ pub fn tenantAccessToken(alloc: std.mem.Allocator, creds: types.Credentials) !To
         .app_secret = creds.app_secret,
     }, .{});
 
-    const url = try std.fmt.allocPrint(a, "{s}/open-apis/auth/v3/tenant_access_token/internal", .{types.apiBase()});
+    const url = try a.print("{s}/open-apis/auth/v3/tenant_access_token/internal", .{types.apiBase()});
     const resp = try httpsPost(alloc, a, url, body);
 
     const Resp = struct {
@@ -99,7 +98,7 @@ pub fn tenantAccessToken(alloc: std.mem.Allocator, creds: types.Credentials) !To
         return error.FeishuTokenFailed;
     }
 
-    const now = std.time.timestamp();
+    const now = std.Io.Timestamp.now(app_io.io(), .real).toSeconds();
     return .{
         .token = try alloc.dupe(u8, parsed.tenant_access_token),
         .expire_s = now + parsed.expire,
@@ -114,7 +113,7 @@ pub const TokenCache = struct {
     token: ?[]u8 = null,
     /// Absolute Unix expiry timestamp (0 = no cached token).
     expiry_s: i64 = 0,
-    mu: std.Thread.Mutex = .{},
+    mu: app_io.Mutex = .{},
 
     /// Returns the cached token if still fresh, otherwise fetches a new one.
     /// The returned slice is valid until the next call to `get` or `deinit`.
@@ -123,7 +122,7 @@ pub const TokenCache = struct {
         self.mu.lock();
         defer self.mu.unlock();
 
-        const now = std.time.timestamp();
+        const now = std.Io.Timestamp.now(app_io.io(), .real).toSeconds();
         if (self.token) |tok| {
             if (!needsRefresh(self.expiry_s, now)) return tok;
         }
@@ -171,7 +170,7 @@ pub fn discoverWsEndpoint(alloc: std.mem.Allocator, creds: types.Credentials) !W
         .AppSecret = creds.app_secret,
     }, .{});
 
-    const url = try std.fmt.allocPrint(a, "{s}/callback/ws/endpoint", .{types.apiBase()});
+    const url = try a.print("{s}/callback/ws/endpoint", .{types.apiBase()});
     const resp = try httpsPost(alloc, a, url, body);
 
     const ClientConfig = struct {
@@ -247,8 +246,7 @@ pub fn sendMessage(
         .content = content,
     }, .{});
 
-    const url = try std.fmt.allocPrint(
-        a,
+    const url = try a.print(
         "{s}/open-apis/im/v1/messages?receive_id_type={s}",
         .{ types.apiBase(), receive_id_type },
     );
@@ -326,7 +324,7 @@ pub fn createStreamingCard(alloc: std.mem.Allocator, token: []const u8, card_jso
         .data = card_json,
     }, .{});
 
-    const url = try std.fmt.allocPrint(a, "{s}/open-apis/cardkit/v1/cards", .{types.apiBase()});
+    const url = try a.print("{s}/open-apis/cardkit/v1/cards", .{types.apiBase()});
     const resp = try httpsReqWithBearer(alloc, a, .POST, url, token, body);
 
     const Data = struct { card_id: []const u8 = "" };
@@ -367,8 +365,7 @@ pub fn sendCardMessage(
         .msg_type = "interactive",
         .content = content,
     }, .{});
-    const url = try std.fmt.allocPrint(
-        a,
+    const url = try a.print(
         "{s}/open-apis/im/v1/messages?receive_id_type={s}",
         .{ types.apiBase(), receive_id_type },
     );
@@ -410,8 +407,7 @@ pub fn streamCardContent(
     defer arena.deinit();
     const a = arena.allocator();
 
-    const url = try std.fmt.allocPrint(
-        a,
+    const url = try a.print(
         "{s}/open-apis/cardkit/v1/cards/{s}/elements/{s}/content",
         .{ types.apiBase(), card_id, element_id },
     );
@@ -430,8 +426,7 @@ pub fn closeStreaming(
     defer arena.deinit();
     const a = arena.allocator();
 
-    const url = try std.fmt.allocPrint(
-        a,
+    const url = try a.print(
         "{s}/open-apis/cardkit/v1/cards/{s}/settings",
         .{ types.apiBase(), card_id },
     );
@@ -457,8 +452,7 @@ pub fn patchMessageCard(
     defer arena.deinit();
     const a = arena.allocator();
 
-    const url = try std.fmt.allocPrint(
-        a,
+    const url = try a.print(
         "{s}/open-apis/im/v1/messages/{s}",
         .{ types.apiBase(), message_id },
     );
@@ -477,7 +471,7 @@ pub fn getBotOpenId(alloc: std.mem.Allocator, token: []const u8) ![]u8 {
     defer arena.deinit();
     const a = arena.allocator();
 
-    const url = try std.fmt.allocPrint(a, "{s}/open-apis/bot/v3/info", .{types.apiBase()});
+    const url = try a.print("{s}/open-apis/bot/v3/info", .{types.apiBase()});
     const resp = try httpsGetWithBearer(alloc, a, url, token);
 
     const BotInfo = struct {
@@ -511,7 +505,7 @@ fn httpsPost(
     url: []const u8,
     body: []const u8,
 ) ![]u8 {
-    var client: std.http.Client = .{ .allocator = client_alloc };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = client_alloc };
     defer client.deinit();
 
     var out: std.Io.Writer.Allocating = .init(resp_arena);
@@ -552,11 +546,11 @@ fn httpsReqWithBearer(
     token: []const u8,
     body: []const u8,
 ) ![]u8 {
-    var client: std.http.Client = .{ .allocator = client_alloc };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = client_alloc };
     defer client.deinit();
 
     // Build "Bearer <token>" in the arena; never store or print token itself.
-    const auth = try std.fmt.allocPrint(resp_arena, "Bearer {s}", .{token});
+    const auth = try resp_arena.print("Bearer {s}", .{token});
 
     var out: std.Io.Writer.Allocating = .init(resp_arena);
     const response = try client.fetch(.{
@@ -596,10 +590,10 @@ fn httpsGetWithBearer(
     url: []const u8,
     token: []const u8,
 ) ![]u8 {
-    var client: std.http.Client = .{ .allocator = client_alloc };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = client_alloc };
     defer client.deinit();
 
-    const auth = try std.fmt.allocPrint(resp_arena, "Bearer {s}", .{token});
+    const auth = try resp_arena.print("Bearer {s}", .{token});
 
     var out: std.Io.Writer.Allocating = .init(resp_arena);
     const response = try client.fetch(.{

@@ -3,6 +3,7 @@
 //! Enable with `WISPTERM_D3D11_AUTO_DRY_RUN_SMOKE=1`. This logs selector
 //! decisions without changing the active backend or writing fallback markers.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const build_options = @import("build_options");
 
@@ -39,7 +40,7 @@ fn enabled() bool {
     if (checked_env) return enabled_cache;
     checked_env = true;
 
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, ENV_NAME) catch {
+    const value = app_io.environ().getAlloc(std.heap.page_allocator, ENV_NAME) catch {
         enabled_cache = false;
         return enabled_cache;
     };

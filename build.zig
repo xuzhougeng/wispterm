@@ -1,4 +1,5 @@
 const std = @import("std");
+const translate_c = @import("translate_c");
 const apple_sdk = @import("apple-sdk");
 const build_guards = @import("src/build_guards.zig");
 
@@ -91,8 +92,8 @@ const MacosBundleMetadata = struct {
 const macos_minimum_version: std.SemanticVersion = .{ .major = 12, .minor = 0, .patch = 0 };
 
 /// A macOS target that names no version (`-Dtarget=aarch64-macos`,
-/// `-Dtarget=native`) would otherwise get Zig's default minimum (13.0 in Zig
-/// 0.15.2) or the build host's own version. Pin it to `macos_minimum_version`,
+/// `-Dtarget=native`) would otherwise get Zig's default minimum
+/// or the build host's own version. Pin it to `macos_minimum_version`,
 /// as Ghostty does with `osVersionMin`. An explicit version
 /// (`-Dtarget=aarch64-macos.14.0`) is kept. Returns null when nothing changes.
 fn macosMinimumVersionQuery(query: std.Target.Query, os_tag: std.Target.Os.Tag) ?std.Target.Query {
@@ -105,9 +106,9 @@ fn macosMinimumVersionQuery(query: std.Target.Query, os_tag: std.Target.Os.Tag) 
 /// `LSMinimumSystemVersion` spelling: "12.0", or "12.0.1" when a patch is set.
 fn macosVersionString(allocator: std.mem.Allocator, version: std.SemanticVersion) []const u8 {
     return if (version.patch == 0)
-        std.fmt.allocPrint(allocator, "{d}.{d}", .{ version.major, version.minor }) catch @panic("OOM")
+        allocator.print("{d}.{d}", .{ version.major, version.minor }) catch @panic("OOM")
     else
-        std.fmt.allocPrint(allocator, "{d}.{d}.{d}", .{ version.major, version.minor, version.patch }) catch @panic("OOM");
+        allocator.print("{d}.{d}.{d}", .{ version.major, version.minor, version.patch }) catch @panic("OOM");
 }
 
 const EmbeddedBrowserBackend = enum {
@@ -179,11 +180,10 @@ fn appFrameworksFor(features: PlatformFeatures) []const []const u8 {
 /// library at configure time, so build paths are not hardcoded per distro.
 /// Returns null when pkg-config or the variable is unavailable.
 fn pkgConfigVariable(b: *std.Build, lib: []const u8, variable: []const u8) ?[]const u8 {
-    const result = std.process.Child.run(.{
-        .allocator = b.allocator,
+    const result = std.process.run(b.allocator, b.graph.io, .{
         .argv = &.{ "pkg-config", b.fmt("--variable={s}", .{variable}), lib },
     }) catch return null;
-    if (result.term != .Exited or result.term.Exited != 0) return null;
+    if (result.term != .exited or result.term.exited != 0) return null;
     const trimmed = std.mem.trim(u8, result.stdout, " \t\r\n");
     return if (trimmed.len == 0) null else b.dupe(trimmed);
 }
@@ -246,7 +246,7 @@ fn macosMinimumCheckScriptPath() []const u8 {
 /// Services (Info.plist) and dyld (LC_BUILD_VERSION minos) agree on the floor.
 fn macosInfoPlist(allocator: std.mem.Allocator, app_version: []const u8, minimum_system_version: []const u8) []const u8 {
     const metadata = macosBundleMetadata();
-    return std.fmt.allocPrint(allocator,
+    return allocator.print(
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         \\<plist version="1.0">
@@ -721,7 +721,7 @@ pub fn build(b: *std.Build) void {
         bool,
         "run-foreign-tests",
         "Attempt to run target test binaries even when the target OS differs from the host.",
-    ) orelse b.enable_wine;
+    ) orelse false;
     const emit_desktop_exe = b.option(
         bool,
         "emit-desktop-exe",
@@ -743,7 +743,7 @@ pub fn build(b: *std.Build) void {
         "emit-bench",
         "Build the standalone wispterm-bench CPU benchmark CLI (links ghostty-vt).",
     ) orelse false;
-    const app_version = packageVersion(b);
+    const app_version = @import("build.zig.zon").version;
 
     if (emit_desktop_exe) {
         const exe_mod = createAppModule(b, target, optimize, app_version, platform, webview, debug_console, gpu_backend);
@@ -770,7 +770,7 @@ pub fn build(b: *std.Build) void {
             // Debug builds and diagnostic (-Ddebug-console) builds use the Console
             // subsystem so std.debug.print / std.log are visible; normal release
             // uses the Windows GUI subsystem to avoid a background console window.
-            exe.subsystem = if (optimize == .Debug or debug_console) .Console else .Windows;
+            exe.subsystem = if (optimize == .debug or debug_console) .console else .windows;
         }
 
         b.installArtifact(exe);
@@ -785,7 +785,7 @@ pub fn build(b: *std.Build) void {
                 .name = "wispterm-ssh-askpass",
                 .root_module = askpass_mod,
             });
-            askpass_exe.subsystem = .Windows;
+            askpass_exe.subsystem = .windows;
             b.installArtifact(askpass_exe);
 
             const shell_mod = b.createModule(.{
@@ -837,7 +837,7 @@ pub fn build(b: *std.Build) void {
             .name = "wisptermctl",
             .root_module = ctl_mod,
         });
-        if (platform.supports_gui_subsystem) ctl_exe.subsystem = .Console; // it is a CLI
+        if (platform.supports_gui_subsystem) ctl_exe.subsystem = .console; // it is a CLI
         const wisptermctl_step = b.step("wisptermctl", "Build the standalone wisptermctl CLI client (separate artifact; not bundled with the app)");
         wisptermctl_step.dependOn(&b.addInstallArtifact(ctl_exe, .{}).step);
     }
@@ -852,7 +852,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .windows) ssh_proxy_mod.linkSystemLibrary("ws2_32", .{});
     const ssh_proxy_exe = b.addExecutable(.{ .name = "wispterm-ssh-proxy", .root_module = ssh_proxy_mod });
     if (platform.supports_app_bundle) apple_sdk.addPaths(b, ssh_proxy_exe) catch @panic("failed to locate Apple SDK for SSH proxy bridge");
-    if (platform.supports_gui_subsystem) ssh_proxy_exe.subsystem = .Console;
+    if (platform.supports_gui_subsystem) ssh_proxy_exe.subsystem = .console;
     b.installArtifact(ssh_proxy_exe);
     const ssh_proxy_step = b.step("ssh-proxy", "Build the bundled SOCKS5/HTTP CONNECT stdio bridge");
     ssh_proxy_step.dependOn(&b.addInstallArtifact(ssh_proxy_exe, .{}).step);
@@ -866,14 +866,14 @@ pub fn build(b: *std.Build) void {
         .name = "wispterm-filetool",
         .root_module = filetool_mod,
     });
-    if (platform.supports_gui_subsystem) filetool_exe.subsystem = .Console;
+    if (platform.supports_gui_subsystem) filetool_exe.subsystem = .console;
     const filetool_step = b.step("wispterm-filetool", "Build the standalone remote-side file edit helper");
     filetool_step.dependOn(&b.addInstallArtifact(filetool_exe, .{}).step);
 
     // ponytail: root_source_file is a thin forwarder at the src/ module
     // boundary — memory_digest/scan_main.zig itself reaches into
     // ../platform and ../terminal_agents (via run.zig), so it can't be the
-    // module root directly (Zig 0.15 forbids imports outside the root's
+    // module root directly (Zig forbids imports outside the root's
     // directory). See src/wispterm_memory_digest_main.zig.
     const memory_digest_mod = b.createModule(.{
         .root_source_file = b.path("src/wispterm_memory_digest_main.zig"),
@@ -884,7 +884,7 @@ pub fn build(b: *std.Build) void {
         .name = "wispterm-memory-digest",
         .root_module = memory_digest_mod,
     });
-    if (platform.supports_gui_subsystem) memory_digest_exe.subsystem = .Console;
+    if (platform.supports_gui_subsystem) memory_digest_exe.subsystem = .console;
     const memory_digest_step = b.step("memory-digest", "Build the dev memory-digest scanner CLI (not bundled with the app)");
     memory_digest_step.dependOn(&b.addInstallArtifact(memory_digest_exe, .{}).step);
 
@@ -898,7 +898,7 @@ pub fn build(b: *std.Build) void {
             .name = "wispterm-bench",
             .root_module = bench_mod,
         });
-        if (platform.supports_gui_subsystem) bench_exe.subsystem = .Console;
+        if (platform.supports_gui_subsystem) bench_exe.subsystem = .console;
         const install_bench = b.addInstallArtifact(bench_exe, .{});
         bench_step.dependOn(&install_bench.step);
         // Include in the default install too, so `zig build -Demit-bench`
@@ -956,9 +956,9 @@ pub fn build(b: *std.Build) void {
             const check_minimum = b.addSystemCommand(&.{
                 "bash",
                 macosMinimumCheckScriptPath(),
-                b.getInstallPath(.bin, macosBundleMetadata().bundle_dir),
-                macosVersionString(b.allocator, macos_minimum_version),
             });
+            check_minimum.addDirectoryArg(b.graph.path(.install_bin, macosBundleMetadata().bundle_dir));
+            check_minimum.addArg(macosVersionString(b.allocator, macos_minimum_version));
             check_minimum.step.dependOn(&macos_app_install.step);
             check_macos_minimum_step.dependOn(&check_minimum.step);
         }
@@ -1001,6 +1001,7 @@ pub fn build(b: *std.Build) void {
         .root_module = fast_test_mod,
     });
     fast_test_mod.link_libc = fastTestsNeedLibc(b.graph.host.result.os.tag);
+    if (fast_test_mod.link_libc == true) fast_test_mod.addCSourceFile(.{ .file = b.path("src/platform/local_time.c") });
     switch (b.graph.host.result.os.tag) {
         .windows => fast_test_mod.linkSystemLibrary("winhttp", .{}),
         .macos => {
@@ -1063,6 +1064,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
+        posix_test_mod.addCSourceFile(.{ .file = b.path("src/platform/local_time.c") });
         const posix_test_options = b.addOptions();
         posix_test_options.addOption([]const u8, "app_version", app_version);
         posix_test_options.addOption([]const u8, "release_notes", "");
@@ -1081,9 +1083,9 @@ pub fn build(b: *std.Build) void {
     // (posix_tests above), and the broken Stream.read it replaced misbehaves only
     // on Windows overlapped sockets. Lean (pure std + sockets), so it links
     // without the app graph; libc only where the socket syscalls need it (Windows
-    // uses ws2_32 directly via ctl/transport.zig, so no libc there).
+    // uses std.Io network operations, so no libc there).
     const ctl_socket_test_mod = b.createModule(.{
-        .root_source_file = b.path("src/ctl/socket_test.zig"),
+        .root_source_file = b.path("src/test_ctl.zig"),
         .target = b.resolveTargetQuery(.{}),
         .optimize = optimize,
         .link_libc = b.graph.host.result.os.tag != .windows,
@@ -1105,6 +1107,12 @@ pub fn build(b: *std.Build) void {
     shared_test_options.addOption([]const u8, "release_notes", "");
     shared_test_options.addOption([]const u8, "gpu_backend", gpu_backend);
     shared_test_mod.addOptions("build_options", shared_test_options);
+    if (target.result.os.tag == .linux) {
+        // The window contract references SDL handle types. Shell discovery
+        // also uses getpwuid_r when compiling the POSIX command tests.
+        shared_test_mod.link_libc = true;
+        addSdl(b, shared_test_mod, target, optimize);
+    }
 
     const shared_tests = b.addTest(.{
         .name = "wispterm-shared-compile-test",
@@ -1144,23 +1152,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
-        macos_window_test_mod.addCSourceFile(.{
-            .file = b.path("src/platform/window_macos_bridge.m"),
-            .flags = &.{},
-            .language = .objective_c,
-        });
-        // The content view offers ⌘ keys to the menu bridge's system items
-        // (Quit/Hide) before forwarding them, so the window bridge links it.
-        macos_window_test_mod.addCSourceFile(.{
-            .file = b.path("src/platform/menu_macos_bridge.m"),
-            .flags = &.{},
-            .language = .objective_c,
-        });
-        macos_window_test_mod.linkFramework("AppKit", .{});
-        macos_window_test_mod.linkFramework("Foundation", .{});
-        macos_window_test_mod.linkFramework("Metal", .{});
-        macos_window_test_mod.linkFramework("QuartzCore", .{});
-        macos_window_test_mod.linkSystemLibrary("objc", .{});
+        addMacosWindowTestBridges(b, macos_window_test_mod);
         const macos_window_tests = b.addTest(.{
             .name = "wispterm-macos-window-test",
             .root_module = macos_window_test_mod,
@@ -1211,15 +1203,14 @@ pub fn build(b: *std.Build) void {
             .flags = &.{},
             .language = .objective_c,
         });
-        macos_services_test_mod.linkFramework("AppKit", .{});
+        // Service tests also exercise the per-iteration autorelease pool.
+        addMacosWindowTestBridges(b, macos_services_test_mod);
         macos_services_test_mod.linkFramework("Carbon", .{});
         macos_services_test_mod.linkFramework("CoreFoundation", .{});
-        macos_services_test_mod.linkFramework("Foundation", .{});
         // services_macos_bridge.m uses UNUserNotificationCenter; the app bundle
         // links UserNotifications (macos_app_frameworks) but this test module
         // previously did not, so the smoke test failed to link on macOS.
         macos_services_test_mod.linkFramework("UserNotifications", .{});
-        macos_services_test_mod.linkSystemLibrary("objc", .{});
         const macos_services_tests = b.addTest(.{
             .name = "wispterm-macos-services-test",
             .root_module = macos_services_test_mod,
@@ -1317,10 +1308,30 @@ pub fn build(b: *std.Build) void {
     }
 }
 
+fn addMacosWindowTestBridges(b: *std.Build, mod: *std.Build.Module) void {
+    mod.addCSourceFile(.{
+        .file = b.path("src/platform/window_macos_bridge.m"),
+        .flags = &.{},
+        .language = .objective_c,
+    });
+    // The content view offers ⌘ keys to the menu bridge's system items
+    // (Quit/Hide) before forwarding them, so the window bridge links it.
+    mod.addCSourceFile(.{
+        .file = b.path("src/platform/menu_macos_bridge.m"),
+        .flags = &.{},
+        .language = .objective_c,
+    });
+    mod.linkFramework("AppKit", .{});
+    mod.linkFramework("Foundation", .{});
+    mod.linkFramework("Metal", .{});
+    mod.linkFramework("QuartzCore", .{});
+    mod.linkSystemLibrary("objc", .{});
+}
+
 fn createAppGuardTestModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) *std.Build.Module {
     const app_mod = b.createModule(.{
         .root_source_file = b.path("src/test_main_guards.zig"),
@@ -1337,7 +1348,7 @@ fn createAppGuardTestModule(
 fn createAppModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     app_version: []const u8,
     platform: PlatformFeatures,
     webview: bool,
@@ -1351,7 +1362,7 @@ fn createAppModuleWithRoot(
     b: *std.Build,
     root_source_path: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     app_version: []const u8,
     platform: PlatformFeatures,
     webview: bool,
@@ -1376,7 +1387,7 @@ fn createAppModuleWithRootAndTestShard(
     b: *std.Build,
     root_source_path: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     app_version: []const u8,
     platform: PlatformFeatures,
     webview: bool,
@@ -1391,6 +1402,7 @@ fn createAppModuleWithRootAndTestShard(
         .link_libc = true,
     });
 
+    app_mod.addCSourceFile(.{ .file = b.path("src/platform/local_time.c") });
     const app_options = b.addOptions();
     app_options.addOption(bool, "webview", webview);
     app_options.addOption(bool, "debug_console", debug_console);
@@ -1410,33 +1422,7 @@ fn createAppModuleWithRootAndTestShard(
     app_mod.addAnonymousImport("wispterm_doc_media", .{ .root_source_file = b.path("docs/media.md") });
     app_mod.addAnonymousImport("wispterm_doc_tabs_panels", .{ .root_source_file = b.path("docs/tabs-panels.md") });
 
-    // Add ghostty-vt dependency with SIMD disabled for cross-compilation.
-    // `@"emit-lib-vt" = true` opts into ghostty's libghostty-vt-only build mode
-    // (ghostty `Config.zig:353`). We also force the xcframework + macOS app
-    // emits off because ghostty's defaults still fire them in lib-vt mode when
-    // `xcodebuild` is on PATH (ghostty `Config.zig:443` and `build.zig:211`/`:269`
-    // gate the iOS/macOS xcframework builds on `emit_xcframework or emit_macos_app`),
-    // which would require the iOS SDK that Command Line Tools does not ship.
-    // WispTerm consumes only `dep.module("ghostty-vt")` and the bundled stb
-    // sources, neither of which is affected by these flags. The option names are
-    // the literal kebab-case `-D` forms; Zig does not auto-convert underscores.
-    if (b.lazyDependency("ghostty", .{
-        .target = target,
-        .optimize = optimize,
-        .simd = false,
-        .@"emit-lib-vt" = true,
-        .@"emit-xcframework" = false,
-        .@"emit-macos-app" = false,
-    })) |dep| {
-        app_mod.addImport("ghostty-vt", dep.module("ghostty-vt"));
-        app_mod.addIncludePath(dep.path("src/stb"));
-        app_mod.addCSourceFile(.{
-            .file = dep.path("src/stb/stb.c"),
-            // Ghostty enables PNG for Kitty graphics; WispTerm's preview
-            // panel and background images also use this decoder for JPEG.
-            .flags = &.{"-DSTBI_ONLY_JPEG"},
-        });
-    }
+    addGhostty(b, app_mod, target, optimize);
 
     if (b.lazyDependency("libxev", .{
         .target = target,
@@ -1468,7 +1454,6 @@ fn createAppModuleWithRootAndTestShard(
     });
     if (freetype_dep) |dep| {
         app_mod.addImport("freetype", dep.module("freetype"));
-        app_mod.linkLibrary(dep.artifact("freetype"));
     }
 
     if (b.lazyDependency("z2d", .{
@@ -1478,34 +1463,8 @@ fn createAppModuleWithRootAndTestShard(
         app_mod.addImport("z2d", dep.module("z2d"));
     }
 
-    if (b.lazyDependency("harfbuzz", .{})) |hb_dep| {
-        if (freetype_dep) |ft_dep| {
-            const hb_lib = buildHarfbuzzLib(b, target, optimize, hb_dep, ft_dep);
-            const hb_mod = b.addModule("harfbuzz", .{
-                .root_source_file = b.path("pkg/harfbuzz/main.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{
-                    .{ .name = "freetype", .module = ft_dep.module("freetype") },
-                },
-            });
-
-            const options = b.addOptions();
-            options.addOption(bool, "coretext", false);
-            options.addOption(bool, "freetype", true);
-            hb_mod.addOptions("build_options", options);
-
-            if (hb_dep.builder.lazyDependency("harfbuzz", .{})) |upstream| {
-                hb_mod.addIncludePath(upstream.path("src"));
-            }
-            hb_mod.addIncludePath(b.path("pkg/freetype"));
-            if (ft_dep.builder.lazyDependency("freetype", .{})) |ft_upstream| {
-                hb_mod.addIncludePath(ft_upstream.path("include"));
-            }
-
-            app_mod.addImport("harfbuzz", hb_mod);
-            app_mod.linkLibrary(hb_lib);
-        }
+    if (b.lazyDependency("harfbuzz", .{ .target = target, .optimize = optimize })) |dep| {
+        app_mod.addImport("harfbuzz", dep.module("harfbuzz"));
     }
 
     // System WinRT PDF rasterizer bridge (preview pane PDF support); loads its
@@ -1522,6 +1481,12 @@ fn createAppModuleWithRootAndTestShard(
     // D3D11 flavor never touches GL, so it skips glad and opengl32 entirely.
     const links_opengl = std.mem.eql(u8, gpu_backend, "opengl");
     if (links_opengl and (target.result.os.tag == .windows or target.result.os.tag == .linux)) {
+        translate_c.addImportToModule(b, "glad_c", app_mod, .{
+            .source = .{ .includes = .{ .files = &.{.{ .path = "glad/gl.h" }} } },
+            .target = target,
+            .optimize = optimize,
+            .include_paths = &.{b.path("vendor/glad/include")},
+        }) catch @panic("could not translate glad/gl.h");
         app_mod.addIncludePath(b.path("vendor/glad/include"));
         app_mod.addCSourceFile(.{
             .file = b.path("vendor/glad/src/gl.c"),
@@ -1539,10 +1504,14 @@ fn createAppModuleWithRootAndTestShard(
     }
 
     if (target.result.os.tag == .linux) {
-        if (b.lazyDependency("sdl", .{ .target = target })) |dep| {
-            app_mod.addImport("sdl", dep.module("sdl"));
-        }
+        addSdl(b, app_mod, target, optimize);
         if (b.lazyDependency("fontconfig", .{ .target = target })) |dep| {
+            translate_c.addImportToModule(b, "fontconfig_c", dep.module("fontconfig"), .{
+                .source = .{ .includes = .{ .files = &.{.{ .path = "fontconfig/fontconfig.h" }} } },
+                .target = target,
+                .optimize = optimize,
+                .link_system_libs = &.{"fontconfig"},
+            }) catch @panic("could not translate fontconfig/fontconfig.h");
             app_mod.addImport("fontconfig", dep.module("fontconfig"));
         }
         // libfontconfig lives in the system libdir; pkg-config does not emit it
@@ -1602,10 +1571,46 @@ fn createAppModuleWithRootAndTestShard(
     return app_mod;
 }
 
+fn addSdl(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
+    if (b.lazyDependency("sdl", .{ .target = target })) |dep| {
+        translate_c.addImportToModule(b, "sdl_c", dep.module("sdl"), .{
+            .source = .{ .includes = .{ .files = &.{.{ .path = "SDL3/SDL.h" }} } },
+            .target = target,
+            .optimize = optimize,
+            // The shared compile check needs the headers only. The app
+            // links SDL3 through systemLibrariesFor(platform).
+            .system_include_paths = if (pkgConfigVariable(b, "sdl3", "includedir")) |dir|
+                &.{.{ .cwd_relative = dir }}
+            else
+                &.{},
+        }) catch @panic("could not translate SDL3/SDL.h");
+        mod.addImport("sdl", dep.module("sdl"));
+    }
+}
+
+/// Use the same Zig VT module in the app and the benchmark. The official
+/// libghostty-vt archive defaults to library-only mode (no Apple bundles).
+fn addGhostty(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
+    const dep = b.lazyDependency("ghostty", .{
+        .target = target,
+        .optimize = optimize,
+        .simd = false,
+        .@"emit-lib-vt" = true,
+        .@"app-runtime" = .none,
+    }) orelse return;
+    mod.addImport("ghostty-vt", dep.module("ghostty-vt"));
+    // The preview and background decoders also use JPEG alongside Kitty PNG.
+    mod.addIncludePath(dep.path("src/stb"));
+    mod.addCSourceFile(.{
+        .file = dep.path("src/stb/stb.c"),
+        .flags = &.{"-DSTBI_ONLY_JPEG"},
+    });
+}
+
 fn createBenchModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) *std.Build.Module {
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("src/wispterm_bench.zig"),
@@ -1616,34 +1621,17 @@ fn createBenchModule(
     // env.zig reads app_version + gpu_backend from build_options. The bench
     // CLI links no GPU backend, so gpu_backend is reported as "n/a".
     const bench_options = b.addOptions();
-    bench_options.addOption([]const u8, "app_version", packageVersion(b));
+    bench_options.addOption([]const u8, "app_version", @import("build.zig.zon").version);
     bench_options.addOption([]const u8, "gpu_backend", "n/a");
     bench_mod.addOptions("build_options", bench_options);
-    // The TerminalStream case drives ghostty-vt; wire the same dep + stb the
-    // app uses so the VT parser is the exact shipped code path.
-    // Same emit flags as the app build (see createAppModuleWithRoot for rationale).
-    if (b.lazyDependency("ghostty", .{
-        .target = target,
-        .optimize = optimize,
-        .simd = false,
-        .@"emit-lib-vt" = true,
-        .@"emit-xcframework" = false,
-        .@"emit-macos-app" = false,
-    })) |dep| {
-        bench_mod.addImport("ghostty-vt", dep.module("ghostty-vt"));
-        bench_mod.addIncludePath(dep.path("src/stb"));
-        bench_mod.addCSourceFile(.{
-            .file = dep.path("src/stb/stb.c"),
-            .flags = &.{"-DSTBI_ONLY_JPEG"},
-        });
-    }
+    addGhostty(b, bench_mod, target, optimize);
     return bench_mod;
 }
 
 fn addMacosAppBundle(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     app_version: []const u8,
     platform: PlatformFeatures,
     debug_console: bool,
@@ -1682,8 +1670,8 @@ fn addMacosAppBundle(
         "-c",
         "rm -rf \"$1\"",
         "wispterm-clean-macos-app",
-        b.getInstallPath(.bin, metadata.bundle_dir),
     });
+    clean_existing_bundle.addDirectoryArg(b.graph.path(.install_bin, metadata.bundle_dir));
     install_bundle.step.dependOn(&clean_existing_bundle.step);
     return install_bundle;
 }
@@ -1692,91 +1680,10 @@ fn addMacosAppBundle(
 /// configure time so they can be embedded as a build option. Returns "" when the
 /// file is missing or unreadable — a missing notes file must never fail the build.
 fn readReleaseNotes(b: *std.Build, app_version: []const u8) []const u8 {
-    const path = std.fmt.allocPrint(b.allocator, "release-notes/v{s}.md", .{app_version}) catch return "";
-    return b.build_root.handle.readFileAllocOptions(
+    return b.root.root_dir.handle.readFileAlloc(
+        b.graph.io,
+        b.fmt("release-notes/v{s}.md", .{app_version}),
         b.allocator,
-        path,
-        256 * 1024,
-        null,
-        .of(u8),
-        null,
+        .limited(256 * 1024),
     ) catch "";
-}
-
-fn packageVersion(b: *std.Build) []const u8 {
-    const Manifest = struct {
-        version: []const u8,
-    };
-
-    const source = b.build_root.handle.readFileAllocOptions(
-        b.allocator,
-        "build.zig.zon",
-        64 * 1024,
-        null,
-        .of(u8),
-        0,
-    ) catch @panic("failed to read build.zig.zon");
-
-    const manifest = std.zon.parse.fromSlice(
-        Manifest,
-        b.allocator,
-        source,
-        null,
-        .{ .ignore_unknown_fields = true },
-    ) catch @panic("failed to parse package version from build.zig.zon");
-
-    return manifest.version;
-}
-
-/// Build HarfBuzz as a static C library, linking against our shared FreeType.
-fn buildHarfbuzzLib(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-    hb_dep: *std.Build.Dependency,
-    ft_dep: *std.Build.Dependency,
-) *std.Build.Step.Compile {
-    const lib = b.addLibrary(.{
-        .name = "harfbuzz",
-        .root_module = b.createModule(.{
-            .target = target,
-            .optimize = optimize,
-        }),
-        .linkage = .static,
-    });
-    lib.linkLibC();
-    lib.linkLibCpp();
-
-    var flags: std.ArrayList([]const u8) = .empty;
-    defer flags.deinit(b.allocator);
-    flags.appendSlice(b.allocator, &.{
-        "-DHAVE_STDBOOL_H",
-        "-DHAVE_FREETYPE=1",
-        "-DHAVE_FT_GET_VAR_BLEND_COORDINATES=1",
-        "-DHAVE_FT_SET_VAR_BLEND_COORDINATES=1",
-        "-DHAVE_FT_DONE_MM_VAR=1",
-        "-DHAVE_FT_GET_TRANSFORM=1",
-    }) catch @panic("OOM");
-
-    if (target.result.os.tag != .windows) {
-        flags.appendSlice(b.allocator, &.{
-            "-DHAVE_UNISTD_H",
-            "-DHAVE_SYS_MMAN_H",
-            "-DHAVE_PTHREAD=1",
-        }) catch @panic("OOM");
-    }
-
-    // Link our shared FreeType
-    lib.linkLibrary(ft_dep.artifact("freetype"));
-
-    // Compile HarfBuzz C++ source
-    if (hb_dep.builder.lazyDependency("harfbuzz", .{})) |upstream| {
-        lib.addIncludePath(upstream.path("src"));
-        lib.addCSourceFile(.{
-            .file = upstream.path("src/harfbuzz.cc"),
-            .flags = flags.items,
-        });
-    }
-
-    return lib;
 }

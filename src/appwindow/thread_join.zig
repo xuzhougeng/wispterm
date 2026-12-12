@@ -8,6 +8,7 @@
 //! WispTerm's main thread starves that queue and deadlocks (GitHub issue #611).
 //! Pump until the live worker count reaches 0, then join (joins are then instant).
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 pub const PumpFn = *const fn (timeout_seconds: f64) void;
@@ -45,7 +46,7 @@ test "pumpWhileLive keeps pumping until a worker waiting on the pump drops live"
         var pumped: std.atomic.Value(bool) = .init(false);
         fn pump(_: f64) void {
             pumped.store(true, .release);
-            std.Thread.sleep(1 * std.time.ns_per_ms);
+            app_io.sleep(1 * std.time.ns_per_ms);
         }
     };
     Holder.pumped.store(false, .release);
@@ -75,11 +76,11 @@ test "pumpWhileLive keeps pumping until a worker waiting on the pump drops live"
     var runner_ctx = Runner{ .live = &live, .done = &done };
     const runner = try std.Thread.spawn(.{}, Runner.run, .{&runner_ctx});
 
-    var timer = try std.time.Timer.start();
+    const timer = app_io.Timer.start();
     const timeout_ns: u64 = 2 * std.time.ns_per_s;
     while (!done.load(.acquire)) {
         if (timer.read() > timeout_ns) return error.JoinDeadlock;
-        std.Thread.sleep(1 * std.time.ns_per_ms);
+        app_io.sleep(1 * std.time.ns_per_ms);
     }
 
     runner.join();

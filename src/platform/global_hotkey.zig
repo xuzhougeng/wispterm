@@ -66,16 +66,16 @@ test "platform global hotkey maps keybind modifiers to OS flags" {
 
 test "platform global hotkey exposes register and unregister API" {
     const register_info = @typeInfo(@TypeOf(register)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), register_info.params.len);
-    try std.testing.expect(register_info.params[0].type.? == platform_window.NativeHandle);
-    try std.testing.expect(register_info.params[1].type.? == i32);
-    try std.testing.expect(register_info.params[2].type.? == Trigger);
+    try std.testing.expectEqual(@as(usize, 3), register_info.param_types.len);
+    try std.testing.expect(register_info.param_types[0].? == platform_window.NativeHandle);
+    try std.testing.expect(register_info.param_types[1].? == i32);
+    try std.testing.expect(register_info.param_types[2].? == Trigger);
     try std.testing.expect(register_info.return_type.? == bool);
 
     const unregister_info = @typeInfo(@TypeOf(unregister)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), unregister_info.params.len);
-    try std.testing.expect(unregister_info.params[0].type.? == platform_window.NativeHandle);
-    try std.testing.expect(unregister_info.params[1].type.? == i32);
+    try std.testing.expectEqual(@as(usize, 2), unregister_info.param_types.len);
+    try std.testing.expect(unregister_info.param_types[0].? == platform_window.NativeHandle);
+    try std.testing.expect(unregister_info.param_types[1].? == i32);
     try std.testing.expect(unregister_info.return_type.? == void);
 }
 

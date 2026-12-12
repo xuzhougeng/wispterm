@@ -283,7 +283,7 @@ fn drawFilterRow(
         draw.fillQuad(layout.left_x, row_y, if (cursor) 4 else 3, row_h, accent);
     }
     var num_buf: [16]u8 = undefined;
-    const num_text = std.fmt.bufPrint(&num_buf, "{d}", .{count}) catch "";
+    const num_text = std.mem.print(&num_buf, "{d}", .{count}) catch "";
     const count_w = countColumnWidth(num_text, draw.glyphAdvance);
     const count_x = layout.left_x + layout.left_w - PAD_X - count_w;
     const text_y = yTextFromTop(draw, window_height, row_top + (row_h - draw.cell_h) / 2);

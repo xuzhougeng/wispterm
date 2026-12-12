@@ -44,8 +44,8 @@ pub fn pickKey(candidates: []const Candidate, base_url: []const u8, model: []con
 }
 
 fn sameBaseUrl(a: []const u8, b: []const u8) bool {
-    const ta = std.mem.trimRight(u8, std.mem.trim(u8, a, " \t"), "/");
-    const tb = std.mem.trimRight(u8, std.mem.trim(u8, b, " \t"), "/");
+    const ta = std.mem.trimEnd(u8, std.mem.trim(u8, a, " \t"), "/");
+    const tb = std.mem.trimEnd(u8, std.mem.trim(u8, b, " \t"), "/");
     return ta.len != 0 and std.ascii.eqlIgnoreCase(ta, tb);
 }
 

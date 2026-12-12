@@ -35,7 +35,7 @@ extern "winhttp" fn WinHttpSetTimeouts(
     dwConnectTimeout: c_int,
     dwSendTimeout: c_int,
     dwReceiveTimeout: c_int,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpSendRequest(
     hRequest: HINTERNET,
@@ -45,12 +45,12 @@ extern "winhttp" fn WinHttpSendRequest(
     dwOptionalLength: windows.DWORD,
     dwTotalLength: windows.DWORD,
     dwContext: usize,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpReceiveResponse(
     hRequest: HINTERNET,
     lpReserved: ?*anyopaque,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpQueryHeaders(
     hRequest: HINTERNET,
@@ -59,16 +59,16 @@ extern "winhttp" fn WinHttpQueryHeaders(
     lpBuffer: ?*anyopaque,
     lpdwBufferLength: *windows.DWORD,
     lpdwIndex: ?*windows.DWORD,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "winhttp" fn WinHttpReadData(
     hRequest: HINTERNET,
     lpBuffer: ?*anyopaque,
     dwNumberOfBytesToRead: windows.DWORD,
     lpdwNumberOfBytesRead: *windows.DWORD,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
-extern "winhttp" fn WinHttpCloseHandle(hInternet: HINTERNET) callconv(.winapi) windows.BOOL;
+extern "winhttp" fn WinHttpCloseHandle(hInternet: HINTERNET) callconv(.winapi) i32;
 
 const winhttp_access_type_automatic_proxy: windows.DWORD = 4;
 const winhttp_flag_secure: windows.DWORD = 0x00800000;
@@ -118,9 +118,8 @@ pub fn fetch(allocator: std.mem.Allocator, request: http_client.Request) !http_c
     if (!std.mem.eql(u8, uri.scheme, "https") and !std.mem.eql(u8, uri.scheme, "http")) return error.UnsupportedUriScheme;
     const secure = std.mem.eql(u8, uri.scheme, "https");
     const port: u16 = uri.port orelse if (secure) 443 else 80;
-    var uri_arena = std.heap.ArenaAllocator.init(allocator);
-    defer uri_arena.deinit();
-    const host = try uri.getHostAlloc(uri_arena.allocator());
+    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+    const host = (try std.Io.net.HostName.fromUri(uri, &host_buf)).bytes;
     const object_name = try http_client.objectNameFromUri(allocator, uri);
     defer allocator.free(object_name);
     const header_block = try http_client.buildHeaderBlock(allocator, request.headers);
@@ -204,7 +203,7 @@ pub fn fetch(allocator: std.mem.Allocator, request: http_client.Request) !http_c
 }
 
 fn winHttpError() anyerror {
-    const code = @intFromEnum(windows.GetLastError());
+    const code = @backingInt(windows.GetLastError());
     std.log.warn("WinHTTP request failed: {d}", .{code});
     return switch (code) {
         error_winhttp_timeout => error.ConnectionTimedOut,

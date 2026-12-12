@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const windows = std.os.windows;
@@ -38,19 +39,19 @@ const GpBitmap = GpImage;
 const GdiplusStartupInput = extern struct {
     GdiplusVersion: windows.UINT,
     DebugEventCallback: ?*const anyopaque,
-    SuppressBackgroundThread: windows.BOOL,
-    SuppressExternalCodecs: windows.BOOL,
+    SuppressBackgroundThread: i32,
+    SuppressExternalCodecs: i32,
 };
 
-extern "user32" fn OpenClipboard(hWndNewOwner: ?windows.HWND) callconv(.winapi) windows.BOOL;
-extern "user32" fn CloseClipboard() callconv(.winapi) windows.BOOL;
-extern "user32" fn EmptyClipboard() callconv(.winapi) windows.BOOL;
+extern "user32" fn OpenClipboard(hWndNewOwner: ?windows.HWND) callconv(.winapi) i32;
+extern "user32" fn CloseClipboard() callconv(.winapi) i32;
+extern "user32" fn EmptyClipboard() callconv(.winapi) i32;
 extern "user32" fn SetClipboardData(uFormat: windows.UINT, hMem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "user32" fn GetClipboardData(uFormat: windows.UINT) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalAlloc(uFlags: windows.UINT, dwBytes: usize) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalFree(hMem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalLock(hMem: *anyopaque) callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn GlobalUnlock(hMem: *anyopaque) callconv(.winapi) windows.BOOL;
+extern "kernel32" fn GlobalUnlock(hMem: *anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn GlobalSize(hMem: *anyopaque) callconv(.winapi) usize;
 extern "gdiplus" fn GdiplusStartup(
     token: *usize,
@@ -211,8 +212,8 @@ fn clipboardImagePath(allocator: std.mem.Allocator) ?[]u8 {
     const dir = tempDir(allocator) orelse return null;
     defer allocator.free(dir);
 
-    const ts = std.time.milliTimestamp();
-    return std.fmt.allocPrint(allocator, "{s}\\wispterm-clipboard-{d}.png", .{ dir, ts }) catch null;
+    const ts = app_io.milliTimestamp();
+    return allocator.print("{s}\\wispterm-clipboard-{d}.png", .{ dir, ts }) catch null;
 }
 
 fn dibColorTableBytes(header: BitmapInfoHeader) usize {
@@ -283,20 +284,20 @@ test "platform clipboard exposes text read write API with an opaque owner" {
     const owner = windowOwner(1234);
 
     try std.testing.expectEqual(@as(?usize, 1234), owner.native_window);
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(@TypeOf(writeText)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".params[1].type.? == Owner);
-    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".params[2].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 3), @typeInfo(@TypeOf(writeText)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".param_types[1].? == Owner);
+    try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".param_types[2].? == []const u8);
     try std.testing.expect(@typeInfo(@TypeOf(writeText)).@"fn".return_type.? == bool);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readText)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".params[1].type.? == Owner);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readText)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".param_types[1].? == Owner);
     try std.testing.expect(@typeInfo(@TypeOf(readText)).@"fn".return_type.? == ?[]u8);
 }
 
 test "platform clipboard exposes image paste as a temporary png path" {
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".params[1].type.? == Owner);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".param_types[1].? == Owner);
     try std.testing.expect(@typeInfo(@TypeOf(readImageAsPngTemp)).@"fn".return_type.? == ?[]u8);
 }

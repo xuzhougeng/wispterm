@@ -89,15 +89,15 @@ pub const Node = union(enum) {
         pub const Backing = u16;
 
         pub inline fn idx(self: Handle) usize {
-            return @intFromEnum(self);
+            return @backingInt(self);
         }
 
         /// Offset the handle by a given amount.
         pub fn offset(self: Handle, v: usize) Handle {
-            const self_usize: usize = @intCast(@intFromEnum(self));
+            const self_usize: usize = @intCast(@backingInt(self));
             const final = self_usize + v;
             assert(final < std.math.maxInt(Backing));
-            return @enumFromInt(final);
+            return @fromBackingInt(@intCast(final));
         }
     };
 };
@@ -205,9 +205,9 @@ pub const SurfaceIterator = struct {
     nodes: []const Node,
 
     pub fn next(self: *SurfaceIterator) ?SurfaceEntry {
-        while (@intFromEnum(self.i) < self.nodes.len) {
+        while (@backingInt(self.i) < self.nodes.len) {
             const h = self.i;
-            self.i = @enumFromInt(h.idx() + 1);
+            self.i = @fromBackingInt(@intCast(h.idx() + 1));
             switch (self.nodes[h.idx()]) {
                 .leaf => |pane| if (pane.surface()) |s| return .{ .handle = h, .surface = s },
                 .split => {},
@@ -223,9 +223,9 @@ pub const PaneIterator = struct {
     nodes: []const Node,
 
     pub fn next(self: *PaneIterator) ?PaneEntry {
-        while (@intFromEnum(self.i) < self.nodes.len) {
+        while (@backingInt(self.i) < self.nodes.len) {
             const h = self.i;
-            self.i = @enumFromInt(h.idx() + 1);
+            self.i = @fromBackingInt(@intCast(h.idx() + 1));
             switch (self.nodes[h.idx()]) {
                 .leaf => |pane| return .{ .handle = h, .pane = pane },
                 .split => {},
@@ -249,8 +249,8 @@ pub fn panes(self: *const SplitTree) PaneIterator {
 /// This is the one mutable operation on the tree.
 pub fn zoom(self: *SplitTree, handle: ?Node.Handle) void {
     if (handle) |v| {
-        assert(@intFromEnum(v) >= 0);
-        assert(@intFromEnum(v) < self.nodes.len);
+        assert(@backingInt(v) >= 0);
+        assert(@backingInt(v) < self.nodes.len);
     }
     self.zoomed = handle;
 }
@@ -452,7 +452,7 @@ fn nearest(
             if (distance >= n.distance) continue;
         }
         result = .{
-            .handle = @enumFromInt(handle),
+            .handle = @fromBackingInt(@intCast(handle)),
             .distance = distance,
         };
     }
@@ -565,8 +565,8 @@ pub fn split(
     nodes[at.idx()] = .{ .split = .{
         .layout = layout,
         .ratio = ratio,
-        .left = @enumFromInt(if (left) self.nodes.len else nodes.len - 1),
-        .right = @enumFromInt(if (left) nodes.len - 1 else self.nodes.len),
+        .left = @fromBackingInt(@intCast(if (left) self.nodes.len else nodes.len - 1)),
+        .right = @fromBackingInt(@intCast(if (left) nodes.len - 1 else self.nodes.len)),
     } };
 
     // We need to increase the reference count of all the nodes.
@@ -637,7 +637,7 @@ fn removeNode(
     if (old.zoomed) |v| {
         if (v == current) {
             assert(new.zoomed == null);
-            new.zoomed = @enumFromInt(new_offset);
+            new.zoomed = @fromBackingInt(@intCast(new_offset));
         }
     }
 
@@ -692,8 +692,8 @@ fn removeNode(
             new_nodes[new_offset] = .{ .split = .{
                 .layout = s.layout,
                 .ratio = s.ratio,
-                .left = @enumFromInt(new_offset + 1),
-                .right = @enumFromInt(new_offset + 1 + left),
+                .left = @fromBackingInt(@intCast(new_offset + 1)),
+                .right = @fromBackingInt(@intCast(new_offset + 1 + left)),
             } };
 
             return left + right + 1;
@@ -809,7 +809,7 @@ pub fn parentOf(self: *const SplitTree, child: Node.Handle) ?Node.Handle {
         switch (node) {
             .split => |s| {
                 if (s.left == child or s.right == child)
-                    return @enumFromInt(@as(Node.Handle.Backing, @intCast(i)));
+                    return @fromBackingInt(@as(Node.Handle.Backing, @intCast(i)));
             },
             .leaf => {},
         }
@@ -1234,7 +1234,7 @@ pub fn fromSnapshot(
         preview_source: ?*const fn (snap: *const session_persist.PreviewSnap) PreviewPane.PreviewSourceKind,
 
         fn writeNode(self: *@This(), n: *const session_persist.NodeSnap) !Node.Handle {
-            const my_handle: Node.Handle = @enumFromInt(@as(Node.Handle.Backing, @intCast(self.idx)));
+            const my_handle: Node.Handle = @fromBackingInt(@as(Node.Handle.Backing, @intCast(self.idx)));
             self.idx += 1;
             switch (n.*) {
                 .leaf => |leaf| switch (leaf.kind) {
@@ -1333,7 +1333,7 @@ pub fn fromTmuxLayout(
         fn build(self: *@This(), n: *const tmux_layout.Node) BuildError!Node.Handle {
             switch (n.*) {
                 .leaf => |leaf| {
-                    const handle: Node.Handle = @enumFromInt(@as(Node.Handle.Backing, @intCast(self.idx)));
+                    const handle: Node.Handle = @fromBackingInt(@as(Node.Handle.Backing, @intCast(self.idx)));
                     self.idx += 1;
                     const surface = self.factory(self.ctx, leaf.pane_id) orelse return error.SurfaceCreationFailed;
                     self.nodes[handle.idx()] = .{ .leaf = .{ .terminal = surface } };
@@ -1348,7 +1348,7 @@ pub fn fromTmuxLayout(
             if (children.len == 1) return self.build(&children[0]);
 
             // Reserve this split's index before its children (pre-order).
-            const handle: Node.Handle = @enumFromInt(@as(Node.Handle.Backing, @intCast(self.idx)));
+            const handle: Node.Handle = @fromBackingInt(@as(Node.Handle.Backing, @intCast(self.idx)));
             self.idx += 1;
 
             // Fold right: this split separates children[0] from the rest.
@@ -1490,15 +1490,15 @@ test "SplitTree: fromSnapshot rebuilds nested topology with correct handles and 
     try std.testing.expect(root_node == .split);
     try std.testing.expectEqual(SplitTree.Split.Layout.horizontal, root_node.split.layout);
     try std.testing.expectApproxEqAbs(@as(f16, 0.6), root_node.split.ratio, 0.01);
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @intFromEnum(root_node.split.left));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 4), @intFromEnum(root_node.split.right));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @backingInt(root_node.split.left));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 4), @backingInt(root_node.split.right));
 
     const inner_node = tree.nodes[1];
     try std.testing.expect(inner_node == .split);
     try std.testing.expectEqual(SplitTree.Split.Layout.vertical, inner_node.split.layout);
     try std.testing.expectApproxEqAbs(@as(f16, 0.4), inner_node.split.ratio, 0.01);
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @intFromEnum(inner_node.split.left));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 3), @intFromEnum(inner_node.split.right));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @backingInt(inner_node.split.left));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 3), @backingInt(inner_node.split.right));
 
     try std.testing.expect(tree.nodes[2] == .leaf);
     try std.testing.expect(tree.nodes[3] == .leaf);
@@ -1588,8 +1588,8 @@ test "fromTmuxLayout: two-pane horizontal row -> binary split with width ratio" 
     try std.testing.expect(tree.nodes[0] == .split);
     try std.testing.expectEqual(SplitTree.Split.Layout.horizontal, tree.nodes[0].split.layout);
     try std.testing.expectApproxEqAbs(@as(f16, 0.5), tree.nodes[0].split.ratio, 0.01);
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @intFromEnum(tree.nodes[0].split.left));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @intFromEnum(tree.nodes[0].split.right));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @backingInt(tree.nodes[0].split.left));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @backingInt(tree.nodes[0].split.right));
     const s1: *Surface = @ptrCast(@alignCast(&Stub.sentinels[1]));
     const s2: *Surface = @ptrCast(@alignCast(&Stub.sentinels[2]));
     try std.testing.expectEqual(s1, tree.nodes[1].leaf.terminal);
@@ -1646,8 +1646,8 @@ test "fromTmuxLayout: three-pane row folds into nested binary splits with geomet
     try std.testing.expectEqual(SplitTree.Split.Layout.horizontal, outer.layout);
     // Pane %1 is 20 of 80: ratio 0.25.
     try std.testing.expectApproxEqAbs(@as(f16, 0.25), outer.ratio, 0.01);
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @intFromEnum(outer.left));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @intFromEnum(outer.right));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @backingInt(outer.left));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @backingInt(outer.right));
 
     const inner = tree.nodes[2].split;
     try std.testing.expectEqual(SplitTree.Split.Layout.horizontal, inner.layout);
@@ -1734,8 +1734,8 @@ test "SplitTree: swapLeaves exchanges leaf surfaces and preserves topology" {
     }
 
     // Pre-order layout: [root_split@0, leaf_a@1, leaf_b@2]
-    const a: Node.Handle = @enumFromInt(1);
-    const b: Node.Handle = @enumFromInt(2);
+    const a: Node.Handle = @fromBackingInt(1);
+    const b: Node.Handle = @fromBackingInt(2);
     const surf_a = tree.nodes[1].leaf.terminal;
     const surf_b = tree.nodes[2].leaf.terminal;
     try std.testing.expect(surf_a != surf_b);
@@ -1791,11 +1791,11 @@ test "SplitTree: parentOf finds the immediate split; root has none" {
     }
 
     // Pre-order: root@0 (H), inner@1 (V), a@2, b@3, c@4.
-    const root_h: Node.Handle = @enumFromInt(0);
-    const inner_h: Node.Handle = @enumFromInt(1);
-    const a: Node.Handle = @enumFromInt(2);
-    const b: Node.Handle = @enumFromInt(3);
-    const c: Node.Handle = @enumFromInt(4);
+    const root_h: Node.Handle = @fromBackingInt(0);
+    const inner_h: Node.Handle = @fromBackingInt(1);
+    const a: Node.Handle = @fromBackingInt(2);
+    const b: Node.Handle = @fromBackingInt(3);
+    const c: Node.Handle = @fromBackingInt(4);
 
     try std.testing.expectEqual(@as(?Node.Handle, null), tree.parentOf(root_h));
     try std.testing.expectEqual(root_h, tree.parentOf(inner_h).?);
@@ -1830,8 +1830,8 @@ test "SplitTree: flipSplitLayoutInPlace toggles only the targeted split" {
         tree = undefined;
     }
 
-    const inner_h: Node.Handle = @enumFromInt(1);
-    const a: Node.Handle = @enumFromInt(2);
+    const inner_h: Node.Handle = @fromBackingInt(1);
+    const a: Node.Handle = @fromBackingInt(2);
     const ratio_before = tree.nodes[1].split.ratio;
     const left_before = tree.nodes[1].split.left;
     const right_before = tree.nodes[1].split.right;
@@ -1855,7 +1855,7 @@ test "SplitTree: flipSplitLayoutInPlace toggles only the targeted split" {
 test "sortReadingOrder orders panels top-left to bottom-right" {
     const at = struct {
         fn h(i: u16) Node.Handle {
-            return @enumFromInt(i);
+            return @fromBackingInt(@intCast(i));
         }
     }.h;
     // Shuffled input: BR, TL, BL, TR (2x2 grid positions).
@@ -1866,16 +1866,16 @@ test "sortReadingOrder orders panels top-left to bottom-right" {
         .{ .handle = at(3), .x = 0.5, .y = 0.0 }, // top-right
     };
     sortReadingOrder(&items);
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 2), @intFromEnum(items[0].handle));
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 3), @intFromEnum(items[1].handle));
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 5), @intFromEnum(items[2].handle));
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 6), @intFromEnum(items[3].handle));
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 2), @backingInt(items[0].handle));
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 3), @backingInt(items[1].handle));
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 5), @backingInt(items[2].handle));
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 6), @backingInt(items[3].handle));
 }
 
 test "sortReadingOrder: a tall left panel precedes a stacked right column" {
     const at = struct {
         fn h(i: u16) Node.Handle {
-            return @enumFromInt(i);
+            return @fromBackingInt(@intCast(i));
         }
     }.h;
     // Left spans full height (top-left at y=0); right column split top (y=0) / bottom (y=0.5).
@@ -1885,9 +1885,9 @@ test "sortReadingOrder: a tall left panel precedes a stacked right column" {
         .{ .handle = at(3), .x = 0.5, .y = 0.0 }, // right-top
     };
     sortReadingOrder(&items);
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 2), @intFromEnum(items[0].handle)); // left (row 0, x 0)
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 3), @intFromEnum(items[1].handle)); // right-top (row 0, x 0.5)
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 4), @intFromEnum(items[2].handle)); // right-bottom (row 1)
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 2), @backingInt(items[0].handle)); // left (row 0, x 0)
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 3), @backingInt(items[1].handle)); // right-top (row 0, x 0.5)
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 4), @backingInt(items[2].handle)); // right-bottom (row 1)
 }
 
 test "SplitTree: readingOrder is row-major top-left to bottom-right" {
@@ -1923,14 +1923,14 @@ test "SplitTree: readingOrder is row-major top-left to bottom-right" {
 
     // Pre-order node handles: root=0, top=1, tl=2, tr=3, bot=4, bl=5, br=6.
     try std.testing.expectEqual(@as(usize, 4), order.len);
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 2), @intFromEnum(order[0])); // top-left
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 3), @intFromEnum(order[1])); // top-right
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 5), @intFromEnum(order[2])); // bottom-left
-    try std.testing.expectEqual(@as(Node.Handle.Backing, 6), @intFromEnum(order[3])); // bottom-right
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 2), @backingInt(order[0])); // top-left
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 3), @backingInt(order[1])); // top-right
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 5), @backingInt(order[2])); // bottom-left
+    try std.testing.expectEqual(@as(Node.Handle.Backing, 6), @backingInt(order[3])); // bottom-right
 
     // panelHandleAt is 1-based and range-checked.
-    try std.testing.expectEqual(@as(?Node.Handle, @enumFromInt(2)), try tree.panelHandleAt(std.testing.allocator, 1));
-    try std.testing.expectEqual(@as(?Node.Handle, @enumFromInt(6)), try tree.panelHandleAt(std.testing.allocator, 4));
+    try std.testing.expectEqual(@as(?Node.Handle, @fromBackingInt(2)), try tree.panelHandleAt(std.testing.allocator, 1));
+    try std.testing.expectEqual(@as(?Node.Handle, @fromBackingInt(6)), try tree.panelHandleAt(std.testing.allocator, 4));
     try std.testing.expectEqual(@as(?Node.Handle, null), try tree.panelHandleAt(std.testing.allocator, 5));
     try std.testing.expectEqual(@as(?Node.Handle, null), try tree.panelHandleAt(std.testing.allocator, 0));
 }

@@ -11,9 +11,7 @@ const gpu = AppWindow.gpu;
 const layout = @import("background_image_layout.zig");
 const ui_pipeline = @import("ui_pipeline.zig");
 
-const c = @cImport({
-    @cInclude("stb_image.h");
-});
+const c = @import("../stb.zig");
 
 pub const Mode = Config.BackgroundImageMode;
 
@@ -65,7 +63,7 @@ pub fn load(allocator: std.mem.Allocator, path: ?[]const u8) void {
     const p = path orelse return;
     if (p.len == 0) return;
 
-    var path_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+    var path_buf: [std.Io.Dir.max_path_bytes + 1]u8 = undefined;
     if (p.len >= path_buf.len) {
         std.debug.print("background-image path too long\n", .{});
         return;

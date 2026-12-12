@@ -3,6 +3,7 @@
 //! Run:   ./zig-out/bin/wispterm-memory-digest [--profile <name>] [--raw]
 //! ponytail: macOS/HOME-based dev tool; the app's scheduler (M2) is the
 //! real cross-platform entry point.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const dirs = @import("../platform/dirs.zig");
 const llm = @import("llm.zig");
@@ -18,7 +19,7 @@ const Args = struct {
     remote: bool = false,
 };
 
-fn parseArgs(argv: []const [:0]u8) Args {
+fn parseArgs(argv: []const [:0]const u8) Args {
     var args: Args = .{};
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
@@ -34,13 +35,15 @@ fn parseArgs(argv: []const [:0]u8) Args {
     return args;
 }
 
-pub fn main() !void {
-    var gpa_state: std.heap.GeneralPurposeAllocator(.{}) = .{};
+pub fn main(context: std.process.Init) !void {
+    app_io.init(context);
+    var gpa_state: std.heap.DebugAllocator(.{}) = .{};
     defer _ = gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
-    const argv = try std.process.argsAlloc(gpa);
-    defer std.process.argsFree(gpa, argv);
+    var args_arena = std.heap.ArenaAllocator.init(gpa);
+    defer args_arena.deinit();
+    const argv = try app_io.args().toSlice(args_arena.allocator());
     const args = parseArgs(argv);
 
     const local_roots = try run_mod.defaultLocalRoots(gpa);
@@ -90,7 +93,7 @@ pub fn main() !void {
     const summary = try run_mod.runOnce(gpa, .{
         .roots = local_roots.roots(),
         .memory_root = memory_root,
-        .now_ms = std.time.milliTimestamp(),
+        .now_ms = app_io.milliTimestamp(),
         // ponytail: dev CLI hardcodes UTC+8; the app injects the real
         // offset when the M2 scheduler lands.
         .tz_offset_seconds = 8 * 3600,

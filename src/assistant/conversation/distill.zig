@@ -208,7 +208,7 @@ pub fn renderSkillMarkdown(allocator: std.mem.Allocator, candidate: Candidate) !
 pub fn renderPreviewMarkdown(allocator: std.mem.Allocator, candidate: Candidate, save_path: []const u8) ![]u8 {
     const markdown = try renderSkillMarkdown(allocator, candidate);
     defer allocator.free(markdown);
-    return std.fmt.allocPrint(allocator,
+    return allocator.print(
         \\Distill preview
         \\
         \\Skill: ${s}
@@ -262,7 +262,7 @@ pub fn shouldSuggest(input: SuggestionInput) bool {
     var running_tools: usize = 0;
     var saw_tool_activity = false;
     for (input.turns[start..]) |turn| {
-        if (turn.role == .tool and std.mem.startsWith(u8, std.mem.trimLeft(u8, turn.content, " \t\r\n"), "running ")) {
+        if (turn.role == .tool and std.mem.startsWith(u8, std.mem.trimStart(u8, turn.content, " \t\r\n"), "running ")) {
             running_tools += 1;
             saw_tool_activity = true;
         }
@@ -421,7 +421,7 @@ fn sanitizeFrontmatterLine(allocator: std.mem.Allocator, text: []const u8) ![]u8
 fn includeTurnInPrompt(turn: DistillTurn) bool {
     return switch (turn.role) {
         .user, .assistant => turn.content.len > 0,
-        .tool => turn.replay_to_model or std.mem.startsWith(u8, std.mem.trimLeft(u8, turn.content, " \t\r\n"), "running "),
+        .tool => turn.replay_to_model or std.mem.startsWith(u8, std.mem.trimStart(u8, turn.content, " \t\r\n"), "running "),
     };
 }
 

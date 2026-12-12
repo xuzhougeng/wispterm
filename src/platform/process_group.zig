@@ -16,6 +16,7 @@
 //! tree atomically. PHASE 1 does a direct `TerminateProcess` on the child
 //! handle.
 
+const winapi = @import("winapi.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -33,7 +34,7 @@ pub fn backendForOs(os_tag: std.Target.Os.Tag) Backend {
 /// still be reaped by the caller afterwards.
 pub fn killChild(id: std.process.Child.Id) void {
     switch (builtin.os.tag) {
-        .windows => std.os.windows.TerminateProcess(id, 1) catch {},
+        .windows => _ = winapi.TerminateProcess(id, 1),
         else => std.posix.kill(id, std.posix.SIG.TERM) catch {},
     }
 }
@@ -43,7 +44,7 @@ pub fn killChild(id: std.process.Child.Id) void {
 /// ignores SIGTERM. Best-effort. The child must still be reaped afterwards.
 pub fn killChildHard(id: std.process.Child.Id) void {
     switch (builtin.os.tag) {
-        .windows => std.os.windows.TerminateProcess(id, 1) catch {},
+        .windows => _ = winapi.TerminateProcess(id, 1),
         else => std.posix.kill(id, std.posix.SIG.KILL) catch {},
     }
 }
@@ -67,8 +68,8 @@ test "process_group backend selection by OS" {
 
 test "process_group exposes direct-child and group kill seams" {
     const ChildId = std.process.Child.Id;
-    try std.testing.expect(@typeInfo(@TypeOf(killChild)).@"fn".params[0].type.? == ChildId);
-    try std.testing.expect(@typeInfo(@TypeOf(killChildHard)).@"fn".params[0].type.? == ChildId);
-    try std.testing.expect(@typeInfo(@TypeOf(killGroup)).@"fn".params[0].type.? == ChildId);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(killGroup)).@"fn".params.len);
+    try std.testing.expect(@typeInfo(@TypeOf(killChild)).@"fn".param_types[0].? == ChildId);
+    try std.testing.expect(@typeInfo(@TypeOf(killChildHard)).@"fn".param_types[0].? == ChildId);
+    try std.testing.expect(@typeInfo(@TypeOf(killGroup)).@"fn".param_types[0].? == ChildId);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(killGroup)).@"fn".param_types.len);
 }

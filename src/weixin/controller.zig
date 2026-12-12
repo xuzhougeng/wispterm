@@ -2,6 +2,7 @@
 //! the background poller. Built by App with a live Control. This module is
 //! platform-neutral (no GUI deps) so it compiles and is checkable off-Windows;
 //! the GUI parts live in App/AppWindow and the QR panel.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 const state_store = @import("state_store.zig");
@@ -36,7 +37,7 @@ pub const Controller = struct {
     // QR login, driven by a background thread (network calls must not block the
     // UI thread). A panel reads loginSnapshot() to render.
     login_thread: ?std.Thread = null,
-    login_mutex: std.Thread.Mutex = .{},
+    login_mutex: app_io.Mutex = .{},
     login_active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     login_status: types.QrStatusKind = .unknown,
     login_qr_arena: ?std.heap.ArenaAllocator = null,
@@ -171,7 +172,7 @@ pub const Controller = struct {
             const status = self.pollLogin(poll_arena.allocator(), qr.qrcode) catch |err| {
                 log.warn("login: pollLogin failed: {}", .{err});
                 poll_arena.deinit();
-                std.Thread.sleep(2 * std.time.ns_per_s);
+                app_io.sleep(2 * std.time.ns_per_s);
                 continue;
             };
             if (!self.login_active.load(.acquire)) {
@@ -189,7 +190,7 @@ pub const Controller = struct {
                 break;
             }
             poll_arena.deinit();
-            std.Thread.sleep(2 * std.time.ns_per_s);
+            app_io.sleep(2 * std.time.ns_per_s);
         }
         self.login_active.store(false, .release);
     }
@@ -579,7 +580,7 @@ const NoopControl = struct {
 
 test "create/start without a persisted token stays idle, destroy is clean" {
     const path = "zig-cache-tmp-weixin-ctrl.json";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
 
     const ctrl = try Controller.create(t.allocator, path, NoopControl.iface(), .{});
     defer ctrl.destroy();
@@ -590,7 +591,7 @@ test "create/start without a persisted token stays idle, destroy is clean" {
 
 test "loginSnapshot on a fresh controller reports unknown/empty" {
     const path = "zig-cache-tmp-weixin-ctrl2.json";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
 
     const ctrl = try Controller.create(t.allocator, path, NoopControl.iface(), .{});
     defer ctrl.destroy();
@@ -604,7 +605,7 @@ test "loginSnapshot on a fresh controller reports unknown/empty" {
 
 test "status on a fresh controller reports disconnected idle" {
     const path = "zig-cache-tmp-weixin-ctrl-status.json";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
 
     const ctrl = try Controller.create(t.allocator, path, NoopControl.iface(), .{});
     defer ctrl.destroy();
@@ -620,7 +621,7 @@ test "status on a fresh controller reports disconnected idle" {
 
 test "cancelled login cannot later confirm and persist a binding" {
     const path = "zig-cache-tmp-weixin-ctrl-cancel.json";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
 
     const ctrl = try Controller.create(t.allocator, path, NoopControl.iface(), .{});
     defer ctrl.destroy();
@@ -654,7 +655,7 @@ test "buildNotifyText truncates to fit the output buffer" {
 
 test "enqueueNotify is a no-op when no binding is active (owner unbound)" {
     const path = "zig-cache-tmp-weixin-ctrl-enqueue.json";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(app_io.io(), path) catch {};
 
     const ctrl = try Controller.create(t.allocator, path, NoopControl.iface(), .{});
     defer ctrl.destroy();

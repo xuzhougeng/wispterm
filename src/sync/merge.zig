@@ -164,10 +164,10 @@ pub fn plan(allocator: std.mem.Allocator, local: []const Meta, base: []const Bas
     var remote_index = std.StringHashMap(usize).init(allocator);
     defer remote_index.deinit();
     for (remote.items, 0..) |r, i| try remote_index.put(r.key, i);
-    var tombs = std.StringArrayHashMap(i64).init(allocator);
-    defer tombs.deinit();
+    var tombs: std.StringArrayHashMapUnmanaged(i64) = .empty;
+    defer tombs.deinit(allocator);
     for (remote.tombstones) |t| {
-        const slot = try tombs.getOrPut(t.key);
+        const slot = try tombs.getOrPut(allocator, t.key);
         if (!slot.found_existing or t.deleted_at > slot.value_ptr.*) slot.value_ptr.* = t.deleted_at;
     }
 
@@ -184,7 +184,7 @@ pub fn plan(allocator: std.mem.Allocator, local: []const Meta, base: []const Bas
             const r = remote.items[ri];
             if (!std.mem.eql(u8, r.hash, b.hash) and r.updated_at > b.updated_at) continue; // edited elsewhere: keep it
             try locally_deleted.put(b.key, {});
-            const slot = try tombs.getOrPut(b.key);
+            const slot = try tombs.getOrPut(allocator, b.key);
             if (!slot.found_existing or slot.value_ptr.* < opts.now) slot.value_ptr.* = opts.now;
             remote_dirty = true;
         }

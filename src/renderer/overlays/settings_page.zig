@@ -380,7 +380,7 @@ pub const State = struct {
         self.picker_view.clearRetainingCapacity();
         const query = self.pickerQuery();
         for (self.picker_choices) |choice| {
-            if (std.ascii.indexOfIgnoreCase(choice, query) == null) continue;
+            if (std.ascii.findIgnoreCase(choice, query) == null) continue;
             self.picker_view.append(alloc, choice) catch return;
         }
     }

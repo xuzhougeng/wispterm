@@ -48,7 +48,7 @@ pub const TAB_ROW_PAD_X: f32 = 8;
 pub const TAB_LABEL_PAD: f32 = 10;
 pub const TOGGLE_W: f32 = 30;
 pub const MIN_LABEL_W: f32 = 24;
-pub const MAX_PANELS = std.meta.fields(Panel).len;
+pub const MAX_PANELS = @typeInfo(Panel).@"enum".field_names.len;
 
 /// Per-tab dock state. Replaces the old `TabState.copilot_visible` flag:
 /// "Copilot visible" is now `showing(.copilot)`.

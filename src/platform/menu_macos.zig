@@ -70,13 +70,13 @@ pub fn isInstalled() bool {
 
 pub fn actionFromId(action_id: i32) ?keybind.Action {
     if (action_id < 0) return null;
-    const field_count = std.meta.fields(keybind.Action).len;
+    const field_count = @typeInfo(keybind.Action).@"enum".field_names.len;
     if (@as(usize, @intCast(action_id)) >= field_count) return null;
-    return @as(keybind.Action, @enumFromInt(@as(@typeInfo(keybind.Action).@"enum".tag_type, @intCast(action_id))));
+    return @as(keybind.Action, @fromBackingInt(@as(@typeInfo(keybind.Action).@"enum".tag_type, @intCast(action_id))));
 }
 
 inline fn id(action: keybind.Action) i32 {
-    return @intCast(@intFromEnum(action));
+    return @intCast(@backingInt(action));
 }
 
 fn buildDefaultMenu() void {
@@ -95,15 +95,15 @@ fn buildDefaultMenu() void {
 
     // WispTerm (application) menu.
     wispterm_macos_menu_begin_submenu("WispTerm");
-    wispterm_macos_menu_add_item("About WispTerm", @intFromEnum(SystemAction.about), "", 0);
+    wispterm_macos_menu_add_item("About WispTerm", @backingInt(SystemAction.about), "", 0);
     wispterm_macos_menu_add_separator();
     wispterm_macos_menu_add_item("Settings…", id(.open_settings), ",", ModCmd);
     wispterm_macos_menu_add_separator();
-    wispterm_macos_menu_add_item("Hide WispTerm", @intFromEnum(SystemAction.hide), "h", ModCmd);
-    wispterm_macos_menu_add_item("Hide Others", @intFromEnum(SystemAction.hide_others), "h", ModCmd | ModOpt);
-    wispterm_macos_menu_add_item("Show All", @intFromEnum(SystemAction.show_all), "", 0);
+    wispterm_macos_menu_add_item("Hide WispTerm", @backingInt(SystemAction.hide), "h", ModCmd);
+    wispterm_macos_menu_add_item("Hide Others", @backingInt(SystemAction.hide_others), "h", ModCmd | ModOpt);
+    wispterm_macos_menu_add_item("Show All", @backingInt(SystemAction.show_all), "", 0);
     wispterm_macos_menu_add_separator();
-    wispterm_macos_menu_add_item("Quit WispTerm", @intFromEnum(SystemAction.quit), "q", ModCmd);
+    wispterm_macos_menu_add_item("Quit WispTerm", @backingInt(SystemAction.quit), "q", ModCmd);
     wispterm_macos_menu_end_submenu();
 
     // File.
@@ -153,23 +153,23 @@ fn buildDefaultMenu() void {
 test "menu_macos: actionFromId round-trips known WispTerm actions" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const expected = keybind.Action.toggle_command_palette;
-    const action_id: i32 = @intCast(@intFromEnum(expected));
+    const action_id: i32 = @intCast(@backingInt(expected));
     try std.testing.expectEqual(@as(?keybind.Action, expected), actionFromId(action_id));
 
     // The Copilot menu item round-trips too (View ▸ Toggle Copilot).
     const copilot = keybind.Action.toggle_ai_copilot;
-    try std.testing.expectEqual(@as(?keybind.Action, copilot), actionFromId(@intCast(@intFromEnum(copilot))));
+    try std.testing.expectEqual(@as(?keybind.Action, copilot), actionFromId(@intCast(@backingInt(copilot))));
 }
 
 test "menu_macos: actionFromId rejects system action ids" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
-    try std.testing.expectEqual(@as(?keybind.Action, null), actionFromId(@intFromEnum(SystemAction.quit)));
+    try std.testing.expectEqual(@as(?keybind.Action, null), actionFromId(@backingInt(SystemAction.quit)));
     try std.testing.expectEqual(@as(?keybind.Action, null), actionFromId(-1));
 }
 
 test "menu_macos: actionFromId rejects out-of-range ids" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
-    const max_id: i32 = @intCast(std.meta.fields(keybind.Action).len);
+    const max_id: i32 = @intCast(@typeInfo(keybind.Action).@"enum".field_names.len);
     try std.testing.expectEqual(@as(?keybind.Action, null), actionFromId(max_id));
     try std.testing.expectEqual(@as(?keybind.Action, null), actionFromId(max_id + 5));
 }

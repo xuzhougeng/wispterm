@@ -2,6 +2,7 @@
 //! against cursors, parse only changed files, and return sessions carrying
 //! just their new messages. Remote sources (wsl/ssh) arrive in M3 via the
 //! existing ScannerHost abstraction.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ai_types = @import("../terminal_agents/sessions/types.zig");
 const provider_claude = @import("../terminal_agents/sessions/provider_claude.zig");
@@ -75,15 +76,15 @@ pub fn collectLocal(gpa: std.mem.Allocator, roots: LocalRoots, cur: *cursors_mod
 }
 
 fn collectClaude(ctx: *Ctx, root: []const u8) !void {
-    var dir = std.fs.cwd().openDir(root, .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), root, .{ .iterate = true }) catch return;
+    defer dir.close(app_io.io());
     var it = dir.iterate();
-    while (try it.next()) |proj| {
+    while (try it.next(app_io.io())) |proj| {
         if (proj.kind != .directory) continue;
-        var pdir = dir.openDir(proj.name, .{ .iterate = true }) catch continue;
-        defer pdir.close();
+        var pdir = dir.openDir(app_io.io(), proj.name, .{ .iterate = true }) catch continue;
+        defer pdir.close(app_io.io());
         var fit = pdir.iterate();
-        while (try fit.next()) |ent| {
+        while (try fit.next(app_io.io())) |ent| {
             if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".jsonl")) continue;
             const path = try std.fs.path.join(ctx.alloc, &.{ root, proj.name, ent.name });
             try collectJsonlFile(ctx, .claude, path, pdir, ent.name);
@@ -92,12 +93,12 @@ fn collectClaude(ctx: *Ctx, root: []const u8) !void {
 }
 
 fn collectTree(ctx: *Ctx, root: []const u8, provider: types.DigestProvider) !void {
-    var dir = std.fs.cwd().openDir(root, .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), root, .{ .iterate = true }) catch return;
+    defer dir.close(app_io.io());
     var walker = try dir.walk(ctx.gpa);
     defer walker.deinit();
     while (true) {
-        const ent = (walker.next() catch break) orelse break;
+        const ent = (walker.next(app_io.io()) catch break) orelse break;
         if (ent.kind != .file or !std.mem.endsWith(u8, ent.basename, ".jsonl")) continue;
         if (provider == .grok and !std.mem.eql(u8, ent.basename, "updates.jsonl")) continue;
         const path = try std.fs.path.join(ctx.alloc, &.{ root, ent.path });
@@ -106,7 +107,7 @@ fn collectTree(ctx: *Ctx, root: []const u8, provider: types.DigestProvider) !voi
     }
 }
 
-fn collectJsonlFile(ctx: *Ctx, provider: types.DigestProvider, path: []const u8, dir: std.fs.Dir, name: []const u8) !void {
+fn collectJsonlFile(ctx: *Ctx, provider: types.DigestProvider, path: []const u8, dir: std.Io.Dir, name: []const u8) !void {
     switch (provider) {
         .claude => ctx.claude_files += 1,
         .codex => ctx.codex_files += 1,
@@ -114,13 +115,13 @@ fn collectJsonlFile(ctx: *Ctx, provider: types.DigestProvider, path: []const u8,
         .grok => ctx.grok_files += 1,
         else => {},
     }
-    const stat = dir.statFile(name) catch return; // transient: retry next run
-    if (stat.mtime < ctx.min_mtime_ns) return; // backfill window (spec §6)
-    const start = ctx.cur.pendingFrom(SOURCE_LOCAL, provider, path, stat.size, stat.mtime) orelse return;
-    const bytes = dir.readFileAlloc(ctx.gpa, name, MAX_FILE_BYTES) catch |err| switch (err) {
-        error.FileTooBig => {
+    const stat = dir.statFile(app_io.io(), name, .{}) catch return; // transient: retry next run
+    if (stat.mtime.toNanoseconds() < ctx.min_mtime_ns) return; // backfill window (spec §6)
+    const start = ctx.cur.pendingFrom(SOURCE_LOCAL, provider, path, stat.size, stat.mtime.toNanoseconds()) orelse return;
+    const bytes = dir.readFileAlloc(app_io.io(), name, ctx.gpa, .limited(MAX_FILE_BYTES)) catch |err| switch (err) {
+        error.StreamTooLong => {
             // Remember the stamp so the oversize file is not retried hot.
-            try ctx.cur.update(SOURCE_LOCAL, provider, path, stat.size, stat.mtime, 0);
+            try ctx.cur.update(SOURCE_LOCAL, provider, path, stat.size, stat.mtime.toNanoseconds(), 0);
             return;
         },
         else => return,
@@ -129,12 +130,12 @@ fn collectJsonlFile(ctx: *Ctx, provider: types.DigestProvider, path: []const u8,
 
     if (provider == .grok) {
         const summary = try grokSummary(ctx.alloc, path);
-        try ingestGrok(ctx.alloc, ctx.list, ctx.cur, SOURCE_LOCAL, path, stat.size, stat.mtime, bytes, start, summary);
+        try ingestGrok(ctx.alloc, ctx.list, ctx.cur, SOURCE_LOCAL, path, stat.size, stat.mtime.toNanoseconds(), bytes, start, summary);
         return;
     }
     const state = if (provider == .kimi) try kimiSidecar(ctx.alloc, path, false) else "";
     const index = if (provider == .kimi) try kimiSidecar(ctx.alloc, path, true) else "";
-    try ingestJsonlBytes(ctx.gpa, ctx.alloc, ctx.list, ctx.cur, provider, SOURCE_LOCAL, path, stat.size, stat.mtime, bytes, start, state, index);
+    try ingestJsonlBytes(ctx.gpa, ctx.alloc, ctx.list, ctx.cur, provider, SOURCE_LOCAL, path, stat.size, stat.mtime.toNanoseconds(), bytes, start, state, index);
 }
 
 /// Shared "bytes -> CollectedSession" pipeline for claude/codex jsonl
@@ -200,27 +201,27 @@ pub fn ingestJsonlBytes(
 }
 
 fn collectWispterm(ctx: *Ctx, root: []const u8) !void {
-    var dir = std.fs.cwd().openDir(root, .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), root, .{ .iterate = true }) catch return;
+    defer dir.close(app_io.io());
     var it = dir.iterate();
-    while (try it.next()) |ent| {
+    while (try it.next(app_io.io())) |ent| {
         if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".json")) continue;
         ctx.wispterm_files += 1;
         const path = try std.fs.path.join(ctx.alloc, &.{ root, ent.name });
-        const stat = dir.statFile(ent.name) catch continue;
-        if (stat.mtime < ctx.min_mtime_ns) continue;
-        const start = ctx.cur.pendingFrom(SOURCE_LOCAL, .wispterm, path, stat.size, stat.mtime) orelse continue;
-        const bytes = dir.readFileAlloc(ctx.gpa, ent.name, provider_wispterm.MAX_SESSION_BYTES) catch continue;
+        const stat = dir.statFile(app_io.io(), ent.name, .{}) catch continue;
+        if (stat.mtime.toNanoseconds() < ctx.min_mtime_ns) continue;
+        const start = ctx.cur.pendingFrom(SOURCE_LOCAL, .wispterm, path, stat.size, stat.mtime.toNanoseconds()) orelse continue;
+        const bytes = dir.readFileAlloc(app_io.io(), ent.name, ctx.gpa, .limited(provider_wispterm.MAX_SESSION_BYTES)) catch continue;
         defer ctx.gpa.free(bytes);
 
         var parse_arena = std.heap.ArenaAllocator.init(ctx.gpa);
         defer parse_arena.deinit();
         const sess = provider_wispterm.parse(parse_arena.allocator(), bytes) catch {
             // Unparseable file: stamp it so we do not retry hot.
-            try ctx.cur.update(SOURCE_LOCAL, .wispterm, path, stat.size, stat.mtime, 0);
+            try ctx.cur.update(SOURCE_LOCAL, .wispterm, path, stat.size, stat.mtime.toNanoseconds(), 0);
             continue;
         };
-        try emit(ctx.alloc, ctx.list, ctx.cur, .wispterm, SOURCE_LOCAL, path, stat.size, stat.mtime, .{
+        try emit(ctx.alloc, ctx.list, ctx.cur, .wispterm, SOURCE_LOCAL, path, stat.size, stat.mtime.toNanoseconds(), .{
             .session_id = sess.session_id,
             .title = sess.title,
             .project_path = sess.cwd,
@@ -232,12 +233,12 @@ fn collectWispterm(ctx: *Ctx, root: []const u8) !void {
 
 fn kimiSidecar(arena: std.mem.Allocator, wire_path: []const u8, index: bool) ![]const u8 {
     const filename = (if (index) try provider_kimi.kimiIndexPath(arena, wire_path) else try provider_kimi.kimiStatePath(arena, wire_path)) orelse return "";
-    return std.fs.cwd().readFileAlloc(arena, filename, 2 * 1024 * 1024) catch "";
+    return std.Io.Dir.cwd().readFileAlloc(app_io.io(), filename, arena, .limited(2 * 1024 * 1024)) catch "";
 }
 
 fn grokSummary(arena: std.mem.Allocator, updates_path: []const u8) ![]const u8 {
     const path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(updates_path) orelse return "", "summary.json" });
-    return std.fs.cwd().readFileAlloc(arena, path, 2 * 1024 * 1024) catch "";
+    return std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(2 * 1024 * 1024)) catch "";
 }
 
 pub fn ingestGrok(arena: std.mem.Allocator, list: *std.ArrayListUnmanaged(types.CollectedSession), cur: *cursors_mod.Set, source_id: []const u8, path: []const u8, size: u64, mtime_ns: i128, updates: []const u8, start: u32, summary: []const u8) !void {
@@ -334,12 +335,12 @@ pub fn locateSessionFile(
         .grok => roots.grok_sessions_dir,
         .wispterm => roots.wispterm_sessions_dir,
     } orelse return null;
-    var dir = std.fs.cwd().openDir(root, .{ .iterate = true }) catch return null;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), root, .{ .iterate = true }) catch return null;
+    defer dir.close(app_io.io());
     var walker = try dir.walk(gpa);
     defer walker.deinit();
     while (true) {
-        const ent = (walker.next() catch break) orelse break;
+        const ent = (walker.next(app_io.io()) catch break) orelse break;
         if (ent.kind != .file) continue;
         if (std.mem.indexOf(u8, if (provider == .kimi or provider == .grok) ent.path else ent.basename, session_id) == null) continue;
         if (provider == .kimi and !std.mem.eql(u8, ent.basename, "wire.jsonl")) continue;
@@ -357,8 +358,8 @@ pub fn loadFullSessionByPath(
     provider: types.DigestProvider,
     path: []const u8,
 ) !?types.CollectedSession {
-    const stat = std.fs.cwd().statFile(path) catch return null;
-    const bytes = std.fs.cwd().readFileAlloc(gpa, path, MAX_FILE_BYTES) catch return null;
+    const stat = std.Io.Dir.cwd().statFile(app_io.io(), path, .{}) catch return null;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, gpa, .limited(MAX_FILE_BYTES)) catch return null;
     defer gpa.free(bytes);
 
     var scratch = cursors_mod.Set.init(gpa); // backfill never touches real cursors
@@ -367,13 +368,13 @@ pub fn loadFullSessionByPath(
     defer list.deinit(alloc);
 
     switch (provider) {
-        .grok => try ingestGrok(alloc, &list, &scratch, SOURCE_LOCAL, path, stat.size, stat.mtime, bytes, 0, try grokSummary(alloc, path)),
-        .claude, .codex, .kimi => ingestJsonlBytes(gpa, alloc, &list, &scratch, provider, SOURCE_LOCAL, path, stat.size, stat.mtime, bytes, 0, if (provider == .kimi) try kimiSidecar(alloc, path, false) else "", if (provider == .kimi) try kimiSidecar(alloc, path, true) else "") catch return null,
+        .grok => try ingestGrok(alloc, &list, &scratch, SOURCE_LOCAL, path, stat.size, stat.mtime.toNanoseconds(), bytes, 0, try grokSummary(alloc, path)),
+        .claude, .codex, .kimi => ingestJsonlBytes(gpa, alloc, &list, &scratch, provider, SOURCE_LOCAL, path, stat.size, stat.mtime.toNanoseconds(), bytes, 0, if (provider == .kimi) try kimiSidecar(alloc, path, false) else "", if (provider == .kimi) try kimiSidecar(alloc, path, true) else "") catch return null,
         .wispterm => {
             var parse_arena = std.heap.ArenaAllocator.init(gpa);
             defer parse_arena.deinit();
             const sess = provider_wispterm.parse(parse_arena.allocator(), bytes) catch return null;
-            try emit(alloc, &list, &scratch, .wispterm, SOURCE_LOCAL, path, stat.size, stat.mtime, .{
+            try emit(alloc, &list, &scratch, .wispterm, SOURCE_LOCAL, path, stat.size, stat.mtime.toNanoseconds(), .{
                 .session_id = sess.session_id,
                 .title = sess.title,
                 .project_path = sess.cwd,
@@ -409,18 +410,18 @@ const WISPTERM_JSON =
     \\ "messages":[{"role":"user","content":"hi","ts":1782311875200},{"role":"assistant","content":"hello","ts":1782311885900}]}
 ;
 
-fn writeTestFile(dir: std.fs.Dir, sub: []const u8, name: []const u8, content: []const u8) !void {
-    try dir.makePath(sub);
-    var d = try dir.openDir(sub, .{});
-    defer d.close();
-    try d.writeFile(.{ .sub_path = name, .data = content });
+fn writeTestFile(dir: std.Io.Dir, sub: []const u8, name: []const u8, content: []const u8) !void {
+    try dir.createDirPath(app_io.io(), sub);
+    var d = try dir.openDir(app_io.io(), sub, .{});
+    defer d.close(app_io.io());
+    try d.writeFile(app_io.io(), .{ .sub_path = name, .data = content });
 }
 
 test "memory_digest_collector: first run collects all three providers, second run collects none" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try writeTestFile(tmp.dir, "claude/proj-a", "claude-abc.jsonl", CLAUDE_JSONL);
@@ -473,7 +474,7 @@ test "memory_digest_collector: appended lines yield only new messages" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try writeTestFile(tmp.dir, "claude/proj-a", "claude-abc.jsonl", CLAUDE_JSONL);
@@ -510,7 +511,7 @@ test "memory_digest_collector: min_mtime skips old files entirely" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     try writeTestFile(tmp.dir, "claude/proj-a", "claude-abc.jsonl", CLAUDE_JSONL);
     const claude_root = try std.fs.path.join(allocator, &.{ root, "claude" });
@@ -528,7 +529,7 @@ test "memory_digest_collector: subagent sessions are stamped and skipped" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     const subagent_jsonl =
         \\{"sessionId":"claude-sub","cwd":"/home/me/project","timestamp":"2026-05-31T10:00:00.000Z","type":"user","message":{"role":"user","content":"You are a search agent. Find X."}}
@@ -567,9 +568,9 @@ test "collector: locateSessionFile finds codex file by session id substring" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("codex/2026/07/05");
-    try tmp.dir.writeFile(.{ .sub_path = "codex/2026/07/05/rollout-2026-07-05T17-00-27-abc-123.jsonl", .data = "" });
-    const root = try tmp.dir.realpathAlloc(a, "codex");
+    try tmp.dir.createDirPath(app_io.io(), "codex/2026/07/05");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "codex/2026/07/05/rollout-2026-07-05T17-00-27-abc-123.jsonl", .data = "" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), "codex", a);
     defer a.free(root);
 
     const found = try locateSessionFile(a, arena, .{ .codex_sessions_dir = root }, .codex, "abc-123");
@@ -589,7 +590,7 @@ test "collector: loadFullSessionByPath returns all messages ignoring cursors" {
     defer tmp.cleanup();
 
     try writeTestFile(tmp.dir, "claude/proj-a", "claude-abc.jsonl", CLAUDE_JSONL);
-    const path = try tmp.dir.realpathAlloc(a, "claude/proj-a/claude-abc.jsonl");
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "claude/proj-a/claude-abc.jsonl", a);
     defer a.free(path);
 
     const sess = (try loadFullSessionByPath(a, arena, .claude, path)) orelse return error.TestUnexpectedResult;

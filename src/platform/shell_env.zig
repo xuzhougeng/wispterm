@@ -22,9 +22,9 @@ pub fn set(allocator: std.mem.Allocator, map: *const std.StringArrayHashMapUnman
     errdefer freeEntries(allocator, list[0..filled]);
     var it = map.iterator();
     while (it.next()) |kv| {
-        const key = try allocator.dupeZ(u8, kv.key_ptr.*);
+        const key = try allocator.dupeSentinel(u8, kv.key_ptr.*, 0);
         errdefer allocator.free(key);
-        const value = try allocator.dupeZ(u8, kv.value_ptr.*);
+        const value = try allocator.dupeSentinel(u8, kv.value_ptr.*, 0);
         list[filled] = .{ .key = key, .value = value };
         filled += 1;
     }

@@ -3,6 +3,7 @@
 //! ssh_profiles.zig conventions (fixed arrays, fixed char buffers with a
 //! `_len`, no heap allocation stored on the struct — this lives inside the
 //! multi-MB OverlayState).
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const mcp_registry = @import("../../tools/mcp_registry.zig");
 const mcp_probe = @import("../../assistant/mcp_probe.zig");
@@ -27,7 +28,7 @@ pub const View = enum { list, form };
 
 /// Form field identifiers, indexed into `State.form_bufs`/`form_lens`.
 pub const Field = enum { name, command, args };
-const FORM_FIELD_COUNT = @typeInfo(Field).@"enum".fields.len;
+const FORM_FIELD_COUNT = @typeInfo(Field).@"enum".field_names.len;
 
 /// Rows in the add/edit form: the three text fields, then the action rows.
 /// `delete` is only present when editing an existing server. (`test` is a Zig
@@ -89,7 +90,7 @@ pub const State = struct {
     count: usize = 0,
     list_selected: usize = 0,
     form_bufs: [FORM_FIELD_COUNT][FIELD_MAX]u8 = undefined,
-    form_lens: [FORM_FIELD_COUNT]usize = .{0} ** FORM_FIELD_COUNT,
+    form_lens: [FORM_FIELD_COUNT]usize = @splat(0),
     editing_index: usize = EDIT_INDEX_NONE,
     /// Which form row currently has keyboard focus; Tab/↑↓ cycle it across the
     /// text fields and the action rows.
@@ -258,18 +259,18 @@ pub const State = struct {
     }
 
     pub fn formField(self: *const State, field: Field) []const u8 {
-        const idx = @intFromEnum(field);
+        const idx = @backingInt(field);
         return self.form_bufs[idx][0..self.form_lens[idx]];
     }
 
     pub fn setFormField(self: *State, field: Field, value: []const u8) void {
-        const idx = @intFromEnum(field);
+        const idx = @backingInt(field);
         setBuf(&self.form_bufs[idx], &self.form_lens[idx], value);
     }
 
     /// Clear the form and switch to it, ready to add a new server.
     pub fn beginAdd(self: *State) void {
-        self.form_lens = .{0} ** FORM_FIELD_COUNT;
+        self.form_lens = @splat(0);
         self.editing_index = EDIT_INDEX_NONE;
         self.form_focus = .name;
         self.form_error = null;
@@ -591,7 +592,7 @@ test "removeAt clears a stale probe result so it isn't misattributed" {
     while (i < 3) : (i += 1) {
         s.beginAdd();
         var name_buf: [8]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "s{d}", .{i}) catch unreachable;
+        const name = std.mem.print(&name_buf, "s{d}", .{i}) catch unreachable;
         s.setFormField(.name, name);
         s.setFormField(.command, "x");
         try s.commitForm();
@@ -616,7 +617,7 @@ test "open loads servers from the config dir and clamps selection" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     mcp_registry_dirs.setTestConfigDirOverride(dir_path);
     defer mcp_registry_dirs.setTestConfigDirOverride(null);
@@ -662,7 +663,7 @@ test "toggleAt then save persists the disabled flag to disk" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     mcp_registry_dirs.setTestConfigDirOverride(dir_path);
     defer mcp_registry_dirs.setTestConfigDirOverride(null);
@@ -724,7 +725,7 @@ test "commitForm rejects a 33rd server" {
     while (i < MCP_SERVER_MAX) : (i += 1) {
         s.beginAdd();
         var name_buf: [8]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "s{d}", .{i}) catch unreachable;
+        const name = std.mem.print(&name_buf, "s{d}", .{i}) catch unreachable;
         s.setFormField(.name, name);
         s.setFormField(.command, "x");
         try s.commitForm();

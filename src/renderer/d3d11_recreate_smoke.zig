@@ -5,6 +5,7 @@
 //! AppWindow then exercises the same recovery path used after device-loss
 //! diagnostics.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const auto_dry_run_smoke = @import("d3d11_auto_dry_run_smoke.zig");
@@ -34,7 +35,7 @@ fn enabled() bool {
     if (checked_env) return enabled_cache;
     checked_env = true;
 
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, ENV_NAME) catch {
+    const value = app_io.environ().getAlloc(std.heap.page_allocator, ENV_NAME) catch {
         enabled_cache = false;
         return enabled_cache;
     };
@@ -49,7 +50,7 @@ fn failureEnabled() bool {
     if (checked_failure_env) return failure_enabled_cache;
     checked_failure_env = true;
 
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, FAILURE_ENV_NAME) catch {
+    const value = app_io.environ().getAlloc(std.heap.page_allocator, FAILURE_ENV_NAME) catch {
         failure_enabled_cache = false;
         return failure_enabled_cache;
     };

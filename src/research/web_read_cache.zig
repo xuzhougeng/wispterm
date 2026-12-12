@@ -2,6 +2,7 @@
 //! a resolved file path, and the file bytes' hash, it computes where the cached
 //! markdown lives and reads/writes it. No network, no Jina knowledge. Best-effort:
 //! `read` returns null on any problem; `store` swallows all errors.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
 
@@ -28,7 +29,7 @@ pub fn cacheRoot(allocator: std.mem.Allocator, cache_dir: ?[]const u8, resolved_
 /// Cache file name: `<basename>.<sha16>.md` (sha16 = first 16 hex chars). Caller frees.
 pub fn cacheFileName(allocator: std.mem.Allocator, basename: []const u8, hash_hex: []const u8) ![]u8 {
     const sha16 = hash_hex[0..@min(hash_hex.len, 16)];
-    return std.fmt.allocPrint(allocator, "{s}.{s}.md", .{ basename, sha16 });
+    return allocator.print("{s}.{s}.md", .{ basename, sha16 });
 }
 
 /// Full cache path = join(cacheRoot, cacheFileName(basename(resolved_path), hash)). Caller frees.
@@ -43,9 +44,9 @@ pub fn cachePath(allocator: std.mem.Allocator, cache_dir: ?[]const u8, resolved_
 /// Read a cache file. Returns owned content, or null on any error / empty file
 /// (miss-or-unreadable both mean "no cache"). Caller frees the returned slice.
 pub fn read(allocator: std.mem.Allocator, cache_path: []const u8) ?[]u8 {
-    const file = std.fs.cwd().openFile(cache_path, .{}) catch return null;
-    defer file.close();
-    const content = file.readToEndAlloc(allocator, max_cache_file_bytes) catch return null;
+    const file = std.Io.Dir.cwd().openFile(app_io.io(), cache_path, .{}) catch return null;
+    defer file.close(app_io.io());
+    const content = app_io.readToEndAlloc(file, allocator, max_cache_file_bytes) catch return null;
     if (content.len == 0) {
         allocator.free(content);
         return null;
@@ -95,7 +96,7 @@ test "store then read round-trips; missing and empty read as null" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const cpath = try std.fs.path.join(a, &.{ root, ".webread_cache", "x.pdf.deadbeefdeadbeef.md" });
     defer a.free(cpath);
@@ -109,8 +110,8 @@ test "store then read round-trips; missing and empty read as null" {
     defer a.free(missing);
     try std.testing.expect(read(a, missing) == null);
 
-    try tmp.dir.writeFile(.{ .sub_path = "empty.md", .data = "" });
-    const empty_path = try tmp.dir.realpathAlloc(a, "empty.md");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "empty.md", .data = "" });
+    const empty_path = try tmp.dir.realPathFileAlloc(app_io.io(), "empty.md", a);
     defer a.free(empty_path);
     try std.testing.expect(read(a, empty_path) == null);
 }

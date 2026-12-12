@@ -3,6 +3,7 @@
 //! footer status band). Reads the page model and a snapshot of the sync worker
 //! status; never reaches back into AppWindow or does I/O.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const i18n = @import("../i18n.zig");
 const page = @import("../sync/page.zig");
@@ -175,7 +176,7 @@ const BULLETS = "••••••••";
 pub fn rowValue(state: *const page.State, view: View, row: page.Row, editing: bool, buf: []u8) []const u8 {
     if (editing) {
         if (page.rowKind(row) == .secret) return maskedDraft(state.draftText(), buf);
-        return std.fmt.bufPrint(buf, "{s}|", .{state.draftText()}) catch state.draftText();
+        return std.mem.print(buf, "{s}|", .{state.draftText()}) catch state.draftText();
     }
     const value = state.settings();
     return switch (row) {
@@ -200,7 +201,7 @@ fn orNotSet(text: []const u8) []const u8 {
 
 fn intervalText(minutes: u32, buf: []u8) []const u8 {
     if (minutes == 0) return tr("Off (Sync now only)", "关闭（仅手动同步）");
-    return (if (i18n.lang() == .zh_CN) std.fmt.bufPrint(buf, "每 {d} 分钟", .{minutes}) else std.fmt.bufPrint(buf, "Every {d} min", .{minutes})) catch "";
+    return (if (i18n.lang() == .zh_CN) std.mem.print(buf, "每 {d} 分钟", .{minutes}) else std.mem.print(buf, "Every {d} min", .{minutes})) catch "";
 }
 
 fn maskedDraft(draft: []const u8, buf: []u8) []const u8 {
@@ -268,19 +269,19 @@ pub fn lastResultText(view: View, buf: []u8) []const u8 {
     var age_buf: [48]u8 = undefined;
     const age = ageText(view.now_ms - st.finished_at_ms, &age_buf);
     return (if (i18n.lang() == .zh_CN)
-        std.fmt.bufPrint(buf, "{s}同步 · 收到 ↓{d} · 发送 ↑{d}", .{ age, st.totals.pulled + st.totals.deleted_local, st.totals.pushed + st.totals.deleted_remote })
+        std.mem.print(buf, "{s}同步 · 收到 ↓{d} · 发送 ↑{d}", .{ age, st.totals.pulled + st.totals.deleted_local, st.totals.pushed + st.totals.deleted_remote })
     else
-        std.fmt.bufPrint(buf, "Synced {s} · ↓{d} received · ↑{d} sent", .{ age, st.totals.pulled + st.totals.deleted_local, st.totals.pushed + st.totals.deleted_remote })) catch "";
+        std.mem.print(buf, "Synced {s} · ↓{d} received · ↑{d} sent", .{ age, st.totals.pulled + st.totals.deleted_local, st.totals.pushed + st.totals.deleted_remote })) catch "";
 }
 
 fn ageText(ms: i64, buf: []u8) []const u8 {
     const minutes = @divTrunc(@max(ms, 0), std.time.ms_per_min);
     const zh = i18n.lang() == .zh_CN;
     if (minutes < 1) return if (zh) "刚刚" else "just now";
-    if (minutes < 60) return (if (zh) std.fmt.bufPrint(buf, "{d} 分钟前", .{minutes}) else std.fmt.bufPrint(buf, "{d} min ago", .{minutes})) catch "";
+    if (minutes < 60) return (if (zh) std.mem.print(buf, "{d} 分钟前", .{minutes}) else std.mem.print(buf, "{d} min ago", .{minutes})) catch "";
     const hours = @divTrunc(minutes, 60);
-    if (hours < 48) return (if (zh) std.fmt.bufPrint(buf, "{d} 小时前", .{hours}) else std.fmt.bufPrint(buf, "{d} h ago", .{hours})) catch "";
-    return (if (zh) std.fmt.bufPrint(buf, "{d} 天前", .{@divTrunc(hours, 24)}) else std.fmt.bufPrint(buf, "{d} days ago", .{@divTrunc(hours, 24)})) catch "";
+    if (hours < 48) return (if (zh) std.mem.print(buf, "{d} 小时前", .{hours}) else std.mem.print(buf, "{d} h ago", .{hours})) catch "";
+    return (if (zh) std.mem.print(buf, "{d} 天前", .{@divTrunc(hours, 24)}) else std.mem.print(buf, "{d} days ago", .{@divTrunc(hours, 24)})) catch "";
 }
 
 pub fn problemText(st: service.Status, buf: []u8) []const u8 {
@@ -293,7 +294,7 @@ pub fn problemText(st: service.Status, buf: []u8) []const u8 {
         .auth_failed => tr("The drive rejected the login (401/403); 坚果云 needs an app password", "网盘拒绝登录（401/403）；坚果云需要使用“应用密码”"),
         .folder_missing => tr("The sync folder was not found and could not be created", "找不到同步文件夹，且无法创建"),
         .drive_full => tr("The drive is full", "网盘空间已满"),
-        .server_error => (if (zh) std.fmt.bufPrint(buf, "网盘返回错误（HTTP {d}）", .{st.http_status}) else std.fmt.bufPrint(buf, "The drive returned an error (HTTP {d})", .{st.http_status})) catch "",
+        .server_error => (if (zh) std.mem.print(buf, "网盘返回错误（HTTP {d}）", .{st.http_status}) else std.mem.print(buf, "The drive returned an error (HTTP {d})", .{st.http_status})) catch "",
         .network => tr("Could not reach the drive (offline, DNS, TLS or proxy)", "无法连接网盘（离线、DNS、TLS 或代理问题）"),
         .unsupported_method => tr("This build cannot create WebDAV folders; create the remote folder on the drive first", "当前版本无法创建 WebDAV 文件夹；请先在网盘中手动创建远程文件夹"),
         .corrupt_remote => tr("A file on the drive could not be decrypted (other passphrase, or damaged)", "网盘上的文件无法解密（口令不同或文件已损坏）"),
@@ -301,7 +302,7 @@ pub fn problemText(st: service.Status, buf: []u8) []const u8 {
         .local_busy => tr("A file changed while syncing; it merges on the next sync", "同步期间本地文件有改动，将在下次同步时合并"),
         .history_unavailable => tr("Agent history is not loaded yet", "Agent 历史尚未加载"),
         .keychain => tr("Could not use this computer's keychain to unlock saved secrets", "无法使用本机钥匙串解开已保存的密钥"),
-        .other => (if (zh) std.fmt.bufPrint(buf, "同步失败：{s}", .{st.detail()}) else std.fmt.bufPrint(buf, "Sync failed: {s}", .{st.detail()})) catch "",
+        .other => (if (zh) std.mem.print(buf, "同步失败：{s}", .{st.detail()}) else std.mem.print(buf, "Sync failed: {s}", .{st.detail()})) catch "",
     };
 }
 
@@ -312,12 +313,12 @@ pub fn noticeText(notice: service.Notice, st: service.Status, buf: []u8) []const
     const sent = st.totals.pushed + st.totals.deleted_remote;
     return switch (notice) {
         .none => "",
-        .synced => (if (zh) std.fmt.bufPrint(buf, "同步完成：收到 {d}，发送 {d}", .{ received, sent }) else std.fmt.bufPrint(buf, "Sync complete: {d} received, {d} sent", .{ received, sent })) catch "",
-        .received => (if (zh) std.fmt.bufPrint(buf, "同步：收到其他电脑的 {d} 项更改", .{received}) else std.fmt.bufPrint(buf, "Sync: {d} changes from your other computers", .{received})) catch "",
+        .synced => (if (zh) std.mem.print(buf, "同步完成：收到 {d}，发送 {d}", .{ received, sent }) else std.mem.print(buf, "Sync complete: {d} received, {d} sent", .{ received, sent })) catch "",
+        .received => (if (zh) std.mem.print(buf, "同步：收到其他电脑的 {d} 项更改", .{received}) else std.mem.print(buf, "Sync: {d} changes from your other computers", .{received})) catch "",
         .failed => blk: {
             var problem_buf: [128]u8 = undefined;
             const problem = problemText(st, &problem_buf);
-            break :blk (if (zh) std.fmt.bufPrint(buf, "同步失败：{s}", .{problem}) else std.fmt.bufPrint(buf, "Sync failed: {s}", .{problem})) catch "";
+            break :blk (if (zh) std.mem.print(buf, "同步失败：{s}", .{problem}) else std.mem.print(buf, "Sync failed: {s}", .{problem})) catch "";
         },
     };
 }
@@ -453,7 +454,7 @@ const TestDraw = struct {
 test "sync page renders every section and masks a typed password" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir);
     var state = page.State{};
     state.open(std.testing.allocator, dir);

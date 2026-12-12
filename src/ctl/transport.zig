@@ -1,26 +1,13 @@
 //! Loopback socket I/O for the agent-control transport — shared by the in-process
 //! server (ctl/server.zig) and the standalone wisptermctl client.
 //!
-//! Why this exists instead of std.net.Stream.read/.writeAll: those are deprecated
-//! and BROKEN on Windows for this use. Zig creates every socket with
-//! WSA_FLAG_OVERLAPPED (std.posix.socket), and Stream.read maps to
-//! `ReadFile(socket, buf, NULL)`. Per Microsoft's docs, calling ReadFile on an
-//! overlapped handle with a NULL OVERLAPPED "can incorrectly report that the read
-//! operation is complete" — in practice it returns 0 bytes immediately. So every
-//! wisptermctl command read the server's reply as 0 bytes and failed with
-//! "malformed response from WispTerm" (the v1.30.0 Windows bug). POSIX uses
-//! `posix.read`, which is why the macOS/Linux round-trip tests never caught it.
-//!
-//! Instead we use plain blocking Winsock recv/send on Windows (synchronous on
-//! overlapped sockets, honors SO_RCVTIMEO) and posix.recv/posix.send on POSIX.
-//! The Windows branch calls ws2_32 directly rather than posix.recv so the lean,
-//! no-libc wisptermctl exe links (posix.recvfrom resolves to a libc symbol on
-//! windows-gnu). Pure std — no GUI deps.
+//! Preserve the POSIX recv/send behavior for LAN streams with socket
+//! timeouts and route Windows AFD handles through Zig's network operations.
 const std = @import("std");
 const builtin = @import("builtin");
-const ws2_32 = std.os.windows.ws2_32;
+const socket_io = @import("../platform/socket_io.zig");
 
-const Handle = std.net.Stream.Handle;
+const Handle = std.Io.net.Socket.Handle;
 
 pub const Error = error{ RecvFailed, SendFailed };
 
@@ -28,29 +15,23 @@ pub const Error = error{ RecvFailed, SendFailed };
 /// including the SO_RCVTIMEO timeout — maps to error.RecvFailed so a read loop
 /// can `catch break` (matching the previous Stream.read semantics).
 pub fn recv(handle: Handle, buf: []u8) Error!usize {
-    if (builtin.os.tag == .windows) {
-        const len: i32 = @intCast(@min(buf.len, @as(usize, std.math.maxInt(i32))));
-        const rc = ws2_32.recv(handle, buf.ptr, len, 0);
-        if (rc == ws2_32.SOCKET_ERROR) return error.RecvFailed;
-        return @intCast(rc); // rc >= 0; 0 == orderly shutdown
-    } else {
-        return std.posix.recv(handle, buf, 0) catch return error.RecvFailed;
+    if (builtin.os.tag == .windows) return socket_io.read(handle, buf, null) catch error.RecvFailed;
+    while (true) {
+        const n = std.c.recv(handle, buf.ptr, buf.len, 0);
+        if (n >= 0) return @intCast(n);
+        if (std.posix.errno(n) != .INTR) return error.RecvFailed;
     }
 }
 
 /// Write every byte of `bytes`, looping over partial sends.
 pub fn sendAll(handle: Handle, bytes: []const u8) Error!void {
-    var i: usize = 0;
-    while (i < bytes.len) {
-        if (builtin.os.tag == .windows) {
-            const len: i32 = @intCast(@min(bytes.len - i, @as(usize, std.math.maxInt(i32))));
-            const rc = ws2_32.send(handle, bytes[i..].ptr, len, 0);
-            if (rc == ws2_32.SOCKET_ERROR) return error.SendFailed;
-            i += @intCast(rc);
-        } else {
-            // MSG.NOSIGNAL: a peer that closed its read end must not raise SIGPIPE
-            // (matches the stdlib POSIX socket writer). Winsock has no SIGPIPE.
-            i += std.posix.send(handle, bytes[i..], std.posix.MSG.NOSIGNAL) catch return error.SendFailed;
-        }
+    if (builtin.os.tag == .windows) return socket_io.writeAll(handle, bytes) catch error.SendFailed;
+    var remaining = bytes;
+    while (remaining.len > 0) {
+        // Avoid SIGPIPE if a peer closed its read end.
+        const n = std.c.send(handle, remaining.ptr, remaining.len, std.posix.MSG.NOSIGNAL);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) return error.SendFailed;
+        remaining = remaining[@intCast(n)..];
     }
 }

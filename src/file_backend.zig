@@ -4,6 +4,7 @@
 //! intentionally use app-facing local IO plus platform helper modules instead of
 //! adding extra filesystem/SSH dependencies.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const ssh_connection = @import("ssh/connection.zig");
 const scp = @import("ssh/scp.zig");
@@ -60,7 +61,7 @@ pub fn resolveRoot(
 ) ?usize {
     return switch (backend) {
         .local => blk: {
-            const cwd = std.process.getCwd(out) catch break :blk null;
+            const cwd = app_io.currentPath(out) catch break :blk null;
             break :blk cwd.len;
         },
         .wsl => wslHome(allocator, out),
@@ -71,15 +72,15 @@ pub fn resolveRoot(
 fn listLocal(path: []const u8, out: []Entry) ListResult {
     if (path.len == 0) return .{ .status = .empty_root };
 
-    var dir = std.fs.cwd().openDir(path, .{ .iterate = true }) catch |err| {
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), path, .{ .iterate = true }) catch |err| {
         std.debug.print("FileBackend local open failed for '{s}': {}\n", .{ path, err });
         return .{ .status = .open_failed };
     };
-    defer dir.close();
+    defer dir.close(app_io.io());
 
     var count: usize = 0;
     var it = dir.iterate();
-    while (it.next() catch null) |entry| {
+    while (it.next(app_io.io()) catch null) |entry| {
         if (count >= out.len) break;
         if (entry.name.len == 0 or entry.name[0] == '.') continue;
         addEntry(&out[count], entry.name, entry.kind == .directory) orelse continue;
@@ -101,7 +102,7 @@ fn listWsl(
     const path_expr = platform_remote_file.wslPathExpr(&path_buf, path) orelse return .{ .status = .wsl_failed };
 
     var cmd_buf: [1200]u8 = undefined;
-    const cmd = std.fmt.bufPrint(&cmd_buf, "ls -1p -- {s}", .{path_expr}) catch
+    const cmd = std.mem.print(&cmd_buf, "ls -1p -- {s}", .{path_expr}) catch
         return .{ .status = .wsl_failed };
 
     const output = platform_remote_file.wslExec(allocator, cmd) orelse {
@@ -127,7 +128,7 @@ fn listSsh(
     const path_expr = platform_remote_file.shellPathExpr(&path_buf, path) orelse return .{ .status = .ssh_failed };
 
     var cmd_buf: [1200]u8 = undefined;
-    const cmd = std.fmt.bufPrint(&cmd_buf, "ls -1p -- {s}", .{path_expr}) catch
+    const cmd = std.mem.print(&cmd_buf, "ls -1p -- {s}", .{path_expr}) catch
         return .{ .status = .ssh_failed };
 
     const output = scp.sshExec(allocator, conn, cmd) orelse {
@@ -151,7 +152,7 @@ fn sshPwd(
 
     var line: []const u8 = output;
     if (std.mem.indexOfScalar(u8, line, '\n')) |idx| line = line[0..idx];
-    line = std.mem.trimRight(u8, line, "\r");
+    line = std.mem.trimEnd(u8, line, "\r");
     if (line.len == 0 or line.len > out.len) return null;
     @memcpy(out[0..line.len], line);
     return line.len;
@@ -166,7 +167,7 @@ fn wslHome(
 
     var line: []const u8 = output;
     if (std.mem.indexOfScalar(u8, line, '\n')) |idx| line = line[0..idx];
-    line = std.mem.trimRight(u8, line, "\r");
+    line = std.mem.trimEnd(u8, line, "\r");
     if (line.len == 0 or line.len > out.len) return null;
     @memcpy(out[0..line.len], line);
     return line.len;
@@ -189,7 +190,7 @@ fn parseRemoteList(output: []const u8, out: []Entry) usize {
 
 fn parseRemoteLine(raw_line: []const u8, out: []Entry, count: usize) usize {
     if (count >= out.len) return count;
-    var line = std.mem.trimRight(u8, raw_line, "\r");
+    var line = std.mem.trimEnd(u8, raw_line, "\r");
     if (line.len == 0) return count;
 
     const is_dir = line[line.len - 1] == '/';

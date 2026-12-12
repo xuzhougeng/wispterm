@@ -75,11 +75,11 @@ Windows（PowerShell）：
 
 ```powershell
 zig build                         # 开发用 Debug 构建
-zig build -Doptimize=ReleaseFast  # 用于分发的 ReleaseFast 构建
+zig build -Doptimize=fast  # 用于分发的优化构建
 Remove-Item -Recurse -Force .\zig-out, .\.zig-cache -ErrorAction SilentlyContinue
 ```
 
-macOS（构建需要 macOS 13+ 与 Zig 0.15.2；构建出的应用也可在 macOS 12 上运行，属尽力支持）：
+macOS（构建需要 macOS 13+ 与 Zig 0.17.1；构建出的应用也可在 macOS 12 上运行，属尽力支持）：
 
 ```bash
 zig build macos-app -Dtarget=aarch64-macos   # Apple Silicon 的 .app 包（Intel 用 x86_64-macos）

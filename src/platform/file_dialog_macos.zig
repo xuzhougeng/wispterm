@@ -41,7 +41,7 @@ pub fn windowOwner(native_window: usize) Owner {
 
 pub fn openFile(allocator: std.mem.Allocator, request: OpenRequest) ?[]u8 {
     _ = request.owner;
-    const title = allocator.dupeZ(u8, request.title) catch return null;
+    const title = allocator.dupeSentinel(u8, request.title, 0) catch return null;
     defer allocator.free(title);
 
     const allowed = joinAllowedExtensions(allocator, request.filters);
@@ -58,7 +58,7 @@ pub fn openFile(allocator: std.mem.Allocator, request: OpenRequest) ?[]u8 {
 pub fn pickFolder(allocator: std.mem.Allocator, request: OpenRequest) ?[]u8 {
     _ = request.owner;
     _ = request.filters;
-    const title = allocator.dupeZ(u8, request.title) catch return null;
+    const title = allocator.dupeSentinel(u8, request.title, 0) catch return null;
     defer allocator.free(title);
     const raw = wispterm_macos_pick_folder_dialog(title.ptr) orelse return null;
     defer wispterm_macos_services_free(raw);
@@ -67,16 +67,16 @@ pub fn pickFolder(allocator: std.mem.Allocator, request: OpenRequest) ?[]u8 {
 
 pub fn saveFile(allocator: std.mem.Allocator, request: SaveRequest) ?[]u8 {
     _ = request.owner;
-    const title = allocator.dupeZ(u8, request.title) catch return null;
+    const title = allocator.dupeSentinel(u8, request.title, 0) catch return null;
     defer allocator.free(title);
-    const initial_dir = if (request.initial_dir) |dir| allocator.dupeZ(u8, dir) catch return null else null;
+    const initial_dir = if (request.initial_dir) |dir| allocator.dupeSentinel(u8, dir, 0) catch return null else null;
     defer if (initial_dir) |dir| allocator.free(dir);
-    const default_filename = if (request.default_filename) |name| allocator.dupeZ(u8, name) catch return null else null;
+    const default_filename = if (request.default_filename) |name| allocator.dupeSentinel(u8, name, 0) catch return null else null;
     defer if (default_filename) |name| allocator.free(name);
 
     const allowed = joinAllowedExtensions(allocator, request.filters);
     defer if (allowed) |a| allocator.free(a);
-    const default_ext = if (request.default_extension) |ext| allocator.dupeZ(u8, ext) catch return null else null;
+    const default_ext = if (request.default_extension) |ext| allocator.dupeSentinel(u8, ext, 0) catch return null else null;
     defer if (default_ext) |ext| allocator.free(ext);
 
     const raw = wispterm_macos_save_file_dialog(

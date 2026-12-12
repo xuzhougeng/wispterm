@@ -23,16 +23,15 @@ pub fn surfaceKind(surface: ToolSurface) []const u8 {
 pub fn context(ctx: *const ToolContext) ![]u8 {
     const selected = selectedWriteContext(ctx) orelse return ctx.allocator.dupe(u8, "No terminal context is selected.");
     const snapshot_value = collectToolSnapshot(ctx) catch {
-        return std.fmt.allocPrint(ctx.allocator, "Selected terminal context surface_id={s}; terminal snapshot host unavailable.", .{selected});
+        return ctx.allocator.print("Selected terminal context surface_id={s}; terminal snapshot host unavailable.", .{selected});
     };
     defer snapshot_value.deinit(ctx.allocator);
     const surface = findSurface(snapshot_value, selected) orelse {
-        return std.fmt.allocPrint(ctx.allocator, "Selected terminal context surface_id={s} is no longer open.", .{selected});
+        return ctx.allocator.print("Selected terminal context surface_id={s} is no longer open.", .{selected});
     };
     if (try ensureReadAccess(ctx, surface)) |message| return message;
     if (surface.agent_app != .none) {
-        return std.fmt.allocPrint(
-            ctx.allocator,
+        return ctx.allocator.print(
             "selected surface_id={s} tab={d} focused={} kind={s} title=\"{s}\" cwd=\"{s}\" agent={s}:{s} confidence={d}",
             .{
                 surface.id,
@@ -47,8 +46,7 @@ pub fn context(ctx: *const ToolContext) ![]u8 {
             },
         );
     }
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "selected surface_id={s} tab={d} focused={} kind={s} title=\"{s}\" cwd=\"{s}\"",
         .{
             surface.id,
@@ -165,8 +163,7 @@ pub fn select(ctx: *ToolContext, surface_id: []const u8) ![]u8 {
     const surface = resolveSurfaceId(snapshot_value, surface_id, selectedWriteContext(ctx)) orelse return allocNoSurfaceError(ctx.allocator, snapshot_value, surface_id);
     if (try ensureWriteAccess(ctx, surface)) |message| return message;
     setWriteContext(ctx, surface.id);
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "selected surface_id={s} tab={d} focused={} kind={s} title=\"{s}\" cwd=\"{s}\"",
         .{
             surface.id,
@@ -187,7 +184,7 @@ pub fn focus(ctx: *ToolContext, surface_id: []const u8) ![]u8 {
     const requested = findSurface(current_snapshot, surface_id) orelse return allocNoSurfaceError(ctx.allocator, current_snapshot, surface_id);
     if (try ensureWriteAccess(ctx, requested)) |message| return message;
     const surface = callback(host.ctx, ctx.allocator, surface_id) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "terminal_focus failed: {s}", .{@errorName(err)});
+        return ctx.allocator.print("terminal_focus failed: {s}", .{@errorName(err)});
     };
     defer surface.deinit(ctx.allocator);
     if (ctx.tool_snapshot) |*snapshot_value| {
@@ -196,8 +193,7 @@ pub fn focus(ctx: *ToolContext, surface_id: []const u8) ![]u8 {
             existing.focused = std.mem.eql(u8, existing.id, surface.id);
         }
     }
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "focused surface_id={s} tab={d} focused={} kind={s} title=\"{s}\" cwd=\"{s}\"",
         .{
             surface.id,
@@ -223,11 +219,10 @@ pub fn reconnect(ctx: *ToolContext, surface_id: []const u8) ![]u8 {
     var refreshed = callback(host.ctx, ctx.allocator, surface.id) catch |err| switch (err) {
         error.NotReconnectable => return ctx.allocator.dupe(u8, "This SSH terminal is still connected or cannot be restarted in place."),
         error.NotSshSurface => return ctx.allocator.dupe(u8, "terminal_reconnect only supports an existing SSH terminal surface."),
-        else => return std.fmt.allocPrint(ctx.allocator, "terminal_reconnect failed: {s}", .{@errorName(err)}),
+        else => return ctx.allocator.print("terminal_reconnect failed: {s}", .{@errorName(err)}),
     };
     defer refreshed.deinit(ctx.allocator);
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "Reconnecting SSH surface_id={s} in place. The previous remote command outcome is unknown; do not re-run it automatically. Wait for the original surface to reach a prompt, then inspect it with terminal_snapshot.",
         .{refreshed.id},
     );
@@ -342,8 +337,7 @@ pub fn resolveSurfaceId(snapshot_value: ToolSnapshot, surface_id: []const u8, wr
 /// other Agents are not disclosed here.
 pub fn allocNoSurfaceError(allocator: std.mem.Allocator, snapshot_value: ToolSnapshot, surface_id: []const u8) ![]u8 {
     _ = snapshot_value;
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "No terminal surface matches surface_id={s}. Call terminal_list(scope=\"owned\") to list terminals available to this Agent.",
         .{surface_id},
     );
@@ -352,7 +346,7 @@ pub fn allocNoSurfaceError(allocator: std.mem.Allocator, snapshot_value: ToolSna
 /// Build the per-message copilot context block from a full surface snapshot:
 /// the cwd plus the last COPILOT_CONTEXT_LINES lines of output. Owned result.
 pub fn buildCopilotContext(allocator: std.mem.Allocator, cwd: []const u8, surface_snapshot: []const u8) ![]u8 {
-    const trimmed = std.mem.trimRight(u8, surface_snapshot, "\n");
+    const trimmed = std.mem.trimEnd(u8, surface_snapshot, "\n");
     var start: usize = trimmed.len;
     var newlines: usize = 0;
     while (start > 0) {
@@ -364,8 +358,7 @@ pub fn buildCopilotContext(allocator: std.mem.Allocator, cwd: []const u8, surfac
         start -= 1;
     }
     const tail = trimmed[start..];
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "[wispterm current terminal]\ncwd: {s}\nrecent output:\n{s}",
         .{ cwd, tail },
     );
@@ -392,8 +385,7 @@ pub fn defaultExecSurfaceId(ctx: *const ToolContext) ?[]const u8 {
 pub fn ensureWriteContext(ctx: *ToolContext, surface: ToolSurface) !?[]u8 {
     if (try ensureWriteAccess(ctx, surface)) |message| return message;
     const write_context = selectedWriteContext(ctx) orelse {
-        const message = try std.fmt.allocPrint(
-            ctx.allocator,
+        const message = try ctx.allocator.print(
             "Refusing to write to surface_id={s} tab={d} title=\"{s}\" because no agent terminal context is selected. Call terminal_select with the intended surface_id before writing.",
             .{ surface.id, surface.tab_index + 1, surface.title },
         );
@@ -401,8 +393,7 @@ pub fn ensureWriteContext(ctx: *ToolContext, surface: ToolSurface) !?[]u8 {
     };
     if (std.mem.eql(u8, write_context, surface.id)) return null;
 
-    const message = try std.fmt.allocPrint(
-        ctx.allocator,
+    const message = try ctx.allocator.print(
         "Refusing to write to surface_id={s} tab={d} title=\"{s}\" because selected agent terminal context is surface_id={s}. Call terminal_select with the intended surface_id before writing to another panel.",
         .{
             surface.id,
@@ -430,8 +421,7 @@ pub fn accessFor(ctx: *const ToolContext, surface: ToolSurface) terminal_lease.A
 }
 
 fn accessDenied(allocator: std.mem.Allocator, surface: ToolSurface, operation: []const u8) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "Terminal access denied: cannot {s} surface_id={s} tab={d} title=\"{s}\" because this Agent does not own it. Call terminal_list(scope=\"all\") for metadata only; terminal ownership is not granted by that call.",
         .{ operation, surface.id, surface.tab_index + 1, surface.title },
     );

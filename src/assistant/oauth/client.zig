@@ -1,6 +1,7 @@
 //! Device-code login and refresh for Codex, Kimi Code, and xAI subscriptions.
 //! Tokens are stored by `store.zig`. Request threads call `resolve` and never
 //! log access tokens, refresh tokens, or device codes.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const ai_chat_protocol = @import("../conversation/protocol.zig");
@@ -66,7 +67,7 @@ pub fn resolve(allocator: std.mem.Allocator, protocol: ai_chat_protocol.ApiProto
     };
     if (store.copy(allocator, provider)) |cred| {
         defer cred.deinit(allocator);
-        const fresh = if (codec.needsRefresh(cred.expires_ms, std.time.milliTimestamp()))
+        const fresh = if (codec.needsRefresh(cred.expires_ms, app_io.milliTimestamp()))
             try refresh(allocator, provider, cred.refresh)
         else
             null;
@@ -146,7 +147,7 @@ fn refreshOnce(allocator: std.mem.Allocator, provider: codec.Provider, refresh_t
     if (response.status == 401 or response.status == 403) return error.NotSignedIn;
     if (oauthErrorIs(allocator, response.body, "invalid_grant")) return error.NotSignedIn;
     if (response.status < 200 or response.status >= 300) return error.RefreshFailed;
-    return codec.parseToken(allocator, response.body, refresh_token, std.time.milliTimestamp());
+    return codec.parseToken(allocator, response.body, refresh_token, app_io.milliTimestamp());
 }
 
 fn loginCodex(allocator: std.mem.Allocator, prompt: Prompt) !codec.OwnedCredential {
@@ -163,9 +164,9 @@ fn loginCodex(allocator: std.mem.Allocator, prompt: Prompt) !codec.OwnedCredenti
     defer device.deinit(allocator);
     prompt.show(prompt.ctx, codex_device_verification, device.user_code);
 
-    const deadline = std.time.milliTimestamp() + 15 * 60 * 1000;
+    const deadline = app_io.milliTimestamp() + 15 * 60 * 1000;
     var interval: u32 = device.interval_seconds;
-    while (std.time.milliTimestamp() < deadline) {
+    while (app_io.milliTimestamp() < deadline) {
         try waitSeconds(interval, prompt);
         const payload = try codexPollPayload(allocator, device.device_code, device.user_code);
         defer allocator.free(payload);
@@ -208,7 +209,7 @@ fn exchangeCodex(allocator: std.mem.Allocator, code: []const u8, verifier: []con
     const response = try post(allocator, null, codex_token_url, "application/x-www-form-urlencoded", body);
     defer allocator.free(response.body);
     if (response.status < 200 or response.status >= 300) return error.LoginFailed;
-    const cred = try codec.parseToken(allocator, response.body, null, std.time.milliTimestamp());
+    const cred = try codec.parseToken(allocator, response.body, null, app_io.milliTimestamp());
     errdefer cred.deinit(allocator);
     const account = codec.chatgptAccountId(allocator, cred.access) catch return error.LoginFailed;
     allocator.free(account);
@@ -271,9 +272,9 @@ fn xaiTokenFields(device_code: []const u8) TokenFields {
 }
 
 fn pollFormToken(allocator: std.mem.Allocator, prompt: Prompt, device: codec.DeviceStart, fields: TokenFields) !codec.OwnedCredential {
-    const deadline = std.time.milliTimestamp() + @as(i64, device.expires_in_seconds) * 1000;
+    const deadline = app_io.milliTimestamp() + @as(i64, device.expires_in_seconds) * 1000;
     var interval: u32 = device.interval_seconds;
-    while (std.time.milliTimestamp() < deadline) {
+    while (app_io.milliTimestamp() < deadline) {
         try waitSeconds(interval, prompt);
         const client_id = if (fields.url_kind == .kimi) kimi_client_id else xai_client_id;
         const body = try formPairs(allocator, &.{
@@ -295,7 +296,7 @@ fn pollFormToken(allocator: std.mem.Allocator, prompt: Prompt, device: codec.Dev
                 interval += 5;
                 continue;
             },
-            .ok => return codec.parseToken(allocator, response.body, null, std.time.milliTimestamp()) catch {
+            .ok => return codec.parseToken(allocator, response.body, null, app_io.milliTimestamp()) catch {
                 noteFailure(prompt, "invalid token response");
                 return error.LoginFailed;
             },
@@ -318,7 +319,7 @@ fn waitSeconds(seconds: u32, prompt: Prompt) !void {
     var left = @max(seconds, 1);
     while (left > 0) : (left -= 1) {
         if (prompt.cancelled(prompt.ctx)) return error.Canceled;
-        std.Thread.sleep(std.time.ns_per_s);
+        app_io.sleep(std.time.ns_per_s);
     }
 }
 
@@ -372,7 +373,7 @@ fn postPosix(allocator: std.mem.Allocator, url: []const u8, content_type: []cons
 }
 
 fn postDirect(allocator: std.mem.Allocator, url: []const u8, content_type: []const u8, payload: []const u8) !HttpResponse {
-    var client: std.http.Client = .{ .allocator = allocator, .write_buffer_size = 16 * 1024 };
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = allocator, .write_buffer_size = 16 * 1024 };
     defer client.deinit();
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
@@ -393,7 +394,7 @@ fn postDirect(allocator: std.mem.Allocator, url: []const u8, content_type: []con
         list.deinit(allocator);
         return err;
     };
-    return .{ .status = @intFromEnum(result.status), .body = body };
+    return .{ .status = @backingInt(result.status), .body = body };
 }
 
 const ProxyEndpoint = struct { host: []u8, port: u16 };
@@ -401,7 +402,7 @@ const ProxyEndpoint = struct { host: []u8, port: u16 };
 fn proxyFromEnv(allocator: std.mem.Allocator) ?ProxyEndpoint {
     const names = [_][]const u8{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" };
     for (names) |name| {
-        const value = std.process.getEnvVarOwned(allocator, name) catch continue;
+        const value = app_io.environ().getAlloc(allocator, name) catch continue;
         if (value.len == 0) {
             allocator.free(value);
             continue;
@@ -444,38 +445,43 @@ fn postThroughHttpProxy(
     const port: u16 = uri.port orelse 443;
     const path = if (uri.path.isEmpty()) "/" else uri.path.percent_encoded;
 
-    const stream = try std.net.tcpConnectToHost(allocator, proxy.host, proxy.port);
-    defer stream.close();
+    const stream = try app_io.connectTcp(proxy.host, proxy.port);
+    defer stream.close(app_io.io());
     const socket_read = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(socket_read);
     const socket_write = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(socket_write);
-    var socket_reader = stream.reader(socket_read);
-    var socket_writer = stream.writer(socket_write);
+    var socket_reader = stream.reader(app_io.io(), socket_read);
+    var socket_writer = stream.writer(app_io.io(), socket_write);
 
-    const connect_req = try std.fmt.allocPrint(allocator, "CONNECT {s}:{d} HTTP/1.1\r\nHost: {s}:{d}\r\n\r\n", .{ host, port, host, port });
+    const connect_req = try allocator.print("CONNECT {s}:{d} HTTP/1.1\r\nHost: {s}:{d}\r\n\r\n", .{ host, port, host, port });
     defer allocator.free(connect_req);
     try socket_writer.interface.writeAll(connect_req);
     try socket_writer.interface.flush();
     var connect_head: [512]u8 = undefined;
-    const connect_len = try readUntilHeaderEnd(socket_reader.interface(), &connect_head);
+    const connect_len = try readUntilHeaderEnd(&socket_reader.interface, &connect_head);
     if (std.mem.indexOf(u8, connect_head[0..connect_len], " 200 ") == null) return error.ProxyConnectFailed;
 
-    var bundle: std.crypto.Certificate.Bundle = .{};
+    var bundle: std.crypto.Certificate.Bundle = .empty;
     defer bundle.deinit(allocator);
-    try bundle.rescan(allocator);
+    try bundle.rescan(allocator, app_io.io(), .now(app_io.io(), .real));
     const tls_read = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(tls_read);
     const tls_write = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(tls_write);
-    var tls = try std.crypto.tls.Client.init(socket_reader.interface(), &socket_writer.interface, .{
+    var ca_lock: std.Io.RwLock = .init;
+    var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
+    app_io.io().random(&entropy);
+    var tls = try std.crypto.tls.Client.init(&socket_reader.interface, &socket_writer.interface, .{
         .host = .{ .explicit = host },
-        .ca = .{ .bundle = bundle },
+        .ca = .{ .bundle = .{ .bundle = &bundle, .io = app_io.io(), .gpa = allocator, .lock = &ca_lock } },
+        .entropy = &entropy,
+        .realtime_now = .now(app_io.io(), .real),
         .read_buffer = tls_read,
         .write_buffer = tls_write,
     });
 
-    const request = try std.fmt.allocPrint(allocator, "POST {s} HTTP/1.1\r\nHost: {s}\r\nContent-Type: {s}\r\nAccept: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{
+    const request = try allocator.print("POST {s} HTTP/1.1\r\nHost: {s}\r\nContent-Type: {s}\r\nAccept: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{
         path, host, content_type, payload.len, payload,
     });
     defer allocator.free(request);
@@ -548,9 +554,9 @@ fn noteHttpFailure(allocator: std.mem.Allocator, prompt: ?Prompt, status: u16, b
     defer if (code) |value| allocator.free(value);
     var buf: [96]u8 = undefined;
     const text = if (code) |value|
-        std.fmt.bufPrint(&buf, "HTTP {d} {s}", .{ status, value }) catch "login failed"
+        std.mem.print(&buf, "HTTP {d} {s}", .{ status, value }) catch "login failed"
     else
-        std.fmt.bufPrint(&buf, "HTTP {d}", .{status}) catch "login failed";
+        std.mem.print(&buf, "HTTP {d}", .{status}) catch "login failed";
     noteFailure(active, text);
 }
 
@@ -564,14 +570,14 @@ fn formPairs(allocator: std.mem.Allocator, pairs: []const [2][]const u8) ![]u8 {
 fn kimiUrl(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     const host = kimiHost(allocator);
     defer if (host.owned) allocator.free(host.value);
-    return std.fmt.allocPrint(allocator, "{s}{s}", .{ host.value, path });
+    return allocator.print("{s}{s}", .{ host.value, path });
 }
 
 const Host = struct { value: []const u8, owned: bool };
 
 fn kimiHost(allocator: std.mem.Allocator) Host {
-    const env = std.process.getEnvVarOwned(allocator, "KIMI_CODE_OAUTH_HOST") catch
-        std.process.getEnvVarOwned(allocator, "KIMI_OAUTH_HOST") catch return .{ .value = kimi_oauth_host_default, .owned = false };
+    const env = app_io.environ().getAlloc(allocator, "KIMI_CODE_OAUTH_HOST") catch
+        app_io.environ().getAlloc(allocator, "KIMI_OAUTH_HOST") catch return .{ .value = kimi_oauth_host_default, .owned = false };
     var end = env.len;
     while (end > 0 and env[end - 1] == '/') end -= 1;
     if (end == 0 or !std.mem.startsWith(u8, env[0..end], "https://")) {

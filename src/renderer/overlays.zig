@@ -3,6 +3,7 @@
 //! Scrollbar (virtual overlay with idle visibility), resize overlay ("cols x rows"),
 //! debug overlays (FPS, draw calls), split dividers, and unfocused split overlays.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../AppWindow.zig");
 const ai_chat = @import("../assistant/conversation/session.zig");
@@ -237,9 +238,6 @@ const DebugLineRect = struct {
     h: f32,
 };
 
-threadlocal var g_remote_key_copy_rect: ?DebugLineRect = null;
-threadlocal var g_remote_key_copied_until_ms: i64 = 0;
-
 pub const TransferCancelConfirmAction = overlay_keys.TransferCancelConfirmAction;
 
 const SSH_CWD_HELP_URL = "https://github.com/xuzhougeng/wispterm#ssh-current-directory-for-downloads-and-uploads";
@@ -326,8 +324,8 @@ fn loadSnippets() void {
     const allocator = AppWindow.g_allocator orelse return;
     const dir_path = platform_dirs.configDir(allocator) catch return;
     defer allocator.free(dir_path);
-    var dir = std.fs.cwd().openDir(dir_path, .{}) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(app_io.io(), dir_path, .{}) catch return;
+    defer dir.close(app_io.io());
     snippets.items = command_registry.listCommands(allocator, dir, "snippets") catch &.{};
 }
 
@@ -373,6 +371,8 @@ const PALETTE_HL_MS: i64 = 120;
 /// the per-overlay AutoFade table), aggregated into one global so the
 /// global-state guard ceiling stays flat.
 const OverlayAnim = struct {
+    remote_key_copy_rect: ?DebugLineRect = null,
+    remote_key_copied_until_ms: i64 = 0,
     palette_opened_at_ms: i64 = 0,
     palette_closing_at_ms: i64 = 0,
     hl_from: f32 = -1, // -1 = snap to target on next frame
@@ -486,7 +486,7 @@ const AutoFadeId = enum {
 
 /// Per-frame entry point for an overlay's open/close fade (see AutoFade).
 fn autoFade(id: AutoFadeId, visible: bool) ?f32 {
-    return g_overlay_anim.auto_fades[@intFromEnum(id)].frame(visible, std.time.milliTimestamp());
+    return g_overlay_anim.auto_fades[@backingInt(id)].frame(visible, app_io.milliTimestamp());
 }
 
 /// Whether a palette animation still needs per-frame repaints. Consulted by
@@ -529,7 +529,7 @@ fn commandPaletteOpenWithMode(mode: CommandPaletteMode) void {
     if (AppWindow.g_allocator) |alloc| recipe_ui.invalidateRecipeList(alloc);
     credential_store.invalidatePaletteList();
     if (!commandPaletteState().visible) {
-        g_overlay_anim.palette_opened_at_ms = std.time.milliTimestamp();
+        g_overlay_anim.palette_opened_at_ms = app_io.milliTimestamp();
         g_overlay_anim.palette_closing_at_ms = 0;
         g_overlay_anim.hl_from = -1;
     }
@@ -543,7 +543,7 @@ pub fn commandPaletteOpen() void {
 }
 
 pub fn commandPaletteClose() void {
-    if (commandPaletteState().visible) g_overlay_anim.palette_closing_at_ms = std.time.milliTimestamp();
+    if (commandPaletteState().visible) g_overlay_anim.palette_closing_at_ms = app_io.milliTimestamp();
     var state = commandCenterStateSnapshot();
     state.commandPaletteClose();
     commandCenterStateCommit(state);
@@ -1036,7 +1036,7 @@ fn executeCommand(action: CommandAction) void {
             if (AppWindow.activeAiChat() orelse AppWindow.activeCopilotSessionForInput()) |session| {
                 const cleared = session.clearPromptQueue();
                 var msg_buf: [48]u8 = undefined;
-                const msg = std.fmt.bufPrint(&msg_buf, "Cleared {d} queued prompt(s)", .{cleared}) catch "Prompt queue cleared";
+                const msg = std.mem.print(&msg_buf, "Cleared {d} queued prompt(s)", .{cleared}) catch "Prompt queue cleared";
                 showStatusToast(msg);
             } else {
                 showStatusToast("No active AI session");
@@ -1138,10 +1138,10 @@ fn showWeixinDirectStatus() void {
 
 fn weixinStatusMessage(buf: []u8, s: weixin_qr_panel.Controller.Status) []const u8 {
     if (s.login_active) {
-        return std.fmt.bufPrint(buf, "WeChat login: {s}", .{weixinLoginStatusName(s.login_status)}) catch "WeChat login active";
+        return std.mem.print(buf, "WeChat login: {s}", .{weixinLoginStatusName(s.login_status)}) catch "WeChat login active";
     }
     if (s.running) {
-        return std.fmt.bufPrint(buf, "WeChat running (owner={s}, bot={s})", .{ yesNo(s.has_owner), yesNo(s.has_bot_id) }) catch "WeChat running";
+        return std.mem.print(buf, "WeChat running (owner={s}, bot={s})", .{ yesNo(s.has_owner), yesNo(s.has_bot_id) }) catch "WeChat running";
     }
     if (s.has_token) return "WeChat stopped (binding saved)";
     return "WeChat not connected";
@@ -1604,7 +1604,7 @@ fn copyPasswordFromPalette(pw_idx: usize) void {
     defer credential_store.wipe(alloc, secret);
     if (secret.len == 0 or !AppWindow.input.copyTextToClipboard(secret)) return;
     var msg_buf: [160]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "{s}{s}", .{ i18n.s().toast_password_copied, items[pw_idx].name }) catch i18n.s().toast_password_copied;
+    const msg = std.mem.print(&msg_buf, "{s}{s}", .{ i18n.s().toast_password_copied, items[pw_idx].name }) catch i18n.s().toast_password_copied;
     showStatusToast(msg);
 }
 
@@ -1654,7 +1654,7 @@ fn commandPaletteSyncAgentHistoryRows() void {
 /// filter/source. Caller owns the View and must `deinit` it. Null on no allocator.
 fn buildHistoryView() ?command_palette_history_view.View {
     const allocator = AppWindow.g_allocator orelse return null;
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     const tz = ai_history_time.localOffsetSeconds();
     return command_palette_history_view.build(
         allocator,
@@ -2210,7 +2210,7 @@ pub fn renderCopilotPicker(window_width: f32, window_height: f32) void {
     const title_y = @round(box_y + box_h - title_h + (title_h - font.g_titlebar_cell_height) / 2);
     _ = titlebar.renderTextLimited(i18n.s().copilot_picker_title, box_x + 16, title_y, mixColor(bg, fg, 0.6), box_w - 32);
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     var display: usize = 0;
     while (display < visible) : (display += 1) {
         const i = scroll + display;
@@ -2462,7 +2462,7 @@ pub fn renderBtwConversation(window_width: f32, window_height: f32, top_offset: 
 
 /// Render the command center overlay.
 pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f32) void {
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = app_io.milliTimestamp();
     const palette_visible = commandPaletteState().visible;
     // Closed palettes keep drawing their (preserved) contents while the
     // fade-out runs. History mode skips the fade: its rows are freed on close.
@@ -2633,7 +2633,7 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
                         const recipe_items = recipe_ui.recipeItems();
                         if (recipe_idx >= recipe_items.len) continue;
                         var title_buf: [recipe_store.NAME_MAX + 8]u8 = undefined;
-                        const recipe_title = std.fmt.bufPrint(title_buf[0..], "Recipe: {s}", .{recipe_items[recipe_idx].name}) catch "Recipe";
+                        const recipe_title = std.mem.print(title_buf[0..], "Recipe: {s}", .{recipe_items[recipe_idx].name}) catch "Recipe";
                         const suffix = "  new window";
                         renderTextColumns(recipe_title, suffix, title_x, layout.box_x + layout.box_w - pad_x, text_y, row_title_color, shortcut_color);
                     },
@@ -2641,7 +2641,7 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
                         const pw_items = credential_store.paletteItems();
                         if (pw_idx >= pw_items.len) continue;
                         var title_buf: [160]u8 = undefined;
-                        const pw_title = std.fmt.bufPrint(title_buf[0..], "Password: {s}", .{pw_items[pw_idx].name}) catch "Password";
+                        const pw_title = std.mem.print(title_buf[0..], "Password: {s}", .{pw_items[pw_idx].name}) catch "Password";
                         const suffix = "  copy";
                         renderTextColumns(pw_title, suffix, title_x, layout.box_x + layout.box_w - pad_x, text_y, row_title_color, shortcut_color);
                     },
@@ -2649,7 +2649,7 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
                         if (profile_idx >= sshState().profile_count) continue;
                         const profile = &sshState().profiles[profile_idx];
                         var title_buf: [SSH_FIELD_MAX + 5]u8 = undefined;
-                        const ssh_title = std.fmt.bufPrint(title_buf[0..], "SSH: {s}", .{profileField(profile, .name)}) catch "SSH";
+                        const ssh_title = std.mem.print(title_buf[0..], "SSH: {s}", .{profileField(profile, .name)}) catch "SSH";
                         var target_buf: [SSH_FIELD_MAX * 2]u8 = undefined;
                         const target = sshProfileTarget(profile, &target_buf);
                         renderTextColumns(ssh_title, target, title_x, layout.box_x + layout.box_w - pad_x, text_y, row_title_color, shortcut_color);
@@ -2658,7 +2658,7 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
                         if (profile_idx >= sshState().profile_count) continue;
                         const profile = &sshState().profiles[profile_idx];
                         var title_buf: [SSH_FIELD_MAX + 6]u8 = undefined;
-                        const tmux_title = std.fmt.bufPrint(title_buf[0..], "tmux: {s}", .{profileField(profile, .name)}) catch "tmux";
+                        const tmux_title = std.mem.print(title_buf[0..], "tmux: {s}", .{profileField(profile, .name)}) catch "tmux";
                         var target_buf: [SSH_FIELD_MAX * 2]u8 = undefined;
                         const target = sshProfileTarget(profile, target_buf[0..]);
                         renderTextColumns(tmux_title, target, title_x, layout.box_x + layout.box_w - pad_x, text_y, row_title_color, shortcut_color);
@@ -2667,11 +2667,11 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
                         if (profile_idx >= assistantProfiles().profile_count) continue;
                         const profile = &assistantProfiles().profiles[profile_idx];
                         var title_buf: [AI_FIELD_MAX + 8]u8 = undefined;
-                        const ai_title = std.fmt.bufPrint(title_buf[0..], "AI: {s}", .{aiProfileField(profile, .name)}) catch "AI";
+                        const ai_title = std.mem.print(title_buf[0..], "AI: {s}", .{aiProfileField(profile, .name)}) catch "AI";
                         var tag_buf: [24]u8 = undefined;
                         const mode = aiProfileModeLabel(profile);
                         const tag = if (profile_idx == defaultAiProfileIndex())
-                            (std.fmt.bufPrint(tag_buf[0..], "{s} (default)", .{mode}) catch mode)
+                            (std.mem.print(tag_buf[0..], "{s} (default)", .{mode}) catch mode)
                         else
                             mode;
                         renderTextColumns(ai_title, tag, title_x, layout.box_x + layout.box_w - pad_x, text_y, row_title_color, shortcut_color);
@@ -3236,7 +3236,7 @@ pub fn sessionLauncherInsertChar(codepoint: u21) void {
         if (codepoint > 0x7f) return;
         if (sshState().focus >= SSH_FIELD_COUNT) return;
         const field = sshState().focus;
-        if (field == @intFromEnum(SshField.auth_method) or field == @intFromEnum(SshField.proxy_type)) return; // ←/→ toggle, not free text
+        if (field == @backingInt(SshField.auth_method) or field == @backingInt(SshField.proxy_type)) return; // ←/→ toggle, not free text
         if (sshState().lens[field] >= SSH_FIELD_MAX) return;
         sshState().bufs[field][sshState().lens[field]] = @intCast(codepoint);
         sshState().lens[field] += 1;
@@ -3276,7 +3276,7 @@ pub fn sessionLauncherPasteText(text: []const u8) bool {
     }
     if (sshState().form_visible) {
         if (sshState().focus >= SSH_FIELD_COUNT) return false;
-        if (sshState().focus == @intFromEnum(SshField.auth_method) or sshState().focus == @intFromEnum(SshField.proxy_type)) return true; // toggle field, ignore paste
+        if (sshState().focus == @backingInt(SshField.auth_method) or sshState().focus == @backingInt(SshField.proxy_type)) return true; // toggle field, ignore paste
         appendSshFormText(sshState().focus, text);
         return true;
     }
@@ -3450,7 +3450,7 @@ fn sessionLauncherHandleKeyImpl(ev: input_key.KeyEvent) void {
         .arrow_left => _ = cycleFocusedSshFormChoice(false),
         .backspace => {
             // auth_method is a ←/→ toggle, not a text field — never backspace it.
-            if (sshState().focus < SSH_FIELD_COUNT and sshState().focus != @intFromEnum(SshField.auth_method) and sshState().focus != @intFromEnum(SshField.proxy_type) and sshState().lens[sshState().focus] > 0) sshState().lens[sshState().focus] -= 1;
+            if (sshState().focus < SSH_FIELD_COUNT and sshState().focus != @backingInt(SshField.auth_method) and sshState().focus != @backingInt(SshField.proxy_type) and sshState().lens[sshState().focus] > 0) sshState().lens[sshState().focus] -= 1;
         },
         .enter => runSshFormFocusAction(),
         else => {},
@@ -3685,20 +3685,20 @@ fn openSshForm() void {
     g_session_launcher_visible = false;
     g_ai_history_source_visible = false;
     sshState().form_visible = true;
-    sshState().focus = @intFromEnum(SshField.name);
-    if (sshState().lens[@intFromEnum(SshField.port)] == 0) {
-        sshState().bufs[@intFromEnum(SshField.port)][0] = '2';
-        sshState().bufs[@intFromEnum(SshField.port)][1] = '2';
-        sshState().lens[@intFromEnum(SshField.port)] = 2;
+    sshState().focus = @backingInt(SshField.name);
+    if (sshState().lens[@backingInt(SshField.port)] == 0) {
+        sshState().bufs[@backingInt(SshField.port)][0] = '2';
+        sshState().bufs[@backingInt(SshField.port)][1] = '2';
+        sshState().lens[@backingInt(SshField.port)] = 2;
     }
 }
 
 fn clearSshForm() void {
-    sshState().lens = .{0} ** SSH_FIELD_COUNT;
-    sshState().bufs[@intFromEnum(SshField.port)][0] = '2';
-    sshState().bufs[@intFromEnum(SshField.port)][1] = '2';
-    sshState().lens[@intFromEnum(SshField.port)] = 2;
-    appendSshFormText(@intFromEnum(SshField.auth_method), profile_codec.defaultSshFormAuthMethod());
+    sshState().lens = @splat(0);
+    sshState().bufs[@backingInt(SshField.port)][0] = '2';
+    sshState().bufs[@backingInt(SshField.port)][1] = '2';
+    sshState().lens[@backingInt(SshField.port)] = 2;
+    appendSshFormText(@backingInt(SshField.auth_method), profile_codec.defaultSshFormAuthMethod());
 }
 
 fn handleSshListKey(ev: input_key.KeyEvent) void {
@@ -3847,7 +3847,7 @@ fn deleteSelectedSshProfiles() usize {
 }
 
 fn sshField(field: SshField) []const u8 {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     return sshState().bufs[idx][0..sshState().lens[idx]];
 }
 
@@ -3871,7 +3871,7 @@ fn sshFormAuthMethod() ?ssh_connection.SshAuthMethod {
 /// is constrained to password/key/credentials, so users toggle with ←/→ instead
 /// of typing an arbitrary string.
 fn cycleSshFormAuthMethod(forward: bool) void {
-    const idx = @intFromEnum(SshField.auth_method);
+    const idx = @backingInt(SshField.auth_method);
     const current: ssh_connection.SshAuthMethod = sshFormAuthMethod() orelse .credentials;
     const next = current.cycle(forward).fieldValue();
     const len = @min(next.len, SSH_FIELD_MAX);
@@ -3883,12 +3883,12 @@ fn cycleSshFormAuthMethod(forward: bool) void {
 /// Shared by the arrow keys and a mouse click on the row (click = forward).
 /// Returns whether the focused row was a choice row.
 fn cycleFocusedSshFormChoice(forward: bool) bool {
-    if (sshState().focus == @intFromEnum(SshField.proxy_type)) {
+    if (sshState().focus == @backingInt(SshField.proxy_type)) {
         const kind = ssh_connection.network_proxy.Kind.parse(sshField(.proxy_type)) orelse .none;
         sshState().setFormField(.proxy_type, kind.cycle(forward).fieldValue());
         return true;
     }
-    if (sshState().focus != @intFromEnum(SshField.auth_method)) return false;
+    if (sshState().focus != @backingInt(SshField.auth_method)) return false;
     cycleSshFormAuthMethod(forward);
     return true;
 }
@@ -3899,7 +3899,7 @@ fn sshAuthMethodDisplay() []const u8 {
         threadlocal var buf: [48]u8 = undefined;
     };
     const m: ssh_connection.SshAuthMethod = sshFormAuthMethod() orelse .credentials;
-    return std.fmt.bufPrint(&S.buf, "{s}   <-/->", .{m.fieldValue()}) catch m.fieldValue();
+    return std.mem.print(&S.buf, "{s}   <-/->", .{m.fieldValue()}) catch m.fieldValue();
 }
 
 fn sshProxyTypeDisplay() []const u8 {
@@ -3909,7 +3909,7 @@ fn sshProxyTypeDisplay() []const u8 {
         .socks5 => "SOCKS5",
         .http => "HTTP CONNECT",
     };
-    return std.fmt.bufPrint(&sshState().proxy_display_buf, "{s}   <-/->", .{label}) catch label;
+    return std.mem.print(&sshState().proxy_display_buf, "{s}   <-/->", .{label}) catch label;
 }
 
 fn sshProfileAuthMethod(profile: *const SshProfile) ?ssh_connection.SshAuthMethod {
@@ -4354,11 +4354,11 @@ fn saveSshFormProfile() ?usize {
     copySshProfileField(&sshState().profiles[idx], .auth_method, auth_method.fieldValue());
     if (auth_method != .password) copySshProfileField(&sshState().profiles[idx], .password, "");
     if (auth_method != .key) copySshProfileField(&sshState().profiles[idx], .identity_file, "");
-    if (sshState().profiles[idx].lens[@intFromEnum(SshField.name)] == 0) {
+    if (sshState().profiles[idx].lens[@backingInt(SshField.name)] == 0) {
         const host = sshField(.ip);
         const len = @min(host.len, SSH_FIELD_MAX);
-        @memcpy(sshState().profiles[idx].fields[@intFromEnum(SshField.name)][0..len], host[0..len]);
-        sshState().profiles[idx].lens[@intFromEnum(SshField.name)] = len;
+        @memcpy(sshState().profiles[idx].fields[@backingInt(SshField.name)][0..len], host[0..len]);
+        sshState().profiles[idx].lens[@backingInt(SshField.name)] = len;
     }
 
     saveSshProfiles(allocator);
@@ -4405,7 +4405,7 @@ fn connectSshProfileTmux(idx: usize) void {
     var name_buf: [96]u8 = undefined;
     const session_name = tmuxSessionName(&name_buf, name);
     var remote_buf: [128]u8 = undefined;
-    const remote = std.fmt.bufPrint(&remote_buf, "tmux -CC new -A -s {s}", .{session_name}) catch return;
+    const remote = std.mem.print(&remote_buf, "tmux -CC new -A -s {s}", .{session_name}) catch return;
 
     var cmd_buf: [8192]u8 = undefined;
     const cmd = platform_pty_command.sshControlCommand(cmd_buf[0..], .{
@@ -4521,7 +4521,7 @@ fn isPortTokenSafe(value: []const u8) bool {
 /// global slot), so many sessions (re)connecting at once each get filled.
 /// Callers only arm password-auth connections (key auth is left to native ssh).
 pub fn scheduleSshPasswordForSurface(surface: *Surface) void {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     surface.ssh_autofill_due_ms = now + SSH_PASSWORD_PROMPT_MIN_WAIT_MS;
     surface.ssh_autofill_deadline_ms = now + SSH_PASSWORD_PROMPT_TIMEOUT_MS;
 }
@@ -4576,7 +4576,7 @@ pub fn fillSshPasswordFromProfile(conn: *Surface.SshConnection) bool {
 }
 
 pub fn tickSessionLauncher() void {
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     for (0..tab.g_tab_count) |tab_index| {
         const tab_state = tab.g_tabs[tab_index] orelse continue;
         if (tab_state.kind != .terminal) continue;
@@ -4648,7 +4648,7 @@ fn surfaceHasSshPasswordPrompt(surface: *Surface) bool {
                 continue;
             };
 
-            const wide_val: u2 = @intFromEnum(cell_data.cell.wide);
+            const wide_val: u2 = @backingInt(cell_data.cell.wide);
             if (wide_val == 2 or wide_val == 3) continue;
 
             const cp = cell_data.cell.codepoint();
@@ -4794,7 +4794,7 @@ pub fn openAiConfigForSession(session: *AppWindow.ai_chat.Session) void {
 
     if (profile_idx) |idx| {
         openAiFormEdit(idx);
-        assistantProfiles().focus = @intFromEnum(AiField.api_key);
+        assistantProfiles().focus = @backingInt(AiField.api_key);
         return;
     }
 
@@ -4812,14 +4812,14 @@ pub fn openAiConfigForSession(session: *AppWindow.ai_chat.Session) void {
     setAiDefault(.protocol, session.apiProtocolName());
     setAiDefault(.vision, session.visionConfigValue());
     var max_tokens_buf: [16]u8 = undefined;
-    if (std.fmt.bufPrint(max_tokens_buf[0..], "{d}", .{session.maxTokens()})) |s| {
+    if (std.mem.print(max_tokens_buf[0..], "{d}", .{session.maxTokens()})) |s| {
         setAiDefault(.max_tokens, s);
     } else |_| {}
     session.mutex.unlock();
 
     assistantProfiles().edit_index = AI_PROFILE_NONE;
     openAiForm();
-    assistantProfiles().focus = @intFromEnum(AiField.api_key);
+    assistantProfiles().focus = @backingInt(AiField.api_key);
 }
 
 pub fn openAiConfigForMissingCopilotApi() void {
@@ -4830,7 +4830,7 @@ pub fn openAiConfigForMissingCopilotApi() void {
     }
     // A profile exists but its API key is missing: jump to that profile's key field.
     openAiFormEdit(defaultAiProfileIndex());
-    assistantProfiles().focus = @intFromEnum(AiField.api_key);
+    assistantProfiles().focus = @backingInt(AiField.api_key);
 }
 
 fn findAiProfileForSession(name: []const u8, base_url: []const u8, model: []const u8) ?usize {
@@ -4860,7 +4860,7 @@ fn openAiForm() void {
     g_session_launcher_visible = false;
     settingsState().visible = false;
     assistantProfiles().form_visible = true;
-    assistantProfiles().focus = @intFromEnum(AiField.name);
+    assistantProfiles().focus = @backingInt(AiField.name);
 }
 
 // Feishu credential form: opened from the command palette (Task 3). Rides on the
@@ -5071,7 +5071,7 @@ fn saveFeishuConfig() void {
 }
 
 fn setAiDefault(field: AiField, value: []const u8) void {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     const len = @min(value.len, AI_FIELD_MAX);
     @memcpy(assistantProfiles().bufs[idx][0..len], value[0..len]);
     assistantProfiles().lens[idx] = len;
@@ -5080,7 +5080,7 @@ fn setAiDefault(field: AiField, value: []const u8) void {
 const setProfileDefault = profile_codec.setProfileDefault;
 
 fn clearAiForm() void {
-    assistantProfiles().lens = .{0} ** AI_FIELD_COUNT;
+    assistantProfiles().lens = @splat(0);
     setAiDefault(.name, AppWindow.ai_chat.DEFAULT_NAME);
     setAiDefault(.base_url, AppWindow.ai_chat.DEFAULT_BASE_URL);
     setAiDefault(.model, AppWindow.ai_chat.DEFAULT_MODEL);
@@ -5097,9 +5097,9 @@ fn clearAiForm() void {
 fn appendAiFormCodepoint(field: usize, codepoint: u21) void {
     if (field >= AI_FIELD_COUNT) return;
     // Protocol and Vision are ←/→ toggles. Sign in is a device-code action.
-    if (field == @intFromEnum(AiField.protocol)) return;
-    if (field == @intFromEnum(AiField.vision)) return;
-    if (field == @intFromEnum(AiField.command)) return;
+    if (field == @backingInt(AiField.protocol)) return;
+    if (field == @backingInt(AiField.vision)) return;
+    if (field == @backingInt(AiField.command)) return;
     var buf: [4]u8 = undefined;
     const len = std.unicode.utf8Encode(codepoint, &buf) catch return;
     if (assistantProfiles().lens[field] + len > AI_FIELD_MAX) return;
@@ -5140,9 +5140,9 @@ fn appendSshFormText(field: usize, text: []const u8) void {
 fn backspaceAiFormField(field: usize) void {
     if (field >= AI_FIELD_COUNT or assistantProfiles().lens[field] == 0) return;
     // Protocol and Vision are toggle fields; they are not text-editable.
-    if (field == @intFromEnum(AiField.protocol)) return;
-    if (field == @intFromEnum(AiField.vision)) return;
-    if (field == @intFromEnum(AiField.command)) return;
+    if (field == @backingInt(AiField.protocol)) return;
+    if (field == @backingInt(AiField.vision)) return;
+    if (field == @backingInt(AiField.command)) return;
     assistantProfiles().lens[field] -= 1;
     while (assistantProfiles().lens[field] > 0 and (assistantProfiles().bufs[field][assistantProfiles().lens[field]] & 0xC0) == 0x80) {
         assistantProfiles().lens[field] -= 1;
@@ -5152,7 +5152,7 @@ fn backspaceAiFormField(field: usize) void {
 /// Cycle the Protocol form field to the next/previous valid protocol. The field
 /// is constrained to valid values, so users toggle with ←/→ instead of typing.
 fn cycleAiFormProtocol(forward: bool) void {
-    const idx = @intFromEnum(AiField.protocol);
+    const idx = @backingInt(AiField.protocol);
     const current = AppWindow.ai_chat.ApiProtocol.parse(assistantProfiles().bufs[idx][0..assistantProfiles().lens[idx]]);
     const next = current.cycle(forward);
     setAiDefault(.protocol, next.name());
@@ -5172,23 +5172,23 @@ fn cycleAiFormProtocol(forward: bool) void {
 }
 
 test "cycleAiFormProtocol prefills subscription endpoint and model from the defaults" {
-    const saved_protocol_len = assistantProfiles().lens[@intFromEnum(AiField.protocol)];
-    const saved_protocol_buf = assistantProfiles().bufs[@intFromEnum(AiField.protocol)];
-    const saved_base_len = assistantProfiles().lens[@intFromEnum(AiField.base_url)];
-    const saved_base_buf = assistantProfiles().bufs[@intFromEnum(AiField.base_url)];
-    const saved_model_len = assistantProfiles().lens[@intFromEnum(AiField.model)];
-    const saved_model_buf = assistantProfiles().bufs[@intFromEnum(AiField.model)];
-    const saved_vision_len = assistantProfiles().lens[@intFromEnum(AiField.vision)];
-    const saved_vision_buf = assistantProfiles().bufs[@intFromEnum(AiField.vision)];
+    const saved_protocol_len = assistantProfiles().lens[@backingInt(AiField.protocol)];
+    const saved_protocol_buf = assistantProfiles().bufs[@backingInt(AiField.protocol)];
+    const saved_base_len = assistantProfiles().lens[@backingInt(AiField.base_url)];
+    const saved_base_buf = assistantProfiles().bufs[@backingInt(AiField.base_url)];
+    const saved_model_len = assistantProfiles().lens[@backingInt(AiField.model)];
+    const saved_model_buf = assistantProfiles().bufs[@backingInt(AiField.model)];
+    const saved_vision_len = assistantProfiles().lens[@backingInt(AiField.vision)];
+    const saved_vision_buf = assistantProfiles().bufs[@backingInt(AiField.vision)];
     defer {
-        assistantProfiles().lens[@intFromEnum(AiField.protocol)] = saved_protocol_len;
-        assistantProfiles().bufs[@intFromEnum(AiField.protocol)] = saved_protocol_buf;
-        assistantProfiles().lens[@intFromEnum(AiField.base_url)] = saved_base_len;
-        assistantProfiles().bufs[@intFromEnum(AiField.base_url)] = saved_base_buf;
-        assistantProfiles().lens[@intFromEnum(AiField.model)] = saved_model_len;
-        assistantProfiles().bufs[@intFromEnum(AiField.model)] = saved_model_buf;
-        assistantProfiles().lens[@intFromEnum(AiField.vision)] = saved_vision_len;
-        assistantProfiles().bufs[@intFromEnum(AiField.vision)] = saved_vision_buf;
+        assistantProfiles().lens[@backingInt(AiField.protocol)] = saved_protocol_len;
+        assistantProfiles().bufs[@backingInt(AiField.protocol)] = saved_protocol_buf;
+        assistantProfiles().lens[@backingInt(AiField.base_url)] = saved_base_len;
+        assistantProfiles().bufs[@backingInt(AiField.base_url)] = saved_base_buf;
+        assistantProfiles().lens[@backingInt(AiField.model)] = saved_model_len;
+        assistantProfiles().bufs[@backingInt(AiField.model)] = saved_model_buf;
+        assistantProfiles().lens[@backingInt(AiField.vision)] = saved_vision_len;
+        assistantProfiles().bufs[@backingInt(AiField.vision)] = saved_vision_buf;
     }
 
     setAiDefault(.protocol, "anthropic");
@@ -5222,7 +5222,7 @@ fn aiProtocolDisplay() []const u8 {
         threadlocal var buf: [48]u8 = undefined;
     };
     const p = AppWindow.ai_chat.ApiProtocol.parse(aiField(.protocol));
-    return std.fmt.bufPrint(&S.buf, "{s}   <-/->", .{p.name()}) catch p.name();
+    return std.mem.print(&S.buf, "{s}   <-/->", .{p.name()}) catch p.name();
 }
 
 /// Vision is an on/off ←/→ toggle (default on only for image-capable models such
@@ -5238,11 +5238,11 @@ fn toggleAiFormVision() void {
 /// Returns whether the focused row was a choice row.
 fn cycleFocusedAiFormChoice(forward: bool) bool {
     const focus = assistantProfiles().focus;
-    if (focus == @intFromEnum(AiField.protocol)) {
+    if (focus == @backingInt(AiField.protocol)) {
         cycleAiFormProtocol(forward);
         return true;
     }
-    if (focus == @intFromEnum(AiField.vision)) {
+    if (focus == @backingInt(AiField.vision)) {
         toggleAiFormVision();
         return true;
     }
@@ -5251,27 +5251,27 @@ fn cycleFocusedAiFormChoice(forward: bool) bool {
 
 test "cycleFocusedAiFormChoice advances only the ←/→ choice rows" {
     const saved_focus = assistantProfiles().focus;
-    const saved_vision_len = assistantProfiles().lens[@intFromEnum(AiField.vision)];
-    const saved_vision_buf = assistantProfiles().bufs[@intFromEnum(AiField.vision)];
-    const saved_model_len = assistantProfiles().lens[@intFromEnum(AiField.model)];
-    const saved_model_buf = assistantProfiles().bufs[@intFromEnum(AiField.model)];
+    const saved_vision_len = assistantProfiles().lens[@backingInt(AiField.vision)];
+    const saved_vision_buf = assistantProfiles().bufs[@backingInt(AiField.vision)];
+    const saved_model_len = assistantProfiles().lens[@backingInt(AiField.model)];
+    const saved_model_buf = assistantProfiles().bufs[@backingInt(AiField.model)];
     defer {
         assistantProfiles().focus = saved_focus;
-        assistantProfiles().lens[@intFromEnum(AiField.vision)] = saved_vision_len;
-        assistantProfiles().bufs[@intFromEnum(AiField.vision)] = saved_vision_buf;
-        assistantProfiles().lens[@intFromEnum(AiField.model)] = saved_model_len;
-        assistantProfiles().bufs[@intFromEnum(AiField.model)] = saved_model_buf;
+        assistantProfiles().lens[@backingInt(AiField.vision)] = saved_vision_len;
+        assistantProfiles().bufs[@backingInt(AiField.vision)] = saved_vision_buf;
+        assistantProfiles().lens[@backingInt(AiField.model)] = saved_model_len;
+        assistantProfiles().bufs[@backingInt(AiField.model)] = saved_model_buf;
     }
 
     setAiDefault(.vision, "on");
-    assistantProfiles().focus = @intFromEnum(AiField.vision);
+    assistantProfiles().focus = @backingInt(AiField.vision);
     try std.testing.expect(cycleFocusedAiFormChoice(true));
     try std.testing.expectEqualStrings("off", aiField(.vision));
     try std.testing.expect(cycleFocusedAiFormChoice(true));
     try std.testing.expectEqualStrings("on", aiField(.vision));
 
     setAiDefault(.model, "leave-me");
-    assistantProfiles().focus = @intFromEnum(AiField.model);
+    assistantProfiles().focus = @backingInt(AiField.model);
     try std.testing.expect(!cycleFocusedAiFormChoice(true)); // text rows are not cycled by a click
     try std.testing.expectEqualStrings("leave-me", aiField(.model));
 }
@@ -5282,7 +5282,7 @@ fn aiVisionDisplay() []const u8 {
         threadlocal var buf: [32]u8 = undefined;
     };
     const on = AppWindow.ai_chat.parseVisionEnabled(aiField(.vision));
-    return std.fmt.bufPrint(&S.buf, "{s}   <-/->", .{if (on) "on" else "off"}) catch (if (on) "on" else "off");
+    return std.mem.print(&S.buf, "{s}   <-/->", .{if (on) "on" else "off"}) catch (if (on) "on" else "off");
 }
 
 fn handleAiListKey(ev: input_key.KeyEvent) void {
@@ -5303,7 +5303,7 @@ fn aiListRowCount() usize {
 }
 
 fn aiField(field: AiField) []const u8 {
-    const idx: usize = @intFromEnum(field);
+    const idx: usize = @backingInt(field);
     return assistantProfiles().bufs[idx][0..assistantProfiles().lens[idx]];
 }
 
@@ -5410,11 +5410,11 @@ fn signInRowDisplay() []const u8 {
     const provider = oauth_clientProvider() orelse return "—";
     const status = oauth_login.row(provider);
     if (status.phase == .waiting and status.code_len > 0) {
-        return std.fmt.bufPrint(&S.buf, "{s}  {s}", .{ status.code[0..status.code_len], i18n.s().sl_ai_oauth_waiting }) catch i18n.s().sl_ai_oauth_waiting;
+        return std.mem.print(&S.buf, "{s}  {s}", .{ status.code[0..status.code_len], i18n.s().sl_ai_oauth_waiting }) catch i18n.s().sl_ai_oauth_waiting;
     }
     if (status.phase == .waiting) return i18n.s().sl_ai_oauth_connecting;
     if (status.phase == .failed and status.detail_len > 0) {
-        return std.fmt.bufPrint(&S.buf, "{s} {s}", .{ i18n.s().sl_ai_oauth_failed, status.detail[0..status.detail_len] }) catch i18n.s().sl_ai_oauth_failed;
+        return std.mem.print(&S.buf, "{s} {s}", .{ i18n.s().sl_ai_oauth_failed, status.detail[0..status.detail_len] }) catch i18n.s().sl_ai_oauth_failed;
     }
     if (status.phase == .failed) return i18n.s().sl_ai_oauth_failed;
     if (status.has_credential or status.phase == .done) return i18n.s().sl_ai_oauth_signed_in;
@@ -5422,7 +5422,7 @@ fn signInRowDisplay() []const u8 {
 }
 
 fn runAiFormFocusAction() void {
-    if (assistantProfiles().focus == @intFromEnum(AiField.command)) {
+    if (assistantProfiles().focus == @backingInt(AiField.command)) {
         if (oauth_clientProvider() != null) {
             startSubscriptionSignIn();
             return;
@@ -5479,11 +5479,11 @@ fn saveAiFormProfile() ?usize {
         assistantProfiles().profiles[idx].lens[i] = assistantProfiles().lens[i];
         @memcpy(assistantProfiles().profiles[idx].fields[i][0..assistantProfiles().lens[i]], assistantProfiles().bufs[i][0..assistantProfiles().lens[i]]);
     }
-    if (assistantProfiles().profiles[idx].lens[@intFromEnum(AiField.name)] == 0) {
+    if (assistantProfiles().profiles[idx].lens[@backingInt(AiField.name)] == 0) {
         const fallback = if (model.len > 0) model else aiField(.protocol);
         const len = @min(fallback.len, AI_FIELD_MAX);
-        @memcpy(assistantProfiles().profiles[idx].fields[@intFromEnum(AiField.name)][0..len], fallback[0..len]);
-        assistantProfiles().profiles[idx].lens[@intFromEnum(AiField.name)] = len;
+        @memcpy(assistantProfiles().profiles[idx].fields[@backingInt(AiField.name)][0..len], fallback[0..len]);
+        assistantProfiles().profiles[idx].lens[@backingInt(AiField.name)] = len;
     }
 
     if (editing_existing and old_name_len > 0) {
@@ -5947,7 +5947,7 @@ fn loadOpenSshConfigDefault() void {
     };
     defer allocator.free(path);
 
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch {
         openSshList();
         showStatusToast("OpenSSH config not found");
         return;
@@ -5969,9 +5969,9 @@ fn loadOpenSshConfigDefault() void {
     const msg = if (stats.created + stats.updated == 0)
         "No OpenSSH hosts imported"
     else if (!saved)
-        std.fmt.bufPrint(&msg_buf, "Imported {d}, updated {d} SSH profiles (not saved)", .{ stats.created, stats.updated }) catch "Imported OpenSSH profiles (not saved)"
+        std.mem.print(&msg_buf, "Imported {d}, updated {d} SSH profiles (not saved)", .{ stats.created, stats.updated }) catch "Imported OpenSSH profiles (not saved)"
     else
-        std.fmt.bufPrint(&msg_buf, "Imported {d}, updated {d} SSH profiles", .{ stats.created, stats.updated }) catch "Imported OpenSSH profiles";
+        std.mem.print(&msg_buf, "Imported {d}, updated {d} SSH profiles", .{ stats.created, stats.updated }) catch "Imported OpenSSH profiles";
     showStatusToast(msg);
 }
 
@@ -6093,7 +6093,7 @@ fn sessionDesiredBoxWidth() f32 {
             const detail = if (model.len > 0)
                 model
             else
-                std.fmt.bufPrint(&detail_buf, "{s}", .{base_url}) catch "";
+                std.mem.print(&detail_buf, "{s}", .{base_url}) catch "";
             desired = @max(desired, sessionTwoColumnWidth(aiProfileField(profile, .name), detail));
         }
         switch (assistantProfiles().list_mode) {
@@ -6120,9 +6120,9 @@ fn sessionDesiredBoxWidth() f32 {
             const user = profileField(profile, .user);
             const port = profileField(profile, .port);
             const target = if (port.len > 0)
-                std.fmt.bufPrint(&target_buf, "{s}@{s}:{s}", .{ user, host, port }) catch ""
+                std.mem.print(&target_buf, "{s}@{s}:{s}", .{ user, host, port }) catch ""
             else
-                std.fmt.bufPrint(&target_buf, "{s}@{s}", .{ user, host }) catch "";
+                std.mem.print(&target_buf, "{s}@{s}", .{ user, host }) catch "";
             desired = @max(desired, sessionTwoColumnWidth(profileField(profile, .name), target));
         }
         switch (sshState().list_mode) {
@@ -6461,7 +6461,7 @@ fn renderSshListProfileRow(layout: SessionLayout, window_height: f32, row: usize
     const target = sshProfileTarget(profile, target_buf[0..]);
     var label_buf: [SSH_FIELD_MAX + 4]u8 = undefined;
     const mark = if (profile_idx < sshState().delete_selected.len and sshState().delete_selected[profile_idx]) "[x]" else "[ ]";
-    const label = std.fmt.bufPrint(label_buf[0..], "{s} {s}", .{ mark, profileField(profile, .name) }) catch profileField(profile, .name);
+    const label = std.mem.print(label_buf[0..], "{s} {s}", .{ mark, profileField(profile, .name) }) catch profileField(profile, .name);
     renderSessionRow(layout, window_height, row, label, target, selected);
 }
 
@@ -6470,9 +6470,9 @@ fn sshProfileTarget(profile: *const SshProfile, target_buf: []u8) []const u8 {
     const user = profileField(profile, .user);
     const port = profileField(profile, .port);
     return if (port.len > 0)
-        std.fmt.bufPrint(target_buf, "{s}@{s}:{s}", .{ user, host, port }) catch host
+        std.mem.print(target_buf, "{s}@{s}:{s}", .{ user, host, port }) catch host
     else
-        std.fmt.bufPrint(target_buf, "{s}@{s}", .{ user, host }) catch host;
+        std.mem.print(target_buf, "{s}@{s}", .{ user, host }) catch host;
 }
 
 fn renderAiProfileRow(layout: SessionLayout, window_height: f32, row: usize, profile: *const AiProfile, selected: bool) void {
@@ -6480,7 +6480,7 @@ fn renderAiProfileRow(layout: SessionLayout, window_height: f32, row: usize, pro
     const mode = aiProfileModeLabel(profile);
     var detail_buf: [48]u8 = undefined;
     const detail = if (row == defaultAiProfileIndex())
-        (std.fmt.bufPrint(detail_buf[0..], "{s}{s}", .{ mode, i18n.s().sl_default_suffix }) catch mode)
+        (std.mem.print(detail_buf[0..], "{s}{s}", .{ mode, i18n.s().sl_default_suffix }) catch mode)
     else
         mode;
     renderSessionRow(layout, window_height, row, name, detail, selected);
@@ -6733,7 +6733,7 @@ pub fn renderSessionLauncher(window_width: f32, window_height: f32, top_offset: 
                         const detail = if (selected_count == 0)
                             i18n.s().sl_v_no_server
                         else
-                            std.fmt.bufPrint(count_buf[0..], "{d} selected", .{selected_count}) catch i18n.s().sl_v_choose;
+                            std.mem.print(count_buf[0..], "{d} selected", .{selected_count}) catch i18n.s().sl_v_choose;
                         renderSessionRow(layout, window_height, row, i18n.s().sl_delete_selected_ssh_servers, detail, sshState().list_selected == row);
                         row += 1;
                     }
@@ -6771,36 +6771,36 @@ pub fn renderSessionLauncher(window_width: f32, window_height: f32, top_offset: 
     if (assistantProfiles().form_visible) {
         const subscription = AppWindow.ai_chat.ApiProtocol.parse(aiField(.protocol)).isSubscription();
         const api_key_val = if (subscription and aiField(.api_key).len == 0) i18n.s().sl_ai_oauth_api_key else aiField(.api_key);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.name), i18n.s().sl_ai_profile_name, aiField(.name), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.base_url), i18n.s().sl_ai_base_url, aiField(.base_url), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.api_key), i18n.s().sl_ai_api_key, api_key_val, api_key_val.ptr == aiField(.api_key).ptr and aiField(.api_key).len > 0);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.model), i18n.s().sl_ai_model, aiField(.model), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.system_prompt), i18n.s().sl_ai_system, aiField(.system_prompt), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.thinking), i18n.s().sl_ai_thinking, aiField(.thinking), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.reasoning_effort), i18n.s().sl_ai_effort, aiField(.reasoning_effort), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.stream), i18n.s().sl_ai_stream, aiField(.stream), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.agent), i18n.s().sl_ai_agent_field, aiField(.agent), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.protocol), i18n.s().sl_ai_protocol, aiProtocolDisplay(), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.max_tokens), i18n.s().sl_ai_max_tokens, aiField(.max_tokens), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.vision), i18n.s().sl_ai_vision, aiVisionDisplay(), false);
-        renderAiSessionField(layout, window_height, @intFromEnum(AiField.command), i18n.s().sl_ai_command, signInRowDisplay(), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.name), i18n.s().sl_ai_profile_name, aiField(.name), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.base_url), i18n.s().sl_ai_base_url, aiField(.base_url), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.api_key), i18n.s().sl_ai_api_key, api_key_val, api_key_val.ptr == aiField(.api_key).ptr and aiField(.api_key).len > 0);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.model), i18n.s().sl_ai_model, aiField(.model), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.system_prompt), i18n.s().sl_ai_system, aiField(.system_prompt), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.thinking), i18n.s().sl_ai_thinking, aiField(.thinking), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.reasoning_effort), i18n.s().sl_ai_effort, aiField(.reasoning_effort), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.stream), i18n.s().sl_ai_stream, aiField(.stream), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.agent), i18n.s().sl_ai_agent_field, aiField(.agent), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.protocol), i18n.s().sl_ai_protocol, aiProtocolDisplay(), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.max_tokens), i18n.s().sl_ai_max_tokens, aiField(.max_tokens), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.vision), i18n.s().sl_ai_vision, aiVisionDisplay(), false);
+        renderAiSessionField(layout, window_height, @backingInt(AiField.command), i18n.s().sl_ai_command, signInRowDisplay(), false);
         renderSessionRow(layout, window_height, AI_FIELD_COUNT, i18n.s().sl_save_open, i18n.s().sl_v_agent, assistantProfiles().focus == AI_FIELD_COUNT);
         renderSessionRow(layout, window_height, AI_FIELD_COUNT + 1, i18n.s().sl_save, i18n.s().sl_v_profile, assistantProfiles().focus == AI_FIELD_COUNT + 1);
         renderSessionRow(layout, window_height, AI_FIELD_COUNT + 2, sessionLauncherCancelLabel(), "Esc", assistantProfiles().focus == AI_FIELD_COUNT + 2);
         return;
     }
 
-    renderSessionField(layout, window_height, @intFromEnum(SshField.name), i18n.s().sl_ssh_server_name, sshField(.name), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.ip), i18n.s().sl_ssh_ip_host, sshField(.ip), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.user), i18n.s().sl_ssh_user, sshField(.user), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.password), i18n.s().sl_ssh_password, sshField(.password), true);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.port), i18n.s().sl_ssh_port, sshField(.port), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.proxy_jump), i18n.s().sl_ssh_jump_host, sshField(.proxy_jump), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.auth_method), i18n.s().sl_ssh_auth_method, sshAuthMethodDisplay(), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.identity_file), i18n.s().sl_ssh_identity_file, sshField(.identity_file), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.proxy_type), i18n.s().sl_ssh_proxy_type, sshProxyTypeDisplay(), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.proxy_host), i18n.s().sl_ssh_proxy_host, sshField(.proxy_host), false);
-    renderSessionField(layout, window_height, @intFromEnum(SshField.proxy_port), i18n.s().sl_ssh_proxy_port, sshField(.proxy_port), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.name), i18n.s().sl_ssh_server_name, sshField(.name), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.ip), i18n.s().sl_ssh_ip_host, sshField(.ip), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.user), i18n.s().sl_ssh_user, sshField(.user), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.password), i18n.s().sl_ssh_password, sshField(.password), true);
+    renderSessionField(layout, window_height, @backingInt(SshField.port), i18n.s().sl_ssh_port, sshField(.port), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.proxy_jump), i18n.s().sl_ssh_jump_host, sshField(.proxy_jump), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.auth_method), i18n.s().sl_ssh_auth_method, sshAuthMethodDisplay(), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.identity_file), i18n.s().sl_ssh_identity_file, sshField(.identity_file), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.proxy_type), i18n.s().sl_ssh_proxy_type, sshProxyTypeDisplay(), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.proxy_host), i18n.s().sl_ssh_proxy_host, sshField(.proxy_host), false);
+    renderSessionField(layout, window_height, @backingInt(SshField.proxy_port), i18n.s().sl_ssh_proxy_port, sshField(.proxy_port), false);
     renderSessionRow(layout, window_height, SSH_FIELD_COUNT, i18n.s().sl_save_connect, platform_pty_command.sshLauncherDetail(), sshState().focus == SSH_FIELD_COUNT);
     renderSessionRow(layout, window_height, SSH_FIELD_COUNT + 1, i18n.s().sl_save, i18n.s().sl_v_profile, sshState().focus == SSH_FIELD_COUNT + 1);
     renderSessionRow(layout, window_height, SSH_FIELD_COUNT + 2, sessionLauncherCancelLabel(), "Esc", sshState().focus == SSH_FIELD_COUNT + 2);
@@ -6980,7 +6980,7 @@ fn renderMcpListView(window_width: f32, window_height: f32, top_offset: f32) voi
     for (0..st.count) |i| {
         if (!st.serverMatchesFilter(i)) continue;
         var left_buf: [mcp_servers.FIELD_MAX + 4]u8 = undefined;
-        const left = std.fmt.bufPrint(&left_buf, "{s} {s}", .{ mcpEnabledMark(st.servers[i].enabled), st.serverName(i) }) catch st.serverName(i);
+        const left = std.mem.print(&left_buf, "{s} {s}", .{ mcpEnabledMark(st.servers[i].enabled), st.serverName(i) }) catch st.serverName(i);
         const command = st.servers[i].command[0..st.servers[i].command_len];
         renderMcpRow(layout, window_height, row, left, command, st.list_selected == row);
         row += 1;
@@ -7049,17 +7049,17 @@ fn renderMcpFormView(window_width: f32, window_height: f32, top_offset: f32) voi
             .idle => "",
             .running => "Testing...",
             .ok => blk: {
-                var w = std.io.fixedBufferStream(&status_buf);
-                const writer = w.writer();
+                var w = std.Io.Writer.fixed(&status_buf);
+                const writer = &w;
                 writer.print("\u{2713} {d} tools: ", .{st.probe.tool_count}) catch {};
                 for (0..st.probe.tool_count) |i| {
                     if (i != 0) writer.writeAll(", ") catch {};
                     const name_len = mcpToolNameLen(&st.probe.tools[i]);
                     writer.writeAll(st.probe.tools[i][0..name_len]) catch {};
                 }
-                break :blk w.getWritten();
+                break :blk w.buffered();
             },
-            .failed => std.fmt.bufPrint(&status_buf, "\u{2717} {s}", .{st.probe.message[0..st.probe.message_len]}) catch "\u{2717} probe failed",
+            .failed => std.mem.print(&status_buf, "\u{2717} {s}", .{st.probe.message[0..st.probe.message_len]}) catch "\u{2717} probe failed",
         };
         const status_color = switch (st.probe.status) {
             .ok => mixColor(bg, accent, 0.7),
@@ -7394,7 +7394,7 @@ fn chooseSettingsPickerValue(allocator: std.mem.Allocator) void {
 fn writeConfigInt(key: []const u8, value: u32) void {
     const allocator = AppWindow.g_allocator orelse return;
     var buf: [32]u8 = undefined;
-    const value_text = std.fmt.bufPrint(&buf, "{d}", .{value}) catch return;
+    const value_text = std.mem.print(&buf, "{d}", .{value}) catch return;
     Config.setConfigValue(allocator, key, value_text) catch {};
 }
 
@@ -7483,7 +7483,7 @@ fn proxyAddressText(state: *const settings_page.State, configured: []const u8, b
     if (state.proxy_editing) {
         const draft = state.proxyDraft();
         if (draft.len == 0) return if (i18n.lang() == .zh_CN) "输入地址" else "type address";
-        return std.fmt.bufPrint(buf, "{s}|", .{draft}) catch draft;
+        return std.mem.print(buf, "{s}|", .{draft}) catch draft;
     }
     if (std.mem.trim(u8, configured, " \t\r\n").len == 0) return i18n.s().settings_proxy_system;
     return configured;
@@ -7493,7 +7493,7 @@ fn researchProxyAddressText(state: *const settings_page.State, configured: []con
     if (state.research_proxy_editing) {
         const draft = state.researchProxyDraft();
         if (draft.len == 0) return "|";
-        return std.fmt.bufPrint(buf, "{s}|", .{draft}) catch draft;
+        return std.mem.print(buf, "{s}|", .{draft}) catch draft;
     }
     if (std.mem.trim(u8, configured, " \t\r\n").len == 0) {
         const base = std.mem.trim(u8, base_configured, " \t\r\n");
@@ -7509,7 +7509,7 @@ fn remoteFieldText(state: *const settings_page.State, field: settings_page.Remot
     if (state.remote_editing == field) {
         const draft = state.remoteDraft();
         if (draft.len == 0) return "|";
-        return std.fmt.bufPrint(buf, "{s}|", .{draft}) catch draft;
+        return std.mem.print(buf, "{s}|", .{draft}) catch draft;
     }
     const value = std.mem.trim(u8, configured, " \t\r\n");
     if (value.len == 0) return i18n.s().settings_value_none;
@@ -7541,7 +7541,7 @@ fn shellSettingText(configured: []const u8, buf: []u8) []const u8 {
     var detected_buf: [512]u8 = undefined;
     const detected = platform_pty_command.detectedDefaultShell(&detected_buf);
     const prefix = if (i18n.lang() == .zh_CN) "系统默认" else "System default";
-    return std.fmt.bufPrint(buf, "{s} ({s})", .{ prefix, detected }) catch prefix;
+    return std.mem.print(buf, "{s} ({s})", .{ prefix, detected }) catch prefix;
 }
 
 pub fn renderSettingsPage(window_height: f32, top_offset: f32, content_x: f32, content_width: f32) void {
@@ -7570,7 +7570,7 @@ pub fn renderSettingsPage(window_height: f32, top_offset: f32, content_x: f32, c
                 boolText(shell_integration.isEnabled(allocator, .startup))
             else switch (row) {
                 SETTINGS_FONT_FAMILY_ROW => cfg.@"font-family",
-                SETTINGS_FONT_SIZE_ROW => std.fmt.bufPrint(buf, "-  {d}  +", .{cfg.@"font-size"}) catch "",
+                SETTINGS_FONT_SIZE_ROW => std.mem.print(buf, "-  {d}  +", .{cfg.@"font-size"}) catch "",
                 SETTINGS_THEME_ROW => currentThemePresetLabel(cfg),
                 SETTINGS_CONTROL_ROW_START + 0 => cursorStyleText(cfg.@"cursor-style"),
                 SETTINGS_CONTROL_ROW_START + 1 => boolText(cfg.@"cursor-style-blink"),
@@ -7795,7 +7795,7 @@ pub fn renderPaneAgentDots(active_tab: *const TabState, content_x: i32, content_
         const det = entry.surface.agent_detection;
         if (!det.visible()) continue;
 
-        const idx = @intFromEnum(entry.handle);
+        const idx = @backingInt(entry.handle);
         if (idx >= spatial.slots.len) continue;
         const slot = spatial.slots[idx];
 
@@ -7825,7 +7825,7 @@ pub fn renderPaneAgentDots(active_tab: *const TabState, content_x: i32, content_
 /// Update the FPS counter. Call once per frame.
 pub fn updateFps() void {
     g_fps_frame_count += 1;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const elapsed = now - g_fps_last_time;
     if (elapsed >= 1000) {
         g_fps_value = @as(f32, @floatFromInt(g_fps_frame_count)) * 1000.0 / @as(f32, @floatFromInt(elapsed));
@@ -7841,23 +7841,23 @@ pub fn renderDebugOverlay(window_width: f32) void {
     const pad_v: f32 = 2;
     const line_h = font.g_titlebar_cell_height + pad_v * 2;
     var overlay_y: f32 = margin;
-    g_remote_key_copy_rect = null;
+    g_overlay_anim.remote_key_copy_rect = null;
 
     if (AppWindow.g_app) |app| {
         if (app.remote_client) |client| {
             const session_key = client.sessionKey();
-            const flash_active = std.time.milliTimestamp() < g_remote_key_copied_until_ms;
+            const flash_active = app_io.milliTimestamp() < g_overlay_anim.remote_key_copied_until_ms;
             const dismissed = isRemoteKeyDismissed(session_key);
             // Show the key once when remote starts; after the user copies it,
             // briefly flash "Remote key copied" then hide permanently for that
             // session. The command palette is the only re-copy path afterwards.
             if (!dismissed or flash_active) {
-                g_remote_key_copy_rect = renderDebugLine(window_width, &overlay_y, margin, pad_h, pad_v, line_h, blk: {
+                g_overlay_anim.remote_key_copy_rect = renderDebugLine(window_width, &overlay_y, margin, pad_h, pad_v, line_h, blk: {
                     var buf: [256]u8 = undefined;
                     if (flash_active) {
                         break :blk "Remote key copied";
                     }
-                    break :blk std.fmt.bufPrint(
+                    break :blk std.mem.print(
                         &buf,
                         "Remote {s} key {s}  click to copy",
                         .{ remoteStateLabel(client.loadState()), session_key },
@@ -7871,30 +7871,30 @@ pub fn renderDebugOverlay(window_width: f32) void {
         _ = renderDebugLine(window_width, &overlay_y, margin, pad_h, pad_v, line_h, blk: {
             var buf: [32]u8 = undefined;
             const fps_int: u32 = @intFromFloat(@round(g_fps_value));
-            break :blk std.fmt.bufPrint(&buf, "{d} fps", .{fps_int}) catch break :blk "";
+            break :blk std.mem.print(&buf, "{d} fps", .{fps_int}) catch break :blk "";
         }, .{ 0.0, 1.0, 0.0 });
     }
 
     if (g_debug_draw_calls) {
         _ = renderDebugLine(window_width, &overlay_y, margin, pad_h, pad_v, line_h, blk: {
             var buf: [32]u8 = undefined;
-            break :blk std.fmt.bufPrint(&buf, "{d} draws", .{gpu.draw_call_count}) catch break :blk "";
+            break :blk std.mem.print(&buf, "{d} draws", .{gpu.draw_call_count}) catch break :blk "";
         }, .{ 1.0, 1.0, 0.0 });
     }
 }
 
 pub fn remoteKeyCopiedFlash() void {
-    g_remote_key_copied_until_ms = std.time.milliTimestamp() + 1200;
+    g_overlay_anim.remote_key_copied_until_ms = app_io.milliTimestamp() + 1200;
 }
 
 pub fn showCopyToast(byte_count: usize) void {
     var msg_buf: [64]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "{s}{d}{s}", .{ i18n.s().toast_copied_prefix, byte_count, i18n.s().toast_copied_bytes_suffix }) catch return;
-    toastState().copy.show(msg, std.time.milliTimestamp(), toasts.COPY_TOAST_DURATION_MS);
+    const msg = std.mem.print(&msg_buf, "{s}{d}{s}", .{ i18n.s().toast_copied_prefix, byte_count, i18n.s().toast_copied_bytes_suffix }) catch return;
+    toastState().copy.show(msg, app_io.milliTimestamp(), toasts.COPY_TOAST_DURATION_MS);
 }
 
 pub fn showStatusToast(message: []const u8) void {
-    toastState().copy.show(message, std.time.milliTimestamp(), toasts.COPY_TOAST_DURATION_MS);
+    toastState().copy.show(message, app_io.milliTimestamp(), toasts.COPY_TOAST_DURATION_MS);
     AppWindow.applyUiEffect(.repaint);
 }
 
@@ -7903,7 +7903,7 @@ pub fn showTransferToast(
     status: AppWindow.file_explorer.TransferStatus,
     message: []const u8,
 ) void {
-    toastState().transfer.show(kind, status, message, std.time.milliTimestamp(), toasts.TRANSFER_TOAST_DURATION_MS);
+    toastState().transfer.show(kind, status, message, app_io.milliTimestamp(), toasts.TRANSFER_TOAST_DURATION_MS);
     if (status != .in_progress) transferCancelConfirmClose();
 }
 
@@ -7944,7 +7944,7 @@ fn beginSettingsPageTest(settings_tab: *AppWindow.tab.TabState) SettingsPageTest
     settingsState().close(AppWindow.g_allocator);
     settings_tab.* = .{ .kind = .settings, .tree = .empty };
     AppWindow.g_allocator = std.testing.allocator;
-    AppWindow.tab.g_tabs = .{null} ** AppWindow.tab.MAX_TABS;
+    AppWindow.tab.g_tabs = @splat(null);
     AppWindow.tab.g_tabs[0] = settings_tab;
     AppWindow.tab.g_tab_count = 1;
     AppWindow.tab.switchTab(0);
@@ -8019,7 +8019,7 @@ test "overlays: sticky transfer toast does not keep render gate active forever" 
     const saved_transfer = overlayState().toasts.transfer;
     const saved_update = overlayState().toasts.update;
     const saved_close_shortcut = close_confirm_state.deadline();
-    const saved_remote_key_copied = g_remote_key_copied_until_ms;
+    const saved_remote_key_copied = g_overlay_anim.remote_key_copied_until_ms;
     const saved_resize = resize.g_split_resize_overlay_until;
     const saved_debug_fps = g_debug_fps;
     defer {
@@ -8027,7 +8027,7 @@ test "overlays: sticky transfer toast does not keep render gate active forever" 
         overlayState().toasts.transfer = saved_transfer;
         overlayState().toasts.update = saved_update;
         close_confirm_state.setDeadline(saved_close_shortcut);
-        g_remote_key_copied_until_ms = saved_remote_key_copied;
+        g_overlay_anim.remote_key_copied_until_ms = saved_remote_key_copied;
         resize.g_split_resize_overlay_until = saved_resize;
         g_debug_fps = saved_debug_fps;
     }
@@ -8035,7 +8035,7 @@ test "overlays: sticky transfer toast does not keep render gate active forever" 
     overlayState().toasts.copy = .{};
     overlayState().toasts.update = .{};
     close_confirm_state.clear();
-    g_remote_key_copied_until_ms = 0;
+    g_overlay_anim.remote_key_copied_until_ms = 0;
     resize.g_split_resize_overlay_until = 0;
     g_debug_fps = false;
 
@@ -8067,7 +8067,7 @@ test "macOS UI smoke: command center opens settings and settings writes config" 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const tmp_root = try tmp.dir.realpathAlloc(allocator, ".");
+    const tmp_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(tmp_root);
     const config_dir = try std.fs.path.join(allocator, &.{ tmp_root, "config" });
     defer allocator.free(config_dir);
@@ -8075,11 +8075,11 @@ test "macOS UI smoke: command center opens settings and settings writes config" 
     platform_dirs.setTestConfigDirForCurrentThread(config_dir);
     defer platform_dirs.clearTestConfigDirForCurrentThread();
 
-    try tmp.dir.makePath("config");
+    try tmp.dir.createDirPath(app_io.io(), "config");
     {
-        const file = try tmp.dir.createFile("config/config", .{});
-        defer file.close();
-        try file.writeAll(
+        const file = try tmp.dir.createFile(app_io.io(), "config/config", .{});
+        defer file.close(app_io.io());
+        try file.writeStreamingAll(app_io.io(),
             \\font-size = 13
             \\cursor-style-blink = true
             \\
@@ -8106,7 +8106,7 @@ test "macOS UI smoke: command center opens settings and settings writes config" 
 
     const config_path = try std.fs.path.join(allocator, &.{ config_dir, "config" });
     defer allocator.free(config_path);
-    const content = try std.fs.cwd().readFileAlloc(allocator, config_path, 1024 * 1024);
+    const content = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), config_path, allocator, .limited(1024 * 1024));
     defer allocator.free(content);
 
     try std.testing.expect(std.mem.indexOf(u8, content, "font-size = 14") != null);
@@ -8119,7 +8119,7 @@ test "macOS UI smoke: settings toggles WeChat direct" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const tmp_root = try tmp.dir.realpathAlloc(allocator, ".");
+    const tmp_root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(tmp_root);
     const config_dir = try std.fs.path.join(allocator, &.{ tmp_root, "config" });
     defer allocator.free(config_dir);
@@ -8127,11 +8127,11 @@ test "macOS UI smoke: settings toggles WeChat direct" {
     platform_dirs.setTestConfigDirForCurrentThread(config_dir);
     defer platform_dirs.clearTestConfigDirForCurrentThread();
 
-    try tmp.dir.makePath("config");
+    try tmp.dir.createDirPath(app_io.io(), "config");
     {
-        const file = try tmp.dir.createFile("config/config", .{});
-        defer file.close();
-        try file.writeAll(
+        const file = try tmp.dir.createFile(app_io.io(), "config/config", .{});
+        defer file.close(app_io.io());
+        try file.writeStreamingAll(app_io.io(),
             \\weixin-direct-enabled = false
             \\
         );
@@ -8147,7 +8147,7 @@ test "macOS UI smoke: settings toggles WeChat direct" {
 
     const config_path = try std.fs.path.join(allocator, &.{ config_dir, "config" });
     defer allocator.free(config_path);
-    const content = try std.fs.cwd().readFileAlloc(allocator, config_path, 1024 * 1024);
+    const content = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), config_path, allocator, .limited(1024 * 1024));
     defer allocator.free(content);
 
     try std.testing.expect(std.mem.indexOf(u8, content, "weixin-direct-enabled = true") != null);
@@ -8268,8 +8268,8 @@ test "overlays: SSH list caps visible rows to five when many profiles exist" {
     for (0..sshState().profile_count) |idx| {
         var name_buf: [16]u8 = undefined;
         var host_buf: [32]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "host-{d}", .{idx}) catch unreachable;
-        const host = std.fmt.bufPrint(&host_buf, "10.0.0.{d}", .{idx}) catch unreachable;
+        const name = std.mem.print(&name_buf, "host-{d}", .{idx}) catch unreachable;
+        const host = std.mem.print(&host_buf, "10.0.0.{d}", .{idx}) catch unreachable;
         sshState().profiles[idx] = makeSshProfile(name, host, "user", "22");
     }
 
@@ -8460,8 +8460,8 @@ test "overlays: OpenSSH import keeps more than sixteen SSH profiles" {
         var candidate = openssh_config_import.Candidate{};
         var name_buf: [32]u8 = undefined;
         var host_buf: [32]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "lab-{d}", .{idx}) catch unreachable;
-        const host = std.fmt.bufPrint(&host_buf, "10.10.0.{d}", .{idx}) catch unreachable;
+        const name = std.mem.print(&name_buf, "lab-{d}", .{idx}) catch unreachable;
+        const host = std.mem.print(&host_buf, "10.10.0.{d}", .{idx}) catch unreachable;
         opensshCandidateSetForTest(&candidate, .name, name);
         opensshCandidateSetForTest(&candidate, .host, host);
         opensshCandidateSetForTest(&candidate, .user, "alice");
@@ -8724,7 +8724,7 @@ test "overlays: successful integration prompt copy closes modal and shows toast"
 fn showVersionToast() void {
     var msg_buf: [64]u8 = undefined;
     const msg = app_metadata.versionLine(&msg_buf) catch return;
-    toastState().copy.show(msg, std.time.milliTimestamp(), toasts.COPY_TOAST_DURATION_MS);
+    toastState().copy.show(msg, app_io.milliTimestamp(), toasts.COPY_TOAST_DURATION_MS);
 }
 
 pub fn showUpdateCheckingToast() void {
@@ -8737,7 +8737,7 @@ pub fn showSshCwdFallbackPrompt() void {
         SSH_CWD_HELP_URL,
         true,
         .open_release,
-        std.time.milliTimestamp(),
+        app_io.milliTimestamp(),
         toasts.UPDATE_PROMPT_DURATION_MS,
     );
 }
@@ -8753,7 +8753,7 @@ fn showUpdatePrompt(result: update_check.CheckResult, action: UpdatePromptAction
     var status_buf: [96]u8 = undefined;
     const status = if (action == .install_update) blk: {
         if (result.latest_version.len > 0)
-            break :blk std.fmt.bufPrint(&status_buf, "Update ready: {s}", .{result.latest_version}) catch return
+            break :blk std.mem.print(&status_buf, "Update ready: {s}", .{result.latest_version}) catch return
         else
             break :blk "Update ready";
     } else update_check.formatStatusMessage(&status_buf, result) catch return;
@@ -8764,10 +8764,10 @@ fn showUpdatePrompt(result: update_check.CheckResult, action: UpdatePromptAction
         .none => "",
     };
     var msg_buf: [128]u8 = undefined;
-    const msg = std.fmt.bufPrint(&msg_buf, "{s}{s}", .{ status, suffix }) catch return;
+    const msg = std.mem.print(&msg_buf, "{s}{s}", .{ status, suffix }) catch return;
     const url: []const u8 = if (action == .open_release and result.release_url.len > 0) result.release_url else "";
     const duration = if (action != .none) toasts.UPDATE_PROMPT_DURATION_MS else toasts.UPDATE_STATUS_DURATION_MS;
-    toastState().update.show(msg, url, action != .none, action, std.time.milliTimestamp(), duration);
+    toastState().update.show(msg, url, action != .none, action, app_io.milliTimestamp(), duration);
 }
 
 fn showUpdateDownloadUnavailableToast() void {
@@ -8776,13 +8776,13 @@ fn showUpdateDownloadUnavailableToast() void {
         "",
         false,
         .none,
-        std.time.milliTimestamp(),
+        app_io.milliTimestamp(),
         toasts.UPDATE_STATUS_DURATION_MS,
     );
 }
 
 pub fn showCloseShortcutConfirm(duration_ms: i64) void {
-    close_confirm_state.show(std.time.milliTimestamp(), duration_ms);
+    close_confirm_state.show(app_io.milliTimestamp(), duration_ms);
 }
 
 pub fn renderWindowCloseConfirm(window_width: f32, window_height: f32) void {
@@ -8880,7 +8880,7 @@ pub fn renderUpdateRestartConfirm(window_width: f32, window_height: f32) void {
     var version_buf: [32]u8 = undefined;
     const version = if (AppWindow.g_app) |app| app.inPlaceReadyVersion(&version_buf) orelse "" else "";
     var title_buf: [160]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "{s}{s}{s}", .{
+    const title = std.mem.print(&title_buf, "{s}{s}{s}", .{
         strings.update_restart_title_prefix,
         version,
         strings.update_restart_title_suffix,
@@ -9113,7 +9113,7 @@ pub fn renderIntegrationPrompt(window_width: f32, window_height: f32) void {
 
     if (total_lines > visible_rows) {
         var info_buf: [64]u8 = undefined;
-        const info = std.fmt.bufPrint(&info_buf, "{d}/{d}", .{ scroll + 1, total_lines }) catch "";
+        const info = std.mem.print(&info_buf, "{d}/{d}", .{ scroll + 1, total_lines }) catch "";
         const info_w = measureTitlebarText(info);
         renderTitlebarTextLimited(info, prompt_x + prompt_w - info_w - 12, prompt_y + 8, muted, info_w + 4);
     }
@@ -9178,12 +9178,12 @@ pub fn renderTransferCancelConfirm(window_width: f32, window_height: f32) void {
 
 pub fn renderCloseShortcutConfirm(window_width: f32, window_height: f32) void {
     _ = window_height;
-    if (!close_confirm_state.isActive(std.time.milliTimestamp())) return;
+    if (!close_confirm_state.isActive(app_io.milliTimestamp())) return;
 
     var shortcut_buf: [64]u8 = undefined;
     const shortcut = keybind.formatActionShortcut(&AppWindow.g_keybinds, .close_panel_or_tab, &shortcut_buf) orelse "close shortcut";
     var text_buf: [128]u8 = undefined;
-    const text = std.fmt.bufPrint(&text_buf, "Press {s} again to close WispTerm", .{shortcut}) catch "Press close shortcut again to close WispTerm";
+    const text = std.mem.print(&text_buf, "Press {s} again to close WispTerm", .{shortcut}) catch "Press close shortcut again to close WispTerm";
 
     const pad_h: f32 = 18;
     const pad_v: f32 = 8;
@@ -9200,7 +9200,7 @@ pub fn renderCloseShortcutConfirm(window_width: f32, window_height: f32) void {
 
 pub fn renderCopyToast(window_width: f32, window_height: f32) void {
     _ = window_height;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const toast = &toastState().copy;
     if (!toast.active(now)) return;
     const text = toast.text() orelse return;
@@ -9237,7 +9237,7 @@ fn transferToastLayout(window_width: f32, text: []const u8) DebugLineRect {
 pub fn transferToastHitTest(xpos: f64, ypos: f64, window_width: f32, window_height: f32) bool {
     const toast = &toastState().transfer;
     if (!toast.clickable) return false;
-    if (!toast.active(std.time.milliTimestamp())) return false;
+    if (!toast.active(app_io.milliTimestamp())) return false;
     const text = toast.text() orelse return false;
 
     const rect = transferToastLayout(window_width, text);
@@ -9253,7 +9253,7 @@ fn transferToastHitTestForTest(xpos: f64, ypos: f64, window_width: f32, window_h
 
 pub fn renderTransferToast(window_width: f32, window_height: f32) void {
     _ = window_height;
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const toast = &toastState().transfer;
     if (!toast.active(now)) return;
     const text = toast.text() orelse return;
@@ -9319,7 +9319,7 @@ pub fn anyBlockingOverlayVisible() bool {
 /// 脏门控用：是否有任何 overlay 时间动画处于活动状态。
 /// 与 `anyBlockingOverlayVisible`（仅模态遮挡 webview）不同 —— 这里要尽量全，
 /// 漏判会导致 overlay 动画卡住，所以宁可多列。静态打开态 overlay 不放这里；
-/// 打开/输入/关闭时已有 g_force_rebuild 触发一帧。`now` = std.time.milliTimestamp()。
+/// 打开/输入/关闭时已有 g_force_rebuild 触发一帧。`now` = app_io.milliTimestamp()。
 pub fn anyOverlayActive(now: i64) bool {
     // 时间动画：到期前每帧需持续渲染
     const toast_state = toastState();
@@ -9327,7 +9327,7 @@ pub fn anyOverlayActive(now: i64) bool {
     if (toast_state.transfer.text() != null and now < toast_state.transfer.until_ms) return true;
     if (toast_state.update.active(now)) return true;
     if (close_confirm_state.isActive(now)) return true;
-    if (now < g_remote_key_copied_until_ms) return true;
+    if (now < g_overlay_anim.remote_key_copied_until_ms) return true;
     if (now < resize.g_split_resize_overlay_until) return true;
 
     // Copilot edge handle: shimmer / reveal-fade / hover-tooltip dwell.
@@ -9396,7 +9396,7 @@ pub fn whatsNewExecuteAt(xpos: f64, ypos: f64, window_width: f32, window_height:
 }
 
 fn whatsNewTrimV(v: []const u8) []const u8 {
-    return std.mem.trimLeft(u8, v, "vV");
+    return std.mem.trimStart(u8, v, "vV");
 }
 
 fn whatsNewLineHeight() f32 {
@@ -9541,7 +9541,7 @@ pub fn renderWhatsNew(window_width: f32, window_height: f32) void {
         ui_pipeline.beginClip(.{ .x = layout.header.x, .y = header_y, .w = layout.header.w, .h = layout.header.h });
         defer ui_pipeline.endClip();
         var title_buf: [96]u8 = undefined;
-        const title = std.fmt.bufPrint(&title_buf, "WispTerm v{s}", .{whatsNewTrimV(app_metadata.version)}) catch "WispTerm";
+        const title = std.mem.print(&title_buf, "WispTerm v{s}", .{whatsNewTrimV(app_metadata.version)}) catch "WispTerm";
         const title_top = layout.header.y + 20;
         const header_right = layout.title_close_btn.x - 16;
         renderTitlebarTextStrongLimited(title, layout.content.x, textYFromTop(window_height, title_top), fg, header_right - layout.content.x);
@@ -9590,7 +9590,7 @@ pub fn renderUpdatePrompt(window_width: f32, window_height: f32) void {
     _ = window_height;
     toastState().update.rect = null;
 
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const prompt = &toastState().update;
     if (!prompt.active(now)) return;
     const text = prompt.text() orelse return;
@@ -9620,7 +9620,7 @@ pub fn renderUpdatePrompt(window_width: f32, window_height: f32) void {
 
 pub fn updatePromptHitTest(xpos: f64, ypos: f64, window_height: f32) bool {
     const prompt = &toastState().update;
-    if (!prompt.clickable or !prompt.active(std.time.milliTimestamp())) return false;
+    if (!prompt.clickable or !prompt.active(app_io.milliTimestamp())) return false;
     const rect = toastState().update.rect orelse return false;
     const x: f32 = @floatCast(xpos);
     const y_from_bottom = window_height - @as(f32, @floatCast(ypos));
@@ -9698,7 +9698,7 @@ fn isRemoteKeyDismissed(key: []const u8) bool {
 }
 
 pub fn remoteKeyCopyHitTest(xpos: f64, ypos: f64, window_height: f32) bool {
-    const rect = g_remote_key_copy_rect orelse return false;
+    const rect = g_overlay_anim.remote_key_copy_rect orelse return false;
     const x: f32 = @floatCast(xpos);
     const y_from_bottom = window_height - @as(f32, @floatCast(ypos));
     return x >= rect.x and x <= rect.x + rect.w and
@@ -9759,7 +9759,7 @@ test "overlays: network proxy choice cycles without changing the SSH endpoint" {
     sshState().resetForm();
     sshState().setFormField(.ip, "host.test");
     sshState().setFormField(.port, "22");
-    sshState().focus = @intFromEnum(SshField.proxy_type);
+    sshState().focus = @backingInt(SshField.proxy_type);
     try std.testing.expect(cycleFocusedSshFormChoice(true));
     try std.testing.expectEqualStrings("socks5", sshField(.proxy_type));
     try std.testing.expect(cycleFocusedSshFormChoice(true));

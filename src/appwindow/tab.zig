@@ -267,7 +267,7 @@ pub const TabState = struct {
 // Tab globals
 // ============================================================================
 
-pub threadlocal var g_tabs: [MAX_TABS]?*TabState = .{null} ** MAX_TABS;
+pub threadlocal var g_tabs: [MAX_TABS]?*TabState = @splat(null);
 pub threadlocal var g_tab_count: usize = 0;
 
 // Shell command for spawning new tabs (set once at startup from config)
@@ -313,7 +313,7 @@ pub threadlocal var g_forced_title: ?[]const u8 = null;
 // Tab close button state
 // ============================================================================
 
-pub threadlocal var g_tab_close_opacity: [MAX_TABS]f32 = .{0} ** MAX_TABS;
+pub threadlocal var g_tab_close_opacity: [MAX_TABS]f32 = @splat(0);
 pub threadlocal var g_tab_close_pressed: ?usize = null;
 pub threadlocal var g_last_frame_time_ms: i64 = 0;
 
@@ -321,10 +321,10 @@ pub threadlocal var g_last_frame_time_ms: i64 = 0;
 // Tab text hit regions (synced from renderer for double-click rename)
 // ============================================================================
 
-pub threadlocal var g_tab_text_x_start: [MAX_TABS]f32 = .{0} ** MAX_TABS;
-pub threadlocal var g_tab_text_x_end: [MAX_TABS]f32 = .{0} ** MAX_TABS;
-pub threadlocal var g_tab_text_y_start: [MAX_TABS]f32 = .{0} ** MAX_TABS;
-pub threadlocal var g_tab_text_y_end: [MAX_TABS]f32 = .{0} ** MAX_TABS;
+pub threadlocal var g_tab_text_x_start: [MAX_TABS]f32 = @splat(0);
+pub threadlocal var g_tab_text_x_end: [MAX_TABS]f32 = @splat(0);
+pub threadlocal var g_tab_text_y_start: [MAX_TABS]f32 = @splat(0);
+pub threadlocal var g_tab_text_y_end: [MAX_TABS]f32 = @splat(0);
 
 // Sidebar tab navigation state. This lives beside the tab model because the
 // renderer and input layer both need to agree on whether tab navigation is
@@ -890,7 +890,7 @@ test "settings tab is singleton and carries the localized title" {
         active_tab_state.g_active_tab = saved_active;
     }
 
-    g_tabs = .{null} ** MAX_TABS;
+    g_tabs = @splat(null);
     g_tab_count = 0;
     active_tab_state.g_active_tab = 0;
 
@@ -1107,7 +1107,7 @@ pub fn splitIntoPreview(gpa: std.mem.Allocator) ?*PreviewPane {
     // positions old_len .. old_len + insert.nodes.len, and the split node takes
     // over position 0.
     t.focused = if (old_focused.idx() == 0)
-        @enumFromInt(old_len + 1) // new_tree.nodes.len - 1 = old_len + insert.len(1)
+        @fromBackingInt(@intCast(old_len + 1)) // new_tree.nodes.len - 1 = old_len + insert.len(1)
     else
         old_focused;
 
@@ -1170,7 +1170,7 @@ pub fn splitIntoPreviewStacked(gpa: std.mem.Allocator) ?*PreviewPane {
     // old handle keeps its index. So only a focus sitting exactly on `at`
     // needs remapping.
     t.focused = if (old_focused == at)
-        @enumFromInt(old_len + 1) // = new nodes.len - 1
+        @fromBackingInt(@intCast(old_len + 1)) // = new nodes.len - 1
     else
         old_focused;
 
@@ -1229,7 +1229,7 @@ pub fn focusPreviewPane(pane: *PreviewPane) bool {
         switch (node) {
             .leaf => |pn| switch (pn) {
                 .preview => |p| if (p == pane) {
-                    t.focused = @enumFromInt(i);
+                    t.focused = @fromBackingInt(@intCast(i));
                     return true;
                 },
                 else => {},
@@ -1410,7 +1410,7 @@ fn splitFocusedSurfaceWithCommand(
         return null;
     };
 
-    const new_handle: SplitTree.Node.Handle = @enumFromInt(t.tree.nodes.len);
+    const new_handle: SplitTree.Node.Handle = @fromBackingInt(@intCast(t.tree.nodes.len));
 
     var old_tree = t.tree;
     t.tree = new_tree;
@@ -1418,7 +1418,7 @@ fn splitFocusedSurfaceWithCommand(
 
     t.focused = new_handle;
 
-    std.debug.print("Split created: initial size {}x{}, handle: {}, tree nodes: {}\n", .{ split_cols, split_rows, @intFromEnum(new_handle), t.tree.nodes.len });
+    std.debug.print("Split created: initial size {}x{}, handle: {}, tree nodes: {}\n", .{ split_cols, split_rows, @backingInt(new_handle), t.tree.nodes.len });
     return new_surface;
 }
 
@@ -1497,7 +1497,7 @@ pub fn closeFocusedSplit(allocator: std.mem.Allocator) CloseResult {
         t.focused = if (pit.next()) |pane_entry| pane_entry.handle else .root;
     }
 
-    std.debug.print("Split closed, new focused handle: {}, tree nodes: {}\n", .{ @intFromEnum(t.focused), t.tree.nodes.len });
+    std.debug.print("Split closed, new focused handle: {}, tree nodes: {}\n", .{ @backingInt(t.focused), t.tree.nodes.len });
     return .closed_split;
 }
 
@@ -2073,7 +2073,7 @@ fn surfaceFromSnapImpl(
             const command_text = try buildSshRestoreCommand(gpa, &stack_buf, s);
 
             var port_buf: [8]u8 = undefined;
-            const port_slice = std.fmt.bufPrint(&port_buf, "{}", .{s.port}) catch return error.CommandTooLong;
+            const port_slice = std.mem.print(&port_buf, "{}", .{s.port}) catch return error.CommandTooLong;
             const command = try platform_pty_command.allocCommandLineFromUtf8(gpa, command_text);
             defer platform_pty_command.freeCommandLine(gpa, command);
             const surface = try Surface.init(gpa, cols, rows, platform_pty_command.commandLineFromOwned(command), g_scrollback_limit, cursor_style, cursor_blink, null, g_ssh_terminal_capabilities);
@@ -2108,7 +2108,7 @@ fn previewSourceFromSnap(ps: *const session_persist.PreviewSnap) PreviewPane.Pre
             var conn = Surface.SshConnection.fromParts(.{
                 .user = s.user,
                 .host = s.host,
-                .port = std.fmt.bufPrint(&port_buf, "{}", .{s.port}) catch "22",
+                .port = std.mem.print(&port_buf, "{}", .{s.port}) catch "22",
                 .proxy_jump = s.proxy_jump,
                 .network_proxy = Surface.SshConnection.networkProxyFromFields(s.network_proxy_type, s.network_proxy_host, s.network_proxy_port) orelse return .local,
             });
@@ -2128,7 +2128,7 @@ fn buildSshRestoreCommand(
     // Mirrors the password_auth=false branch: persisted SSH snaps never carry
     // passwords, so restored sessions rely on keys or the native ssh prompt.
     var port_buf: [8]u8 = undefined;
-    const port_slice = std.fmt.bufPrint(&port_buf, "{}", .{s.port}) catch return error.CommandTooLong;
+    const port_slice = std.mem.print(&port_buf, "{}", .{s.port}) catch return error.CommandTooLong;
 
     const base = platform_pty_command.sshInteractiveCommand(buf, .{
         .user = s.user,
@@ -2147,7 +2147,7 @@ fn buildSshRestoreCommand(
     } else if (s.cwd) |cwd_str| {
         const escaped = try session_persist.shellSingleQuoteEscape(allocator, cwd_str);
         defer allocator.free(escaped);
-        const trail = std.fmt.bufPrint(buf[final_len..], " \"cd '{s}' 2>/dev/null; exec $SHELL -l\"", .{escaped}) catch return error.CommandTooLong;
+        const trail = std.mem.print(buf[final_len..], " \"cd '{s}' 2>/dev/null; exec $SHELL -l\"", .{escaped}) catch return error.CommandTooLong;
         final_len += trail.len;
     }
 
@@ -3185,12 +3185,12 @@ test "focusPanelByIndex focuses panels in screen reading order" {
 
     // Handles: root=0, left=1, right=2. Reading order: [left(1), right(2)].
     try std.testing.expect(focusPanelByIndex(std.testing.allocator, 1));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @intFromEnum(ts.focused));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 1), @backingInt(ts.focused));
     try std.testing.expect(focusPanelByIndex(std.testing.allocator, 2));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @intFromEnum(ts.focused));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @backingInt(ts.focused));
     // Out of range → false, focus unchanged.
     try std.testing.expect(!focusPanelByIndex(std.testing.allocator, 3));
-    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @intFromEnum(ts.focused));
+    try std.testing.expectEqual(@as(SplitTree.Node.Handle.Backing, 2), @backingInt(ts.focused));
 }
 
 test "tab: splitIntoPreview adds a preview leaf and grows the tree by 2 nodes" {
@@ -3263,7 +3263,7 @@ test "tab: splitIntoPreview adds a preview leaf and grows the tree by 2 nodes" {
     // Focus must NOT have moved to the preview — terminal is still focused.
     // After split(.root, .right, ...), terminal moved from handle 0 to handle 2.
     // focused_before was 0 (.root), so it should now be 2.
-    const expected_focused: SplitTree.Node.Handle = @enumFromInt(focused_before.idx() + 2);
+    const expected_focused: SplitTree.Node.Handle = @fromBackingInt(@intCast(focused_before.idx() + 2));
     try std.testing.expectEqual(expected_focused, t.focused);
 
     // Verify the focused node is indeed the terminal leaf, not a split or preview.
@@ -3598,7 +3598,7 @@ test "tab: previewForReuse prefers the focused same-kind preview" {
     for (t.tree.nodes, 0..) |node, i| switch (node) {
         .leaf => |pane| switch (pane) {
             .preview => |p| if (p == p2) {
-                h_p2 = @enumFromInt(i);
+                h_p2 = @fromBackingInt(@intCast(i));
             },
             .terminal => {},
         },
@@ -3731,7 +3731,7 @@ test "tab: splitIntoPreviewStacked remaps focus when the split target is focused
     // split target IS the focused node, so focus must follow the original
     // preview to the last index (old_len + 1 = 4).
     const p1 = splitIntoPreviewStacked(gpa) orelse return error.StackedFailed;
-    t.focused = @enumFromInt(1);
+    t.focused = @fromBackingInt(1);
 
     _ = splitIntoPreviewStacked(gpa) orelse return error.StackedFailed;
     try std.testing.expectEqual(@as(usize, 4), t.focused.idx());

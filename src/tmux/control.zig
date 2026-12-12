@@ -174,7 +174,7 @@ fn parseLayoutChange(line: []const u8) ?Notification {
 fn parseWindowAdd(line: []const u8) ?Notification {
     const prefix = "%window-add ";
     if (!std.mem.startsWith(u8, line, prefix)) return null;
-    const tok = std.mem.trimRight(u8, line[prefix.len..], " ");
+    const tok = std.mem.trimEnd(u8, line[prefix.len..], " ");
     if (tok.len < 2 or tok[0] != '@') return null;
     const id = std.fmt.parseInt(usize, tok[1..], 10) catch return null;
     return .{ .window_add = .{ .window_id = id } };
@@ -193,7 +193,7 @@ fn parseWindowRenamed(line: []const u8) ?Notification {
 fn parseWindowClose(line: []const u8) ?Notification {
     const prefix = "%window-close ";
     if (!std.mem.startsWith(u8, line, prefix)) return null;
-    const tok = std.mem.trimRight(u8, line[prefix.len..], " ");
+    const tok = std.mem.trimEnd(u8, line[prefix.len..], " ");
     if (tok.len < 2 or tok[0] != '@') return null;
     const id = std.fmt.parseInt(usize, tok[1..], 10) catch return null;
     return .{ .window_close = .{ .window_id = id } };
@@ -208,7 +208,7 @@ fn parseWindowPaneChanged(line: []const u8) ?Notification {
     if (win_tok.len < 2 or win_tok[0] != '@') return null;
     if (pane_tok.len < 2 or pane_tok[0] != '%') return null;
     const win = std.fmt.parseInt(usize, win_tok[1..], 10) catch return null;
-    const pane = std.fmt.parseInt(usize, std.mem.trimRight(u8, pane_tok[1..], " "), 10) catch return null;
+    const pane = std.fmt.parseInt(usize, std.mem.trimEnd(u8, pane_tok[1..], " "), 10) catch return null;
     return .{ .window_pane_changed = .{ .window_id = win, .pane_id = pane } };
 }
 

@@ -20,9 +20,9 @@ pub const AiListMode = enum {
 pub const State = struct {
     form_visible: bool = false,
     context_hint_buf: [160]u8 = undefined,
-    focus: usize = @intFromEnum(AiField.name),
+    focus: usize = @backingInt(AiField.name),
     bufs: [AI_FIELD_COUNT][AI_FIELD_MAX]u8 = undefined,
-    lens: [AI_FIELD_COUNT]usize = .{0} ** AI_FIELD_COUNT,
+    lens: [AI_FIELD_COUNT]usize = @splat(0),
     profiles: [AI_PROFILE_MAX]AiProfile = undefined,
     profile_count: usize = 0,
     profiles_loaded: bool = false,
@@ -43,16 +43,16 @@ pub const State = struct {
         const profile = &self.profiles[self.edit_index];
         if (!profile.managed_by_magpie) return null;
         if (profile.context_window == 0) return unknown;
-        return std.fmt.bufPrint(&self.context_hint_buf, "{s} {d} tokens", .{ label, profile.context_window }) catch unknown;
+        return std.mem.print(&self.context_hint_buf, "{s} {d} tokens", .{ label, profile.context_window }) catch unknown;
     }
 
     pub fn formField(self: *const State, field: AiField) []const u8 {
-        const idx = @intFromEnum(field);
+        const idx = @backingInt(field);
         return self.bufs[idx][0..self.lens[idx]];
     }
 
     pub fn setFormField(self: *State, field: AiField, value: []const u8) void {
-        const idx = @intFromEnum(field);
+        const idx = @backingInt(field);
         const len = @min(value.len, AI_FIELD_MAX);
         @memcpy(self.bufs[idx][0..len], value[0..len]);
         self.lens[idx] = len;
@@ -75,8 +75,8 @@ pub const State = struct {
     }
 
     pub fn resetForm(self: *State) void {
-        self.lens = .{0} ** AI_FIELD_COUNT;
-        self.focus = @intFromEnum(AiField.name);
+        self.lens = @splat(0);
+        self.focus = @backingInt(AiField.name);
         self.edit_index = AI_PROFILE_NONE;
     }
 
@@ -125,7 +125,7 @@ test "ai form reset clears fields and edit index" {
     state.resetForm();
 
     try std.testing.expectEqualStrings("", state.formField(.name));
-    try std.testing.expectEqual(@intFromEnum(AiField.name), state.focus);
+    try std.testing.expectEqual(@backingInt(AiField.name), state.focus);
     try std.testing.expectEqual(AI_PROFILE_NONE, state.edit_index);
 }
 

@@ -8,6 +8,7 @@
 ///   (IO thread added in Phase 2, renderer stays in main.zig for now)
 ///
 /// TabState in main.zig becomes a thin wrapper: `{ surface: *Surface }`.
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const ghostty_vt = @import("ghostty-vt");
@@ -213,7 +214,7 @@ pub const VtHandler = struct {
     /// output; `queuePtyWrite` copies the bytes and hands them to the IO writer
     /// thread, so this is safe from here. The owning Surface is recovered from
     /// the handler's terminal pointer, which aliases `&surface.terminal`.
-    fn writePtyResponse(handler: *InnerHandler, data: [:0]const u8) void {
+    fn writePtyResponse(handler: *InnerHandler, data: []const u8) void {
         const surface: *Surface = @fieldParentPtr("terminal", handler.terminal);
         surface.queuePtyWrite(data) catch |err| mailbox_log.warn(
             "dropped terminal query reply ({d} bytes): {s}",
@@ -284,6 +285,8 @@ pub const VtStream = ghostty_vt.Stream(VtHandler);
 
 allocator: std.mem.Allocator,
 terminal: ghostty_vt.Terminal,
+/// Borrowed by the Kitty temporary-file transmission limits until terminal teardown.
+kitty_temp_dir: ?[]const u8 = null,
 pty: Pty,
 command: Command,
 selection: Selection,
@@ -303,6 +306,8 @@ respawn_cwd: ?platform_pty_command.OwnedCwd = null,
 /// Size information for this surface (screen size, cell size, padding).
 /// Used by the renderer to position content correctly.
 size: renderer.size.Size = .{},
+// A split may already have a layout size before its first frame.
+cell_metrics_initialized: bool = false,
 
 // ============================================================================
 // IO threads (Ghostty two-thread architecture: writer + reader)
@@ -344,7 +349,7 @@ exited: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
 /// Thread-safe terminal IO lifecycle. `exited` remains as the cheap legacy
 /// stop flag; this carries the reason surfaced to callers and UI.
-io_state_mutex: std.Thread.Mutex = .{},
+io_state_mutex: app_io.Mutex = .{},
 io_state: IoState = .starting,
 
 /// SSH password autofill timing. When an SSH session (re)connects the saved
@@ -387,7 +392,7 @@ notif_queue: notification.Queue = .{},
 /// by the main thread (which owns the platform clipboard). Latest write wins:
 /// a new sequence frees and replaces an undrained one. Owned by `allocator`.
 clipboard_write_pending: ?[]u8 = null,
-clipboard_write_mutex: std.Thread.Mutex = .{},
+clipboard_write_mutex: app_io.Mutex = .{},
 /// Last delivered notification's content hash + time, for dedup / rate limit.
 last_notif_hash: u64 = 0,
 last_notif_time: i64 = 0,
@@ -498,15 +503,49 @@ agent_done_staged_ms: i64 = 0,
 vt_stream: VtStream,
 
 fn initVtStream(self: *Surface) VtStream {
-    return VtStream.initAlloc(
-        self.terminal.screens.active.alloc,
-        VtHandler.init(&self.terminal, self),
-    );
+    return VtStream.init(.{ .allocator = self.terminal.screens.active.alloc, .handler = VtHandler.init(&self.terminal, self) });
 }
 
 // ============================================================================
 // Lifecycle
 // ============================================================================
+
+fn createTerminalSurface(
+    allocator: std.mem.Allocator,
+    cols: u16,
+    rows: u16,
+    scrollback_limit: u32,
+    cursor_style: Config.CursorStyle,
+    cursor_blink: bool,
+) !*Surface {
+    const surface = try allocator.create(Surface);
+    errdefer allocator.destroy(surface);
+    applyFieldDefaults(surface);
+
+    surface.kitty_temp_dir = @import("platform/dirs.zig").tempDir(allocator) catch null;
+    errdefer if (surface.kitty_temp_dir) |dir| allocator.free(dir);
+    surface.terminal = try ghostty_vt.Terminal.init(app_io.io(), allocator, .{
+        .cols = cols,
+        .rows = rows,
+        .max_scrollback_bytes = scrollback_limit,
+        .default_modes = .{ .grapheme_cluster = true },
+        .default_cursor_style = switch (cursor_style) {
+            .bar => .bar,
+            .block => .block,
+            .underline => .underline,
+            .block_hollow => .block_hollow,
+        },
+        .default_cursor_blink = cursor_blink,
+        .kitty_image_storage_limit = 50 * 1024 * 1024,
+        .kitty_image_loading_limits = if (surface.kitty_temp_dir) |dir| .allWithTempDir(dir) else .direct,
+    });
+    return surface;
+}
+
+fn deinitTerminal(self: *Surface, allocator: std.mem.Allocator) void {
+    self.terminal.deinit(allocator);
+    if (self.kitty_temp_dir) |dir| allocator.free(dir);
+}
 
 /// Initialize a new Surface with its own PTY and terminal.
 /// If cwd is provided, the shell will start in that directory.
@@ -521,31 +560,9 @@ pub fn init(
     cwd: platform_pty_command.Cwd,
     advertise_terminal_capabilities: bool,
 ) !*Surface {
-    const surface = try allocator.create(Surface);
+    const surface = try createTerminalSurface(allocator, cols, rows, scrollback_limit, cursor_style, cursor_blink);
     errdefer allocator.destroy(surface);
-    applyFieldDefaults(surface);
-
-    // Initialize terminal
-    surface.terminal = ghostty_vt.Terminal.init(allocator, .{
-        .cols = cols,
-        .rows = rows,
-        .max_scrollback = scrollback_limit,
-        .default_modes = .{ .grapheme_cluster = true },
-        .kitty_image_storage_limit = 50 * 1024 * 1024,
-        .kitty_image_loading_limits = .all,
-    }) catch |err| {
-        return err;
-    };
-    errdefer surface.terminal.deinit(allocator);
-
-    // Set cursor style/blink from config
-    surface.terminal.screens.active.cursor.cursor_style = switch (cursor_style) {
-        .bar => .bar,
-        .block => .block,
-        .underline => .underline,
-        .block_hollow => .block_hollow,
-    };
-    surface.terminal.modes.set(.cursor_blinking, cursor_blink);
+    errdefer surface.deinitTerminal(allocator);
 
     // Open PTY, then ask the PTY backend to attach the child process.
     // Cleanup on any later failure is handled exclusively by errdefer; catch
@@ -575,8 +592,9 @@ pub fn init(
 /// `self.* = .{ ... }` literal; this is the equivalent for our piecewise init.
 /// Must run before any other field is written.
 fn applyFieldDefaults(surface: *Surface) void {
-    inline for (@typeInfo(Surface).@"struct".fields) |field| {
-        if (field.defaultValue()) |value| @field(surface, field.name) = value;
+    const info = @typeInfo(Surface).@"struct";
+    inline for (info.field_names, info.field_types, info.field_attrs) |name, T, attrs| {
+        if (attrs.defaultValue(T)) |value| @field(surface, name) = value;
     }
 }
 
@@ -738,29 +756,9 @@ pub fn initVirtual(
     cursor_style: Config.CursorStyle,
     cursor_blink: bool,
 ) !*Surface {
-    const surface = try allocator.create(Surface);
+    const surface = try createTerminalSurface(allocator, cols, rows, scrollback_limit, cursor_style, cursor_blink);
     errdefer allocator.destroy(surface);
-    applyFieldDefaults(surface);
-
-    surface.terminal = ghostty_vt.Terminal.init(allocator, .{
-        .cols = cols,
-        .rows = rows,
-        .max_scrollback = scrollback_limit,
-        .default_modes = .{ .grapheme_cluster = true },
-        .kitty_image_storage_limit = 50 * 1024 * 1024,
-        .kitty_image_loading_limits = .all,
-    }) catch |err| {
-        return err;
-    };
-    errdefer surface.terminal.deinit(allocator);
-
-    surface.terminal.screens.active.cursor.cursor_style = switch (cursor_style) {
-        .bar => .bar,
-        .block => .block,
-        .underline => .underline,
-        .block_hollow => .block_hollow,
-    };
-    surface.terminal.modes.set(.cursor_blinking, cursor_blink);
+    errdefer surface.deinitTerminal(allocator);
 
     // Adopt the caller's virtual PTY; no child process is launched.
     surface.pty = pty;
@@ -828,7 +826,7 @@ pub fn deinit(self: *Surface, allocator: std.mem.Allocator) void {
     self.vt_stream.deinit();
     self.command.deinit();
     self.pty.deinit();
-    self.terminal.deinit(allocator);
+    self.deinitTerminal(allocator);
     allocator.destroy(self);
 }
 
@@ -942,7 +940,7 @@ pub fn markExited(self: *Surface, reason: ExitReason, status: ?Command.Exit) voi
     const info: ExitInfo = .{
         .reason = reason,
         .status = status,
-        .timestamp_ms = std.time.milliTimestamp(),
+        .timestamp_ms = app_io.milliTimestamp(),
     };
     var should_notify = false;
 
@@ -969,7 +967,7 @@ pub fn failIo(self: *Surface, operation: Operation, err: anyerror) void {
     const failure: IoFailure = .{
         .operation = operation,
         .error_code = err,
-        .timestamp_ms = std.time.milliTimestamp(),
+        .timestamp_ms = app_io.milliTimestamp(),
     };
     var should_notify = false;
 
@@ -1010,21 +1008,21 @@ fn requestWriterStop(self: *Surface) void {
 fn formatIoStatusMessage(buf: []u8, state: IoState, show_reconnect_hint: bool) ?[]const u8 {
     const hint = if (show_reconnect_hint) " Press Enter to reconnect." else "";
     return switch (state) {
-        .failed => |failure| std.fmt.bufPrint(
+        .failed => |failure| std.mem.print(
             buf,
             "\r\n[WispTerm] Terminal IO failed during {s}: {s}\r\n",
             .{ @tagName(failure.operation), @errorName(failure.error_code) },
         ) catch null,
         .exited => |info| exited: {
             if (info.status) |status| switch (status) {
-                .exited => |code| break :exited std.fmt.bufPrint(
+                .exited => |code| break :exited std.mem.print(
                     buf,
                     "\r\n[WispTerm] Process exited with code {d}.{s}\r\n",
                     .{ code, hint },
                 ) catch null,
                 .unknown => {},
             };
-            break :exited std.fmt.bufPrint(
+            break :exited std.mem.print(
                 buf,
                 "\r\n[WispTerm] Process exited.{s}\r\n",
                 .{hint},
@@ -1140,7 +1138,7 @@ pub fn respawn(self: *Surface) void {
     {
         self.render_state.mutex.lock();
         defer self.render_state.mutex.unlock();
-        self.terminal.resize(self.allocator, cols, rows) catch {};
+        self.resizeTerminalLocked(.{ .cols = cols, .rows = rows }) catch {};
         self.vt_stream.nextSlice("\x1b[2J\x1b[H");
         self.terminal.printString("[WispTerm] Reconnecting...\r\n") catch {};
         self.clearSynchronizedOutputLocked();
@@ -1194,6 +1192,19 @@ pub const ResizePolicy = enum {
     immediate,
 };
 
+/// Both the IO thread and reconnect can change the retained VT grid.
+/// Caller holds render_state.mutex.
+pub fn resizeTerminalLocked(self: *Surface, grid: renderer.size.GridSize) !void {
+    try self.terminal.resize(self.allocator, .{ .cols = grid.cols, .rows = grid.rows });
+    self.syncPixelSizeLocked();
+}
+
+/// Use the active grid even while a new layout is pending on the IO thread.
+fn syncPixelSizeLocked(self: *Surface) void {
+    self.terminal.width_px = @intFromFloat(@as(f32, @floatFromInt(self.terminal.cols)) * self.size.cell.width);
+    self.terminal.height_px = @intFromFloat(@as(f32, @floatFromInt(self.terminal.rows)) * self.size.cell.height);
+}
+
 /// Update the surface size and queue a resize to the IO thread if needed.
 /// This is called by the split layout computation to set each surface
 /// to its correct dimensions based on the split geometry.
@@ -1215,8 +1226,18 @@ pub fn setScreenSizeWithPolicy(
     // Update screen size
     self.size.screen.width = screen_width;
     self.size.screen.height = screen_height;
-    self.size.cell.width = cell_width;
-    self.size.cell.height = cell_height;
+    // A matching startup grid deliberately avoids a PTY resize. Kitty
+    // placements and CSI 16 t still need the first measured cell size.
+    if (cell_width > 0 and cell_height > 0 and
+        (!self.cell_metrics_initialized or self.size.cell.width != cell_width or self.size.cell.height != cell_height))
+    {
+        self.render_state.mutex.lock();
+        defer self.render_state.mutex.unlock();
+        self.size.cell.width = cell_width;
+        self.size.cell.height = cell_height;
+        self.syncPixelSizeLocked();
+        self.cell_metrics_initialized = true;
+    }
 
     // Store explicit padding (used for rendering offset)
     self.size.padding = explicit_padding;
@@ -1512,7 +1533,7 @@ fn captureInitialCwd(self: *Surface, cwd: platform_pty_command.Cwd) void {
         return;
     }
 
-    const path = std.process.getCwd(&self.initial_cwd_path) catch return;
+    const path = app_io.currentPath(&self.initial_cwd_path) catch return;
     self.initial_cwd_path_len = path.len;
 }
 
@@ -1527,9 +1548,9 @@ fn setRespawnTarget(
     cwd: platform_pty_command.Cwd,
 ) void {
     const CmdUnit = std.meta.Child(platform_pty_command.CommandLine);
-    self.respawn_command = allocator.dupeZ(CmdUnit, cmd) catch null;
+    self.respawn_command = allocator.dupeSentinel(CmdUnit, cmd, 0) catch null;
     self.respawn_cwd = if (cwd) |c|
-        (allocator.dupeZ(platform_pty_command.CwdUnit, std.mem.span(c)) catch null)
+        (allocator.dupeSentinel(platform_pty_command.CwdUnit, std.mem.span(c), 0) catch null)
     else
         null;
 }
@@ -1584,7 +1605,7 @@ pub fn markOutputDirty(self: *Surface) bool {
 /// watchdog prevents an application from hiding the terminal indefinitely.
 pub fn noteSynchronizedOutputMode(self: *Surface, enabled: bool) void {
     if (enabled) {
-        self.sync_output_state.start(std.time.milliTimestamp());
+        self.sync_output_state.start(app_io.milliTimestamp());
     } else {
         // The snapshot skips an open batch and leaves the VT damage intact.
         // Its closing marker only needs to schedule that accumulated damage.
@@ -1616,7 +1637,7 @@ pub fn clearSynchronizedOutputLocked(self: *Surface) void {
 pub fn synchronizedOutputPendingLocked(self: *Surface) bool {
     return switch (self.sync_output_state.poll(
         self.terminal.modes.get(.synchronized_output),
-        std.time.milliTimestamp(),
+        app_io.milliTimestamp(),
     )) {
         .inactive => false,
         .pending => true,
@@ -2021,15 +2042,15 @@ test "Surface exposes init and initVirtual (forces analysis of the shared finish
 
     const info = @typeInfo(@TypeOf(initVirtual)).@"fn";
     // allocator, cols, rows, pty, scrollback_limit, cursor_style, cursor_blink
-    try std.testing.expectEqual(@as(usize, 7), info.params.len);
-    try std.testing.expect(info.params[3].type.? == Pty);
+    try std.testing.expectEqual(@as(usize, 7), info.param_types.len);
+    try std.testing.expect(info.param_types[3].? == Pty);
 }
 
 // Build just enough of a Surface to drive the VT stream and capture the bytes
 // the terminal writes back to the PTY (no real PTY or IO threads).
 fn vtResponseHarness(surface: *Surface) !void {
     surface.allocator = std.testing.allocator;
-    surface.terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    surface.terminal = try ghostty_vt.Terminal.init(app_io.io(), std.testing.allocator, .{
         .cols = 80,
         .rows = 24,
     });
@@ -2114,10 +2135,29 @@ test "image client cell-size query reports the active grid metrics" {
     defer vtResponseHarnessDeinit(&surface);
     surface.vt_stream.nextSlice("\x1b[16t");
     try std.testing.expect(surface.mailbox.popWrite() == null);
-    surface.terminal.width_px = 80 * 9;
-    surface.terminal.height_px = 24 * 19;
+    // A first layout, including a pre-sized split, must work even when
+    // the grid never changes and no IO-thread resize is queued.
+    surface.render_state = renderer.State.init(&surface.terminal);
+    surface.size = .{ .cell = .{ .width = 9, .height = 19 } };
+    surface.cell_metrics_initialized = false;
+    try std.testing.expect(!surface.setScreenSizeWithPolicy(80 * 9, 24 * 19, 9, 19, .{}, .immediate));
     surface.vt_stream.nextSlice("\x1b[16t");
     try expectPtyResponse(&surface, "\x1b[6;19;9t");
+    try std.testing.expect(!surface.setScreenSizeWithPolicy(80 * 12, 24 * 21, 12, 21, .{}, .coalesced));
+    surface.vt_stream.nextSlice("\x1b[16t");
+    try expectPtyResponse(&surface, "\x1b[6;21;12t");
+    try std.testing.expect(surface.mailbox.takePendingResize() == null);
+    try std.testing.expect(surface.mailbox.takePendingImmediateResize() == null);
+
+    // The retained grid can also change without a new font measurement,
+    // e.g. reconnecting a terminal whose pane was resized after exit.
+    {
+        surface.render_state.mutex.lock();
+        defer surface.render_state.mutex.unlock();
+        try surface.resizeTerminalLocked(.{ .cols = 40, .rows = 18 });
+    }
+    surface.vt_stream.nextSlice("\x1b[16t");
+    try expectPtyResponse(&surface, "\x1b[6;21;12t");
 }
 
 // queuePtyWrite needs surface.allocator, surface.mailbox, and the IO lifecycle
@@ -2186,7 +2226,7 @@ test "queuePtyWrite enqueues a write onto the payload ring on success" {
 
 fn ioStateHarness(surface: *Surface) !void {
     surface.allocator = std.testing.allocator;
-    surface.terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    surface.terminal = try ghostty_vt.Terminal.init(app_io.io(), std.testing.allocator, .{
         .cols = 80,
         .rows = 24,
     });

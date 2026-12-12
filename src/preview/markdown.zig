@@ -121,7 +121,7 @@ pub fn delimiterForKind(kind: Kind) ?u8 {
 }
 
 pub fn parseDelimitedRow(raw_line: []const u8, delimiter: u8, buffers: *[MAX_TABLE_COLS][MAX_TABLE_CELL_BYTES]u8) TableRow {
-    const line = std.mem.trimRight(u8, raw_line, "\r");
+    const line = std.mem.trimEnd(u8, raw_line, "\r");
     var row: TableRow = .{};
     var i: usize = 0;
 
@@ -229,7 +229,7 @@ fn renderMarkdown(allocator: std.mem.Allocator, title: []const u8, source: []con
     var in_code = false;
     var lines = std.mem.splitScalar(u8, source, '\n');
     while (lines.next()) |raw_line| {
-        const line = std.mem.trimRight(u8, raw_line, "\r");
+        const line = std.mem.trimEnd(u8, raw_line, "\r");
         try renderMarkdownLine(&out, allocator, line, &in_code);
     }
     if (in_code) try out.appendSlice(allocator, "\x1b[0m");
@@ -243,7 +243,7 @@ fn renderMarkdownLine(
     line: []const u8,
     in_code: *bool,
 ) !void {
-    const trimmed_left = std.mem.trimLeft(u8, line, " \t");
+    const trimmed_left = std.mem.trimStart(u8, line, " \t");
 
     if (isFence(trimmed_left)) {
         in_code.* = !in_code.*;
@@ -286,7 +286,7 @@ fn renderMarkdownLine(
     if (std.mem.startsWith(u8, trimmed_left, ">")) {
         try appendIndent(out, allocator, indent_len);
         try out.appendSlice(allocator, "\x1b[2m| ");
-        const body = std.mem.trimLeft(u8, trimmed_left[1..], " \t");
+        const body = std.mem.trimStart(u8, trimmed_left[1..], " \t");
         try writeMarkdownInline(out, allocator, body);
         try out.appendSlice(allocator, "\x1b[0m\r\n");
         return;
@@ -356,7 +356,7 @@ fn headingBody(line: []const u8) ?Heading {
     var level: usize = 0;
     while (level < line.len and line[level] == '#' and level < 6) : (level += 1) {}
     if (level == 0 or level >= line.len or line[level] != ' ') return null;
-    return .{ .level = level, .body = std.mem.trimLeft(u8, line[level + 1 ..], " \t") };
+    return .{ .level = level, .body = std.mem.trimStart(u8, line[level + 1 ..], " \t") };
 }
 
 fn isFence(line: []const u8) bool {
@@ -383,7 +383,7 @@ const List = struct {
 
 fn listBody(line: []const u8) ?List {
     if (line.len >= 2 and (line[0] == '-' or line[0] == '*' or line[0] == '+') and isSpace(line[1])) {
-        const body = std.mem.trimLeft(u8, line[2..], " \t");
+        const body = std.mem.trimStart(u8, line[2..], " \t");
         if (std.mem.startsWith(u8, body, "[ ] ")) return .{ .marker = "[ ] ", .body = body[4..] };
         if (body.len >= 4 and body[0] == '[' and (body[1] == 'x' or body[1] == 'X') and body[2] == ']' and isSpace(body[3])) {
             return .{ .marker = "[x] ", .body = body[4..] };
@@ -394,7 +394,7 @@ fn listBody(line: []const u8) ?List {
     var i: usize = 0;
     while (i < line.len and std.ascii.isDigit(line[i])) : (i += 1) {}
     if (i > 0 and i + 1 < line.len and (line[i] == '.' or line[i] == ')') and isSpace(line[i + 1])) {
-        return .{ .marker = line[0 .. i + 2], .body = std.mem.trimLeft(u8, line[i + 2 ..], " \t") };
+        return .{ .marker = line[0 .. i + 2], .body = std.mem.trimStart(u8, line[i + 2 ..], " \t") };
     }
     return null;
 }

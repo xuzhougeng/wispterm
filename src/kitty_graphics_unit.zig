@@ -6,21 +6,14 @@ const termio = @import("termio.zig");
 test "kitty graphics APC transmit and display creates image placement" {
     const allocator = std.testing.allocator;
 
-    var terminal = try ghostty_vt.Terminal.init(allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
         .cols = 10,
         .rows = 5,
         .kitty_image_storage_limit = 1024 * 1024,
-        .kitty_image_loading_limits = .all,
     });
     defer terminal.deinit(allocator);
 
-    var handler = terminal.vtHandler();
-    defer handler.deinit();
-
-    var stream = ghostty_vt.Stream(@TypeOf(handler)).initAlloc(
-        terminal.screens.active.alloc,
-        handler,
-    );
+    var stream = terminal.vtStream();
     defer stream.deinit();
 
     stream.nextSlice("\x1b_Ga=T,f=32,t=d,i=1,p=1,s=1,v=1,c=1,r=1;/////w==\x1b\\");
@@ -28,27 +21,20 @@ test "kitty graphics APC transmit and display creates image placement" {
     const storage = &terminal.screens.active.kitty_images;
     try std.testing.expect(storage.imageById(1) != null);
     try std.testing.expectEqual(@as(usize, 1), storage.placements.count());
-    try std.testing.expect(storage.dirty);
+    try std.testing.expect(storage.dirty != 0);
 }
 
 test "kitty graphics APC chunked transmit creates image placement" {
     const allocator = std.testing.allocator;
 
-    var terminal = try ghostty_vt.Terminal.init(allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
         .cols = 10,
         .rows = 5,
         .kitty_image_storage_limit = 1024 * 1024,
-        .kitty_image_loading_limits = .all,
     });
     defer terminal.deinit(allocator);
 
-    var handler = terminal.vtHandler();
-    defer handler.deinit();
-
-    var stream = ghostty_vt.Stream(@TypeOf(handler)).initAlloc(
-        terminal.screens.active.alloc,
-        handler,
-    );
+    var stream = terminal.vtStream();
     defer stream.deinit();
 
     stream.nextSlice("\x1b_Ga=T,f=32,t=d,i=2,p=2,s=1,v=1,c=1,r=1,m=1;////\x1b\\");
@@ -57,7 +43,7 @@ test "kitty graphics APC chunked transmit creates image placement" {
     const storage = &terminal.screens.active.kitty_images;
     try std.testing.expect(storage.imageById(2) != null);
     try std.testing.expectEqual(@as(usize, 1), storage.placements.count());
-    try std.testing.expect(storage.dirty);
+    try std.testing.expect(storage.dirty != 0);
 }
 
 test "wispterm image OSC fallback translates to kitty graphics APC" {
@@ -65,11 +51,10 @@ test "wispterm image OSC fallback translates to kitty graphics APC" {
 
     var surface: Surface = undefined;
     surface.allocator = allocator;
-    surface.terminal = try ghostty_vt.Terminal.init(allocator, .{
+    surface.terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
         .cols = 10,
         .rows = 5,
         .kitty_image_storage_limit = 1024 * 1024,
-        .kitty_image_loading_limits = .all,
     });
     defer surface.terminal.deinit(allocator);
 
@@ -86,10 +71,7 @@ test "wispterm image OSC fallback translates to kitty graphics APC" {
     surface.io_state = .running;
     surface.exited = std.atomic.Value(bool).init(false);
 
-    surface.vt_stream = Surface.VtStream.initAlloc(
-        surface.terminal.screens.active.alloc,
-        Surface.VtHandler.init(&surface.terminal, &surface),
-    );
+    surface.vt_stream = Surface.VtStream.init(.{ .allocator = surface.terminal.screens.active.alloc, .handler = Surface.VtHandler.init(&surface.terminal, &surface) });
     defer surface.vt_stream.deinit();
 
     surface.feedVtWithWispTermImageFallback("x\x1b]7747;WispTermImage=a=T,f=32,");
@@ -98,7 +80,7 @@ test "wispterm image OSC fallback translates to kitty graphics APC" {
     const storage = &surface.terminal.screens.active.kitty_images;
     try std.testing.expect(storage.imageById(3) != null);
     try std.testing.expectEqual(@as(usize, 1), storage.placements.count());
-    try std.testing.expect(storage.dirty);
+    try std.testing.expect(storage.dirty != 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -129,7 +111,7 @@ fn appendCodepoint(list: *std.ArrayList(u8), allocator: std.mem.Allocator, cp: u
 
 fn appendFmt(list: *std.ArrayList(u8), allocator: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
     var buf: [192]u8 = undefined;
-    try list.appendSlice(allocator, try std.fmt.bufPrint(&buf, fmt, args));
+    try list.appendSlice(allocator, try std.mem.print(&buf, fmt, args));
 }
 
 fn placementForRow(rend: *const Renderer, grid_row: i32) ?Renderer.KittyPlacement {
@@ -144,11 +126,10 @@ test "yazi unicode placeholders (a=T,U=1) resolve to one virtual placement per r
 
     var surface: Surface = undefined;
     surface.allocator = allocator;
-    surface.terminal = try ghostty_vt.Terminal.init(allocator, .{
+    surface.terminal = try ghostty_vt.Terminal.init(std.testing.io, allocator, .{
         .cols = 20,
         .rows = 6,
         .kitty_image_storage_limit = 1024 * 1024,
-        .kitty_image_loading_limits = .all,
     });
     defer surface.terminal.deinit(allocator);
     surface.selection = .{};
@@ -158,12 +139,7 @@ test "yazi unicode placeholders (a=T,U=1) resolve to one virtual placement per r
     cell_renderer.g_current_render_surface = &surface;
     defer cell_renderer.g_current_render_surface = null;
 
-    var handler = surface.terminal.vtHandler();
-    defer handler.deinit();
-    var stream = ghostty_vt.Stream(@TypeOf(handler)).initAlloc(
-        surface.terminal.screens.active.alloc,
-        handler,
-    );
+    var stream = surface.terminal.vtStream();
     defer stream.deinit();
 
     // yazi downscales the picture to the preview area first, so the pixel size

@@ -24,30 +24,30 @@ pub const State = struct {
     enabled: bool = false,
     international: bool = false,
     bufs: [FEISHU_FIELD_COUNT][FEISHU_FIELD_MAX]u8 = undefined,
-    lens: [FEISHU_FIELD_COUNT]usize = .{0} ** FEISHU_FIELD_COUNT,
+    lens: [FEISHU_FIELD_COUNT]usize = @splat(0),
     focus: usize = 0,
 
     pub fn reset(self: *State) void {
-        self.lens = .{0} ** FEISHU_FIELD_COUNT;
+        self.lens = @splat(0);
         self.focus = 0;
         self.enabled = false;
         self.international = false;
     }
 
     pub fn value(self: *const State, field: FeishuField) []const u8 {
-        const i = @intFromEnum(field);
+        const i = @backingInt(field);
         return self.bufs[i][0..self.lens[i]];
     }
 
     pub fn setValue(self: *State, field: FeishuField, text: []const u8) void {
-        const i = @intFromEnum(field);
+        const i = @backingInt(field);
         const n = @min(text.len, FEISHU_FIELD_MAX);
         @memcpy(self.bufs[i][0..n], text[0..n]);
         self.lens[i] = n;
     }
 
     pub fn append(self: *State, field: FeishuField, bytes: []const u8) void {
-        const i = @intFromEnum(field);
+        const i = @backingInt(field);
         for (bytes) |b| {
             if (self.lens[i] >= FEISHU_FIELD_MAX) return; // 截断,不溢出
             self.bufs[i][self.lens[i]] = b;
@@ -56,7 +56,7 @@ pub const State = struct {
     }
 
     pub fn backspace(self: *State, field: FeishuField) void {
-        const i = @intFromEnum(field);
+        const i = @backingInt(field);
         if (self.lens[i] == 0) return;
         var n = self.lens[i] - 1;
         while (n > 0 and (self.bufs[i][n] & 0xC0) == 0x80) : (n -= 1) {} // 退一个 UTF-8 码点
@@ -104,7 +104,7 @@ test "append then value round-trips" {
 
 test "append truncates at FEISHU_FIELD_MAX without overflow" {
     var s = State{};
-    const big = "x" ** (FEISHU_FIELD_MAX + 50);
+    const big = @import("../../test_data.zig").repeat("x", FEISHU_FIELD_MAX + 50);
     s.append(.app_secret, big);
     try std.testing.expectEqual(FEISHU_FIELD_MAX, s.value(.app_secret).len);
 }
@@ -131,7 +131,7 @@ test "setValue replaces and truncates" {
     s.append(.app_id, "old");
     s.setValue(.app_id, "new-id");
     try std.testing.expectEqualStrings("new-id", s.value(.app_id));
-    const big = "y" ** (FEISHU_FIELD_MAX + 10);
+    const big = @import("../../test_data.zig").repeat("y", FEISHU_FIELD_MAX + 10);
     s.setValue(.app_secret, big);
     try std.testing.expectEqual(FEISHU_FIELD_MAX, s.value(.app_secret).len);
 }

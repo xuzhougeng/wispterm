@@ -1,3 +1,4 @@
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const build_options = @import("build_options");
 const platform_dirs = @import("platform/dirs.zig");
@@ -49,18 +50,19 @@ pub fn downloadAsset(allocator: std.mem.Allocator, url: []const u8, dest_path: [
 /// host instead of raw.githubusercontent.com.
 pub fn downloadAssetAccept(allocator: std.mem.Allocator, url: []const u8, dest_path: []const u8, accept: ?[]const u8) !void {
     if (std.fs.path.dirname(dest_path)) |dir_path| {
-        try std.fs.cwd().makePath(dir_path);
+        try std.Io.Dir.cwd().createDirPath(app_io.io(), dir_path);
     }
 
     const temp_path = try std.mem.concat(allocator, u8, &.{ dest_path, ".part" });
     defer allocator.free(temp_path);
-    std.fs.deleteFileAbsolute(temp_path) catch |err| switch (err) {
+    std.Io.Dir.deleteFileAbsolute(app_io.io(), temp_path) catch |err| switch (err) {
         error.FileNotFound => {},
         else => return err,
     };
-    errdefer std.fs.deleteFileAbsolute(temp_path) catch {};
+    errdefer std.Io.Dir.deleteFileAbsolute(app_io.io(), temp_path) catch {};
 
     var client: std.http.Client = .{
+        .io = app_io.io(),
         .allocator = allocator,
         .write_buffer_size = 16 * 1024,
     };
@@ -76,10 +78,10 @@ pub fn downloadAssetAccept(allocator: std.mem.Allocator, url: []const u8, dest_p
     }
 
     const status = blk: {
-        var out = try std.fs.createFileAbsolute(temp_path, .{ .truncate = true });
-        errdefer out.close();
+        var out = try std.Io.Dir.createFileAbsolute(app_io.io(), temp_path, .{ .truncate = true });
+        errdefer out.close(app_io.io());
         var file_buf: [16 * 1024]u8 = undefined;
-        var writer = out.writer(&file_buf);
+        var writer = out.writer(app_io.io(), &file_buf);
 
         const response = try client.fetch(.{
             .location = .{ .url = url },
@@ -90,17 +92,17 @@ pub fn downloadAssetAccept(allocator: std.mem.Allocator, url: []const u8, dest_p
             .response_writer = &writer.interface,
         });
         try writer.end();
-        out.close();
+        out.close(app_io.io());
         break :blk response.status;
     };
     if (status != .ok) return error.DownloadFailed;
 
     // Replace any earlier download of the same release sitting in Downloads.
-    std.fs.deleteFileAbsolute(dest_path) catch |err| switch (err) {
+    std.Io.Dir.deleteFileAbsolute(app_io.io(), dest_path) catch |err| switch (err) {
         error.FileNotFound => {},
         else => return err,
     };
-    try std.fs.renameAbsolute(temp_path, dest_path);
+    try std.Io.Dir.renameAbsolute(temp_path, dest_path, app_io.io());
 }
 
 /// HTTP GET `url` into an owned byte slice (caller frees). Errors on non-200 or
@@ -108,6 +110,7 @@ pub fn downloadAssetAccept(allocator: std.mem.Allocator, url: []const u8, dest_p
 /// manually like `downloadAsset`.
 pub fn httpGetAlloc(allocator: std.mem.Allocator, url: []const u8, max_bytes: usize) ![]u8 {
     var client: std.http.Client = .{
+        .io = app_io.io(),
         .allocator = allocator,
         .write_buffer_size = 16 * 1024,
     };

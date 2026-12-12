@@ -51,13 +51,13 @@ pub fn visibleRows(field_h: f32, line_h: f32) usize {
 /// are no attachments. Writes into `buf` and returns the slice.
 pub fn pendingImageBadgeLabel(count: usize, buf: []u8) ?[]const u8 {
     if (count == 0) return null;
-    if (count == 1) return std.fmt.bufPrint(buf, "[Image #1]", .{}) catch null;
-    return std.fmt.bufPrint(buf, "[Image #1] +{d}", .{count - 1}) catch null;
+    if (count == 1) return std.mem.print(buf, "[Image #1]", .{}) catch null;
+    return std.mem.print(buf, "[Image #1] +{d}", .{count - 1}) catch null;
 }
 
 pub fn pendingImagePlaceholder(count: usize, buf: []u8) ?[]const u8 {
     if (count == 0) return null;
-    return std.fmt.bufPrint(buf, "[image{d}]", .{count}) catch null;
+    return std.mem.print(buf, "[image{d}]", .{count}) catch null;
 }
 
 pub fn pendingImageBadgeRect(field_x: f32, field_y: f32, field_h: f32, badge_w: f32, badge_h: f32) Rect {

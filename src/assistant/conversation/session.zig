@@ -4,6 +4,7 @@
 //! terminal surfaces focused on terminal emulation, and WispTerm's AI Chat is a
 //! WispTerm-specific session kind rendered by the window chrome.
 
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const api_key_resolver = @import("api_key_resolver.zig");
@@ -468,10 +469,9 @@ fn fireDeferredAction(session: *Session, action: DeferredAction) void {
     }
 }
 
-var g_agent_mutex: std.Thread.Mutex = .{};
+var g_agent_mutex: app_io.Mutex = .{};
 var g_agent_settings: AgentSettings = .{};
 var g_access_rules_storage: ?ai_agent_access.AccessRules = null;
-var g_access_rules: ?*const ai_agent_access.AccessRules = null;
 const DefaultWorkingDirectory = struct {
     buf: [WORKING_DIR_MAX_BYTES]u8 = undefined,
     len: usize = 0,
@@ -887,13 +887,11 @@ pub fn loadAccessRules(allocator: std.mem.Allocator) void {
         return;
     }
     g_access_rules_storage = rules;
-    g_access_rules = &g_access_rules_storage.?;
 }
 
 pub fn deinitAccessRules() void {
     g_agent_mutex.lock();
     defer g_agent_mutex.unlock();
-    g_access_rules = null;
     g_agent_settings.access_rules = null;
     if (g_access_rules_storage) |*rules| {
         rules.deinit();
@@ -919,10 +917,10 @@ pub fn defaultWorkingDir() ?[]const u8 {
 }
 
 fn resolveHomeDir(allocator: std.mem.Allocator) ?[]u8 {
-    if (std.process.getEnvVarOwned(allocator, "HOME")) |v| {
+    if (app_io.environ().getAlloc(allocator, "HOME")) |v| {
         return v;
     } else |_| {}
-    if (std.process.getEnvVarOwned(allocator, "USERPROFILE")) |v| {
+    if (app_io.environ().getAlloc(allocator, "USERPROFILE")) |v| {
         return v;
     } else |_| {}
     return null;
@@ -932,7 +930,7 @@ fn expandTilde(allocator: std.mem.Allocator, path: []const u8, home: ?[]const u8
     if (path.len >= 1 and path[0] == '~') {
         if (home) |h| {
             if (path.len == 1) return allocator.dupe(u8, h);
-            if (path[1] == '/' or path[1] == '\\') return std.fmt.allocPrint(allocator, "{s}{s}", .{ h, path[1..] });
+            if (path[1] == '/' or path[1] == '\\') return allocator.print("{s}{s}", .{ h, path[1..] });
         }
     }
     return allocator.dupe(u8, path);
@@ -949,7 +947,7 @@ pub fn currentAgentSettings() AgentSettings {
     g_agent_mutex.lock();
     defer g_agent_mutex.unlock();
     var s = g_agent_settings;
-    s.access_rules = g_access_rules;
+    s.access_rules = if (g_access_rules_storage) |*rules| rules else null;
     if (default_working_directory.len > 0) s.working_dir = default_working_directory.buf[0..default_working_directory.len];
     s.dynamic_tools = g_tool_snapshots.specs;
     s.dynamic_binary_tools = g_tool_snapshots.binary_tools;
@@ -1055,7 +1053,7 @@ fn loopErrorText(err: ai_loop_schedule.ParseError, kind: ai_loop_schedule.TaskKi
 
 fn permissionStatusOutput(allocator: std.mem.Allocator) ![]u8 {
     const current = currentAgentSettings().permission;
-    return std.fmt.allocPrint(allocator, "Agent permission is '{s}'. Use /permission ask, /permission auto, or /permission full to change it.", .{current.name()});
+    return allocator.print("Agent permission is '{s}'. Use /permission ask, /permission auto, or /permission full to change it.", .{current.name()});
 }
 
 pub fn agentPermission() AgentPermission {
@@ -1064,7 +1062,7 @@ pub fn agentPermission() AgentPermission {
 
 pub const Session = struct {
     allocator: std.mem.Allocator,
-    mutex: std.Thread.Mutex = .{},
+    mutex: app_io.Mutex = .{},
     messages: std.ArrayListUnmanaged(Message) = .empty,
     session_id_buf: [64]u8 = undefined,
     session_id_len: usize = 0,
@@ -1165,8 +1163,8 @@ pub const Session = struct {
     stop_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     scroll_px: f32 = 0,
     scrollbar_show_time: i64 = 0,
-    approval_mutex: std.Thread.Mutex = .{},
-    approval_cond: std.Thread.Condition = .{},
+    approval_mutex: app_io.Mutex = .{},
+    approval_cond: app_io.Condition = .{},
     approval_pending: bool = false,
     approval_resolved: bool = false,
     approval_allowed: bool = false,
@@ -1179,8 +1177,8 @@ pub const Session = struct {
     // Pending `ask_user` question. Independent of the approval slot (separate
     // mutex/cond so the two never cross-wake) because a question carries a
     // variable-length, owned option list rather than fixed buffers.
-    question_mutex: std.Thread.Mutex = .{},
-    question_cond: std.Thread.Condition = .{},
+    question_mutex: app_io.Mutex = .{},
+    question_cond: app_io.Condition = .{},
     question_pending: bool = false,
     question_resolved: bool = false,
     /// Set when the wait was broken by a stop/close rather than a real answer.
@@ -1364,7 +1362,7 @@ pub const Session = struct {
             .prompt_queue = PromptQueue.init(allocator),
         };
         session.assignSessionId();
-        session.created_at_ms = std.time.milliTimestamp();
+        session.created_at_ms = app_io.milliTimestamp();
         session.updated_at_ms = session.created_at_ms;
         session.copyTitle(if (name.len > 0) name else DEFAULT_NAME);
         session.copyBaseUrl(if (base_url.len > 0) base_url else DEFAULT_BASE_URL);
@@ -1381,7 +1379,7 @@ pub const Session = struct {
         session.vision_enabled = parseVisionEnabled(vision_val);
         session.copyApiKey(api_key);
         if (session.api_key_len == 0 and isDeepSeekBaseUrl(session.baseUrl())) {
-            if (std.process.getEnvVarOwned(allocator, "DEEPSEEK_API_KEY")) |env_key| {
+            if (app_io.environ().getAlloc(allocator, "DEEPSEEK_API_KEY")) |env_key| {
                 defer allocator.free(env_key);
                 session.copyApiKey(env_key);
             } else |_| {}
@@ -1571,8 +1569,7 @@ pub const Session = struct {
                 "You may use tools to inspect files, search the web, or gather extra context. "
             else
                 "Do not execute tools. ";
-            const side_system_prompt = try std.fmt.allocPrint(
-                allocator,
+            const side_system_prompt = try allocator.print(
                 "You are handling a temporary BTW side conversation while another assistant session continues independently. " ++
                     "Answer concise questions using the source-session snapshot below. Do not claim that this side conversation changes, stops, or continues the source task. " ++
                     "{s}Reply in the user's language.\n\nSource status: {s}\n\nSource-session snapshot:\n{s}",
@@ -1754,7 +1751,7 @@ pub const Session = struct {
         var merged: std.ArrayListUnmanaged(command_registry.CustomCommand) = .empty;
         for (roots) |root| {
             var dir = ai_chat_skills.openDirectoryPath(root) catch continue;
-            defer dir.close();
+            defer dir.close(app_io.io());
             const cmds = command_registry.listCommands(self.allocator, dir, "") catch continue;
             defer self.allocator.free(cmds); // free the slice; item ownership moves to `merged` or is deinit'd below
             for (cmds) |cmd| {
@@ -1790,7 +1787,7 @@ pub const Session = struct {
         const suggestions = self.allocator.alloc(SlashCommandSuggestion, self.custom_commands.len) catch return;
         var built: usize = 0;
         for (self.custom_commands) |cmd| {
-            const command = std.fmt.allocPrint(self.allocator, "/{s}", .{cmd.name}) catch break;
+            const command = self.allocator.print("/{s}", .{cmd.name}) catch break;
             const description = self.allocator.dupe(u8, cmd.description) catch {
                 self.allocator.free(command);
                 break;
@@ -1982,7 +1979,7 @@ pub const Session = struct {
     }
 
     pub fn appendContextCard(self: *Session, title_text: []const u8, body: []const u8, collapsed: bool) !void {
-        const content = try std.fmt.allocPrint(self.allocator, "### {s}\n\n{s}", .{ title_text, body });
+        const content = try self.allocator.print("### {s}\n\n{s}", .{ title_text, body });
         var history_change: ?PendingHistoryChange = null;
         self.mutex.lock();
         errdefer {
@@ -2103,14 +2100,14 @@ pub const Session = struct {
     pub fn applyChatInput(self: *Session, data: []const u8, ctx: chatops_reply.ReplyContext) bool {
         self.mutex.lock();
         if (self.request_inflight) {
-            const accepted = session_queue.enqueueQueuedPromptLocked(self, std.mem.trimRight(u8, data, "\r\n"), false, ctx);
+            const accepted = session_queue.enqueueQueuedPromptLocked(self, std.mem.trimEnd(u8, data, "\r\n"), false, ctx);
             self.mutex.unlock();
             return accepted;
         }
         if (self.pending_reply_context) |*old| old.deinit(self.allocator);
         self.pending_reply_context = OwnedReplyContext.init(self.allocator, ctx) catch null;
         self.mutex.unlock();
-        if (self.submitScheduledPrompt(std.mem.trimRight(u8, data, "\r\n"))) return true;
+        if (self.submitScheduledPrompt(std.mem.trimEnd(u8, data, "\r\n"))) return true;
         // Lost the race with a concurrently started request and the queue was
         // full: drop the stale context so a later local prompt cannot inherit
         // this WeChat target.
@@ -2193,7 +2190,7 @@ pub const Session = struct {
             .tab => _ = self.completeComposerSuggestion(.tab),
             .escape => {
                 if (self.dismissDistillSuggestion()) return;
-                const now = self.now_ms_override orelse std.time.milliTimestamp();
+                const now = self.now_ms_override orelse app_io.milliTimestamp();
                 if (self.request_inflight) {
                     // 生成中：仅停止，不参与双击；停止后变空闲再双击才进选择器。
                     self.stopRequest();
@@ -2629,7 +2626,7 @@ pub const Session = struct {
             .persist_to_history = false,
             .content_collapsed = false,
             .content_auto_expand = false,
-            .ts_ms = std.time.milliTimestamp(),
+            .ts_ms = app_io.milliTimestamp(),
         });
         self.scroll_px = 1_000_000;
     }
@@ -2861,7 +2858,7 @@ pub const Session = struct {
         // Hand any pasted images to this user turn. They are re-sent on every
         // subsequent request for the life of the session (multi-turn vision).
         const user_images = self.takePendingImages();
-        self.messages.append(self.allocator, .{ .role = .user, .content = prompt, .model_context = prompt_model_context, .images = user_images, .ts_ms = std.time.milliTimestamp() }) catch {
+        self.messages.append(self.allocator, .{ .role = .user, .content = prompt, .model_context = prompt_model_context, .images = user_images, .ts_ms = app_io.milliTimestamp() }) catch {
             if (skill_preload_content) |content| self.allocator.free(content);
             self.allocator.free(prompt);
             if (prompt_model_context) |ctx| self.allocator.free(ctx);
@@ -2878,7 +2875,7 @@ pub const Session = struct {
 
         var skill_preload_appended = false;
         if (invocation) |parsed| if (skill_preload_content) |skill_content| {
-            const tool_call_id = std.fmt.allocPrint(self.allocator, "skill-preload-{s}", .{parsed.skill_name}) catch {
+            const tool_call_id = self.allocator.print("skill-preload-{s}", .{parsed.skill_name}) catch {
                 self.allocator.free(skill_content);
                 var user_msg = self.messages.pop().?;
                 user_msg.deinit(self.allocator);
@@ -2906,7 +2903,7 @@ pub const Session = struct {
                 .replay_to_model = true,
                 .content_collapsed = true,
                 .content_auto_expand = false,
-                .ts_ms = std.time.milliTimestamp(),
+                .ts_ms = app_io.milliTimestamp(),
             }) catch {
                 self.allocator.free(tool_name);
                 self.allocator.free(tool_call_id);
@@ -2978,7 +2975,7 @@ pub const Session = struct {
         switch (ai_chat_composer.parseCwdArg(arg)) {
             .show => {
                 if (self.effectiveWorkingDirLocked()) |w| {
-                    const msg = std.fmt.allocPrint(self.allocator, "Working directory: {s}", .{w}) catch return;
+                    const msg = self.allocator.print("Working directory: {s}", .{w}) catch return;
                     defer self.allocator.free(msg);
                     self.appendLocalToolMessageLocked(msg) catch {};
                 } else {
@@ -2994,27 +2991,27 @@ pub const Session = struct {
                 defer if (home) |h| self.allocator.free(h);
                 const expanded = expandTilde(self.allocator, path, home) catch return;
                 defer self.allocator.free(expanded);
-                const abs = std.fs.cwd().realpathAlloc(self.allocator, expanded) catch {
-                    const m = std.fmt.allocPrint(self.allocator, "No such directory: {s}", .{path}) catch return;
+                const abs = std.Io.Dir.cwd().realPathFileAlloc(app_io.io(), expanded, self.allocator) catch {
+                    const m = self.allocator.print("No such directory: {s}", .{path}) catch return;
                     defer self.allocator.free(m);
                     self.appendLocalToolMessageLocked(m) catch {};
                     return;
                 };
                 defer self.allocator.free(abs);
-                var dir = std.fs.openDirAbsolute(abs, .{}) catch {
-                    const m = std.fmt.allocPrint(self.allocator, "Not a directory: {s}", .{path}) catch return;
+                var dir = std.Io.Dir.openDirAbsolute(app_io.io(), abs, .{}) catch {
+                    const m = self.allocator.print("Not a directory: {s}", .{path}) catch return;
                     defer self.allocator.free(m);
                     self.appendLocalToolMessageLocked(m) catch {};
                     return;
                 };
-                dir.close();
+                dir.close(app_io.io());
                 if (abs.len > self.working_dir_buf.len) {
                     self.appendLocalToolMessageLocked("Path too long for the working directory.") catch {};
                     return;
                 }
                 @memcpy(self.working_dir_buf[0..abs.len], abs);
                 self.working_dir_len = abs.len;
-                const m = std.fmt.allocPrint(self.allocator, "Working directory set to {s} for this conversation.", .{abs}) catch return;
+                const m = self.allocator.print("Working directory set to {s} for this conversation.", .{abs}) catch return;
                 defer self.allocator.free(m);
                 self.appendLocalToolMessageLocked(m) catch {};
             },
@@ -3178,7 +3175,7 @@ pub const Session = struct {
             return;
         };
         const trimmed = std.mem.trim(u8, arg, " \t\r\n");
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = app_io.milliTimestamp();
         const offset_s = @import("../../terminal_agents/sessions/time.zig").localOffsetSeconds();
         const ctx = ai_loop_store.SessionCtx{
             .session_id = self.sessionId(),
@@ -3203,7 +3200,7 @@ pub const Session = struct {
             if (std.mem.eql(u8, rest, "all")) {
                 const n = store.stopAll(ctx.session_id, kind);
                 var buf: [64]u8 = undefined;
-                self.emitLoopMessageLocked(std.fmt.bufPrint(&buf, "Cancelled {d} task(s).", .{n}) catch "Cancelled tasks.");
+                self.emitLoopMessageLocked(std.mem.print(&buf, "Cancelled {d} task(s).", .{n}) catch "Cancelled tasks.");
             } else {
                 const id = std.fmt.parseInt(u32, rest, 10) catch {
                     self.emitLoopMessageLocked("Usage: stop <id> | stop all");
@@ -3247,35 +3244,34 @@ pub const Session = struct {
         }
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
-        const w = buf.writer(self.allocator);
         for (views) |v| {
             const owner = taskOwnerLabel(v);
             if (kind == .loop) {
                 const iv = ai_loop_schedule.formatInterval(v.interval_ms);
                 if (scope == .all) {
-                    w.print("#{d}  [{s}]  every {d}{c}  remaining {d}  \u{2192} {s}\n", .{
+                    buf.print(self.allocator, "#{d}  [{s}]  every {d}{c}  remaining {d}  \u{2192} {s}\n", .{
                         v.id, owner, iv.value, iv.unit, v.remaining, previewPrompt(v.prompt),
                     }) catch return;
                 } else {
-                    w.print("#{d}  every {d}{c}  remaining {d}  \u{2192} {s}\n", .{
+                    buf.print(self.allocator, "#{d}  every {d}{c}  remaining {d}  \u{2192} {s}\n", .{
                         v.id, iv.value, iv.unit, v.remaining, previewPrompt(v.prompt),
                     }) catch return;
                 }
             } else if (v.daily) {
                 if (scope == .all) {
-                    w.print("#{d}  [{s}]  daily {d:0>2}:{d:0>2}  \u{2192} {s}\n", .{
+                    buf.print(self.allocator, "#{d}  [{s}]  daily {d:0>2}:{d:0>2}  \u{2192} {s}\n", .{
                         v.id, owner, @divTrunc(v.tod_minutes, 60), @mod(v.tod_minutes, 60), previewPrompt(v.prompt),
                     }) catch return;
                 } else {
-                    w.print("#{d}  daily {d:0>2}:{d:0>2}  \u{2192} {s}\n", .{
+                    buf.print(self.allocator, "#{d}  daily {d:0>2}:{d:0>2}  \u{2192} {s}\n", .{
                         v.id, @divTrunc(v.tod_minutes, 60), @mod(v.tod_minutes, 60), previewPrompt(v.prompt),
                     }) catch return;
                 }
             } else {
                 if (scope == .all) {
-                    w.print("#{d}  [{s}]  once  \u{2192} {s}\n", .{ v.id, owner, previewPrompt(v.prompt) }) catch return;
+                    buf.print(self.allocator, "#{d}  [{s}]  once  \u{2192} {s}\n", .{ v.id, owner, previewPrompt(v.prompt) }) catch return;
                 } else {
-                    w.print("#{d}  once  \u{2192} {s}\n", .{ v.id, previewPrompt(v.prompt) }) catch return;
+                    buf.print(self.allocator, "#{d}  once  \u{2192} {s}\n", .{ v.id, previewPrompt(v.prompt) }) catch return;
                 }
             }
         }
@@ -3287,14 +3283,14 @@ pub const Session = struct {
         const msg = switch (info.kind) {
             .loop => blk: {
                 const iv = ai_loop_schedule.formatInterval(info.interval_ms);
-                break :blk std.fmt.bufPrint(&buf, "Created loop task #{d}: every {d}{c}, {d} times.", .{
+                break :blk std.mem.print(&buf, "Created loop task #{d}: every {d}{c}, {d} times.", .{
                     info.id, iv.value, iv.unit, info.remaining,
                 }) catch "Created loop task.";
             },
             .watch => if (info.daily)
-                std.fmt.bufPrint(&buf, "Created watch task #{d} (daily).", .{info.id}) catch "Created watch task."
+                std.mem.print(&buf, "Created watch task #{d} (daily).", .{info.id}) catch "Created watch task."
             else
-                std.fmt.bufPrint(&buf, "Created watch task #{d} (one-shot).", .{info.id}) catch "Created watch task.",
+                std.mem.print(&buf, "Created watch task #{d} (one-shot).", .{info.id}) catch "Created watch task.",
         };
         self.emitLoopMessageLocked(msg);
     }
@@ -3347,12 +3343,11 @@ pub const Session = struct {
         defer moved.deinit(self.allocator);
         var saved = ai_chat_skills.saveDistilledCandidate(self.allocator, moved) catch |err| {
             const text = switch (err) {
-                error.SkillAlreadyExists => std.fmt.allocPrint(
-                    self.allocator,
+                error.SkillAlreadyExists => self.allocator.print(
                     "A skill named ${s} already exists. Use /distill with a more specific topic or remove the old skill first.",
                     .{moved.name},
                 ),
-                else => std.fmt.allocPrint(self.allocator, "Could not save distilled skill: {}.", .{err}),
+                else => self.allocator.print("Could not save distilled skill: {}.", .{err}),
             } catch null;
             self.mutex.lock();
             defer self.mutex.unlock();
@@ -3367,8 +3362,7 @@ pub const Session = struct {
         };
         defer saved.deinit(self.allocator);
 
-        const text = std.fmt.allocPrint(
-            self.allocator,
+        const text = self.allocator.print(
             "Distilled skill: ${s}\nSaved to: {s}",
             .{ saved.skill_name, saved.skill_path },
         ) catch null;
@@ -3663,7 +3657,7 @@ pub const Session = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         self.scroll_px = @max(0.0, self.scroll_px + delta_px);
-        self.scrollbar_show_time = std.time.milliTimestamp();
+        self.scrollbar_show_time = app_io.milliTimestamp();
     }
 
     /// UI-thread only (mirrors unlocked `queue_open` / `scroll_px` reads in the renderer).
@@ -3688,7 +3682,7 @@ pub const Session = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         self.scroll_px = @max(0.0, px);
-        self.scrollbar_show_time = std.time.milliTimestamp();
+        self.scrollbar_show_time = app_io.milliTimestamp();
     }
 
     pub const inputScrollRow = session_composer.inputScrollRow;
@@ -3923,13 +3917,13 @@ pub const Session = struct {
             defer if (combined_owned) |combined| self.allocator.free(combined);
 
             if (model_ctx != null and append_copilot_ctx) {
-                combined_owned = try std.fmt.allocPrint(self.allocator, "{s}\n\n{s}\n\n{s}", .{ msg.content, model_ctx.?, copilot_ctx.? });
+                combined_owned = try self.allocator.print("{s}\n\n{s}\n\n{s}", .{ msg.content, model_ctx.?, copilot_ctx.? });
                 request_content = combined_owned.?;
             } else if (model_ctx != null) {
-                combined_owned = try std.fmt.allocPrint(self.allocator, "{s}\n\n{s}", .{ msg.content, model_ctx.? });
+                combined_owned = try self.allocator.print("{s}\n\n{s}", .{ msg.content, model_ctx.? });
                 request_content = combined_owned.?;
             } else if (append_copilot_ctx) {
-                combined_owned = try std.fmt.allocPrint(self.allocator, "{s}\n\n{s}", .{ msg.content, copilot_ctx.? });
+                combined_owned = try self.allocator.print("{s}\n\n{s}", .{ msg.content, copilot_ctx.? });
                 request_content = combined_owned.?;
             }
 
@@ -4003,7 +3997,7 @@ pub const Session = struct {
             .tool_host = null,
             .tool_snapshot = null,
             .reply_context = null,
-            .started_ms = std.time.milliTimestamp(),
+            .started_ms = app_io.milliTimestamp(),
         };
         message_initialized = false;
         return req;
@@ -4218,7 +4212,7 @@ pub const Session = struct {
             .tool_host = tool_host,
             .tool_snapshot = tool_snapshot,
             .reply_context = weixin_ctx,
-            .started_ms = std.time.milliTimestamp(),
+            .started_ms = app_io.milliTimestamp(),
             .subagent_profile = subagent_profile,
         };
         base_url_owned = false;
@@ -4330,7 +4324,7 @@ pub const Session = struct {
     }
 
     pub fn captureHistoryChangeLocked(self: *Session) ?PendingHistoryChange {
-        self.updated_at_ms = std.time.milliTimestamp();
+        self.updated_at_ms = app_io.milliTimestamp();
         const hook = self.history_on_change orelse return null;
         const record = self.toHistoryRecordLocked(self.allocator) catch return null;
         return .{
@@ -4348,18 +4342,16 @@ pub const Session = struct {
         var record_owned = true;
         defer if (record_owned) agent_history.freeOwnedRecord(self.allocator, &record);
 
-        const checkpoint_ms = std.time.milliTimestamp();
+        const checkpoint_ms = app_io.milliTimestamp();
         const checkpoint_counter = session_identity.next();
-        const checkpoint_id = std.fmt.allocPrint(
-            self.allocator,
+        const checkpoint_id = self.allocator.print(
             "{s}-model-switch-{d}-{d}",
             .{ self.sessionId(), checkpoint_ms, checkpoint_counter },
         ) catch return null;
         self.allocator.free(record.session_id);
         record.session_id = checkpoint_id;
 
-        const checkpoint_title = std.fmt.allocPrint(
-            self.allocator,
+        const checkpoint_title = self.allocator.print(
             "{s} (checkpoint before switching from {s})",
             .{ self.title(), from_model },
         ) catch return null;
@@ -4384,7 +4376,7 @@ pub const Session = struct {
     fn assignSessionId(self: *Session) void {
         const counter = session_identity.next();
         self.agent_instance_id = counter;
-        const text = std.fmt.bufPrint(&self.session_id_buf, "session-{d}-{d}", .{ std.time.milliTimestamp(), counter }) catch {
+        const text = std.mem.print(&self.session_id_buf, "session-{d}-{d}", .{ app_io.milliTimestamp(), counter }) catch {
             self.copySessionId("session");
             return;
         };
@@ -4451,7 +4443,7 @@ pub const Session = struct {
 fn appendToolCatalogDigest(allocator: std.mem.Allocator, base: []u8) []u8 {
     const digest = composeToolCatalogDigest(allocator) orelse return base;
     defer allocator.free(digest);
-    const joined = std.fmt.allocPrint(allocator, "{s}\n\n{s}", .{ base, digest }) catch return base;
+    const joined = allocator.print("{s}\n\n{s}", .{ base, digest }) catch return base;
     allocator.free(base);
     return joined;
 }
@@ -4463,7 +4455,7 @@ fn composeToolCatalogDigest(allocator: std.mem.Allocator) ?[]u8 {
     const skills_part = ai_chat_skills.skillsDigest(allocator) catch null;
     defer if (skills_part) |p| allocator.free(p);
     if (mcp_part == null and skills_part == null) return null;
-    return std.fmt.allocPrint(allocator, "{s}{s}{s}", .{
+    return allocator.print("{s}{s}{s}", .{
         if (mcp_part) |p| p else "",
         if (mcp_part != null and skills_part != null) "\n" else "",
         if (skills_part) |p| p else "",
@@ -4482,7 +4474,7 @@ fn composeSystemPromptWithMemory(
     const block = agent_memory.buildInjectionBlock(allocator, working_dir) catch return allocator.dupe(u8, base);
     defer allocator.free(block);
     if (block.len == 0) return allocator.dupe(u8, base);
-    return std.fmt.allocPrint(allocator, "{s}\n\n{s}", .{ base, block });
+    return allocator.print("{s}\n\n{s}", .{ base, block });
 }
 
 pub fn allocUsageFooter(allocator: std.mem.Allocator, timing: turn_stats.Timing, usage: ?ApiUsage) !?[]u8 {
@@ -4684,7 +4676,7 @@ pub fn applySummaryResult(session: *Session, summary: []const u8, boundary: usiz
         .is_context_summary = true,
         .content_collapsed = true,
         .persist_to_history = true,
-        .ts_ms = std.time.milliTimestamp(),
+        .ts_ms = app_io.milliTimestamp(),
     }) catch {
         allocator.free(content);
         session.setStatusLocked("Ready");
@@ -4842,8 +4834,7 @@ fn setWriteContext(request: *ChatRequest, surface_id: []const u8) void {
 // ai_chat_request.executeToolCall so the write-back is handled there.
 fn wslSessionExecTool(request: *ChatRequest, surface_id: []const u8, command: []const u8, timeout_ms: u32) ![]u8 {
     _ = surface_id;
-    const args_json = try std.fmt.allocPrint(
-        request.allocator,
+    const args_json = try request.allocator.print(
         "{{\"surface_id\":\"{s}\",\"command\":\"{s}\",\"timeout_ms\":{d}}}",
         .{ request.write_context_surface_id[0..request.write_context_surface_id_len], command, timeout_ms },
     );
@@ -5245,12 +5236,12 @@ test "ai chat dollar skill suggestions filter and enter completes with trailing 
     // so a fixed path raced with another shard's deleteTree.
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.makePath("skills/pdf");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "skills/pdf");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "skills/pdf/SKILL.md",
         .data = "---\nname: pdf\ndescription: Work with PDF files.\n---\n# PDF\n",
     });
-    const skills_root = try tmp.dir.realpathAlloc(allocator, "skills");
+    const skills_root = try tmp.dir.realPathFileAlloc(app_io.io(), "skills", allocator);
     defer allocator.free(skills_root);
 
     const session = try Session.init(
@@ -5668,7 +5659,6 @@ test "ai_chat: loading history record cleans up partial message clone on allocat
             if (!failing_allocator.has_induced_failure) break;
         } else |err| switch (err) {
             error.OutOfMemory => saw_oom = true,
-            else => return err,
         }
     }
 
@@ -5717,7 +5707,6 @@ test "ai_chat: serializing history record cleans up partial message clone on all
             if (!failing_allocator.has_induced_failure) break;
         } else |err| switch (err) {
             error.OutOfMemory => saw_oom = true,
-            else => return err,
         }
     }
 
@@ -6203,7 +6192,7 @@ test "ai chat parses Responses API output text tool calls and usage" {
 
 test "ai chat completion status stays compact while usage is message footer" {
     var session = Session{ .allocator = std.testing.allocator };
-    session.setCompletionStatusLocked(.{ .started_ms = std.time.milliTimestamp() - 2300, .finished_ms = std.time.milliTimestamp() }, .{
+    session.setCompletionStatusLocked(.{ .started_ms = app_io.milliTimestamp() - 2300, .finished_ms = app_io.milliTimestamp() }, .{
         .prompt_tokens = 12,
         .completion_tokens = 34,
         .total_tokens = 46,
@@ -7387,7 +7376,6 @@ test "ai chat request setup cleans scalar fields on allocation failure" {
             if (!failing_allocator.has_induced_failure) break;
         } else |err| switch (err) {
             error.OutOfMemory => saw_oom = true,
-            else => return err,
         }
     }
 
@@ -7451,7 +7439,7 @@ test "runLoopCommandLocked creates, lists, and stops a loop task" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);
@@ -7487,7 +7475,7 @@ test "copilot loop command lists and stops tasks from other sessions" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(a, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir_path);
     const path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
     defer a.free(path);
@@ -7601,7 +7589,7 @@ test "composeSystemPromptWithMemory appends the index block when enabled" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const dirs_mod = @import("../../platform/dirs.zig");
     dirs_mod.setTestConfigDirForCurrentThread(root);

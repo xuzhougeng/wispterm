@@ -1,4 +1,5 @@
 //! Agent knowledge tool runtime adapters.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ai_chat_skills = @import("../assistant/conversation/skills.zig");
 const skill_registry = @import("../skill/registry.zig");
@@ -12,11 +13,11 @@ pub fn skillInfo(allocator: std.mem.Allocator, skill_name: []const u8) ![]u8 {
 
 pub fn skillInfoFromRoots(allocator: std.mem.Allocator, skill_name: []const u8, root_paths: []const []const u8) ![]u8 {
     var snapshot = ai_chat_skills.loadSkillSnapshotFromRoots(allocator, skill_name, root_paths) catch |err| switch (err) {
-        skill_registry.LookupError.SkillNotFound => return std.fmt.allocPrint(allocator, "Skill not found: {s}", .{skill_name}),
-        skill_registry.LookupError.DuplicateSkillName => return std.fmt.allocPrint(allocator, "Duplicate skill name: {s}", .{skill_name}),
-        skill_registry.LookupError.InvalidSkillMarkdown => return std.fmt.allocPrint(allocator, "Invalid SKILL.md for skill: {s}", .{skill_name}),
-        skill_registry.LookupError.SkillTooLarge => return std.fmt.allocPrint(allocator, "SKILL.md too large for skill: {s}", .{skill_name}),
-        else => |e| return std.fmt.allocPrint(allocator, "Failed to load skill {s}: {}", .{ skill_name, e }),
+        skill_registry.LookupError.SkillNotFound => return allocator.print("Skill not found: {s}", .{skill_name}),
+        skill_registry.LookupError.DuplicateSkillName => return allocator.print("Duplicate skill name: {s}", .{skill_name}),
+        skill_registry.LookupError.InvalidSkillMarkdown => return allocator.print("Invalid SKILL.md for skill: {s}", .{skill_name}),
+        skill_registry.LookupError.SkillTooLarge => return allocator.print("SKILL.md too large for skill: {s}", .{skill_name}),
+        else => |e| return allocator.print("Failed to load skill {s}: {}", .{ skill_name, e }),
     };
     defer snapshot.deinit(allocator);
     return allocator.dupe(u8, snapshot.content);
@@ -43,13 +44,13 @@ test "skill_info loads from explicit root paths" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("bin/skills/web");
-    try tmp.dir.writeFile(.{
+    try tmp.dir.createDirPath(app_io.io(), "bin/skills/web");
+    try tmp.dir.writeFile(app_io.io(), .{
         .sub_path = "bin/skills/web/SKILL.md",
         .data = "---\nname: web\ndescription: Browse pages.\n---\n# Web Skill\n",
     });
 
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
     const cwd_skills_root = try std.fs.path.join(allocator, &.{ root, "cwd", "skills" });
     defer allocator.free(cwd_skills_root);

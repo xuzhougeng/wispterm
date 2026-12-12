@@ -1,5 +1,6 @@
 //! Skill Center action/input and async operation glue for AppWindow.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ai_chat = @import("../assistant/conversation/session.zig");
 const ai_chat_request = @import("../assistant/conversation/request.zig");
@@ -336,8 +337,8 @@ fn downloadSelectedSkillsToLibrary(
     const tmp_dir = std.fs.path.join(allocator, &.{ lib_dir, ".install-tmp" }) catch
         return .{ .installed = 0, .overwritten = 0, .failed = entries.len };
     defer allocator.free(tmp_dir);
-    std.fs.deleteTreeAbsolute(tmp_dir) catch {};
-    defer std.fs.deleteTreeAbsolute(tmp_dir) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), tmp_dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), tmp_dir) catch {};
 
     for (entries) |entry| {
         // Defense-in-depth: never let a downloaded skill name escape the library dir.
@@ -389,14 +390,14 @@ fn downloadSelectedSkillsToLibrary(
         defer allocator.free(staged);
 
         const existed = blk: {
-            std.fs.accessAbsolute(final, .{}) catch break :blk false;
+            std.Io.Dir.accessAbsolute(app_io.io(), final, .{}) catch break :blk false;
             break :blk true;
         };
-        std.fs.deleteTreeAbsolute(final) catch {
+        std.Io.Dir.cwd().deleteTree(app_io.io(), final) catch {
             failed += 1;
             continue;
         };
-        std.fs.renameAbsolute(staged, final) catch {
+        std.Io.Dir.renameAbsolute(staged, final, app_io.io()) catch {
             failed += 1;
             continue;
         };
@@ -597,7 +598,7 @@ fn skillCenterAddMachine(allocator: std.mem.Allocator, labels: *std.ArrayListUnm
         };
         // Explicit per-append cleanup: once an item is in its list, the outer
         // (buildPicker) errdefer owns it — a per-item errdefer would double-free.
-        const label = try std.fmt.allocPrint(allocator, "{s} · {s}", .{ machine_label, sw_label });
+        const label = try allocator.print("{s} · {s}", .{ machine_label, sw_label });
         labels.append(allocator, label) catch |e| {
             allocator.free(label);
             return e;
@@ -634,7 +635,7 @@ fn skillCenterBuildPicker(allocator: std.mem.Allocator, purpose: skill_center.Pu
         allocator.free(names);
     }
     for (names) |nm| {
-        const id = try std.fmt.allocPrint(allocator, "ssh:{s}", .{nm});
+        const id = try allocator.print("ssh:{s}", .{nm});
         defer allocator.free(id);
         try skillCenterAddMachine(allocator, &labels, &targets, id, nm, false, false);
     }
@@ -765,7 +766,7 @@ pub fn manifestJsonWithEnabled(
     defer parsed.deinit();
     if (parsed.value != .object) return error.InvalidToolManifest;
 
-    const entry = try parsed.value.object.getOrPutValue("enabled", std.json.Value{ .bool = enabled });
+    const entry = try parsed.value.object.getOrPutValue(parsed.arena.allocator(), "enabled", std.json.Value{ .bool = enabled });
     entry.value_ptr.* = std.json.Value{ .bool = enabled };
     return std.json.Stringify.valueAlloc(allocator, parsed.value, .{ .whitespace = .indent_2 });
 }
@@ -787,7 +788,7 @@ fn skillCenterImportErrorSummary(allocator: std.mem.Allocator, err: anyerror) []
         error.ReservedToolName => return allocator.dupe(u8, "Tool import failed: reserved built-in tool names cannot be imported.") catch return &.{},
         else => {},
     }
-    return std.fmt.allocPrint(allocator, "Tool import failed: {}", .{err}) catch allocator.dupe(u8, "Tool import failed") catch return &.{};
+    return allocator.print("Tool import failed: {}", .{err}) catch allocator.dupe(u8, "Tool import failed") catch return &.{};
 }
 
 fn skillCenterCloneToolImportPreview(
@@ -820,16 +821,15 @@ fn skillCenterBinaryPlatformLabel(path: []const u8) []const u8 {
 
 fn skillCenterBinaryFileSize(path: []const u8) !u64 {
     const file = if (std.fs.path.isAbsolute(path))
-        try std.fs.openFileAbsolute(path, .{})
+        try std.Io.Dir.openFileAbsolute(app_io.io(), path, .{})
     else
-        try std.fs.cwd().openFile(path, .{});
-    defer file.close();
-    return (try file.stat()).size;
+        try std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
+    defer file.close(app_io.io());
+    return (try file.stat(app_io.io())).size;
 }
 
 fn skillCenterToolImportConfirmText(allocator: std.mem.Allocator, source_path: []const u8) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "WispTerm will run the selected executable with `--skill` and `--help` to inspect it before import.\n\n" ++
             "Press Enter to continue to the import preview, or Esc to cancel and remove the staged copy.\n\n" ++
             "Selected file:\n{s}\n",
@@ -866,7 +866,7 @@ const ToolImportDraftJob = struct {
             TOOL_IMPORT_DRAFT_SYSTEM_PROMPT,
             job.prompt,
         ) catch |err| {
-            return .{ .tool_import_failed = std.fmt.allocPrint(allocator, "Tool import failed: {}", .{err}) catch return .failed };
+            return .{ .tool_import_failed = allocator.print("Tool import failed: {}", .{err}) catch return .failed };
         };
         defer allocator.free(draft);
 
@@ -877,7 +877,7 @@ const ToolImportDraftJob = struct {
             .sibling_skill = null,
             .ai_draft = draft,
         }) catch |err| {
-            return .{ .tool_import_failed = std.fmt.allocPrint(allocator, "Tool import failed: {}", .{err}) catch return .failed };
+            return .{ .tool_import_failed = allocator.print("Tool import failed: {}", .{err}) catch return .failed };
         };
         const tool_id = allocator.dupe(u8, job.tool_id) catch {
             allocator.free(docs.skill_md);
@@ -1131,7 +1131,7 @@ pub fn skillCenterImportTool(host: Host) bool {
 
     const tools_root = platform_dirs.toolsDir(allocator) catch return false;
     defer allocator.free(tools_root);
-    const staging_name = std.fmt.allocPrint(allocator, ".import-staging-{d}-{s}", .{ std.time.milliTimestamp(), function_name }) catch return false;
+    const staging_name = allocator.print(".import-staging-{d}-{s}", .{ app_io.milliTimestamp(), function_name }) catch return false;
     defer allocator.free(staging_name);
     const staging_root = std.fs.path.join(allocator, &.{ tools_root, staging_name }) catch return false;
     defer allocator.free(staging_root);
@@ -1431,7 +1431,7 @@ pub fn armConfirm(host: Host, allocator: std.mem.Allocator, is_import: bool, tar
     const session = activeSkillCenter() orelse return;
     var msg_buf: [256]u8 = undefined;
     const t = i18n.s();
-    const msg = std.fmt.bufPrint(&msg_buf, "{s} → {s} {s}", .{ name, target.machine_label, t.sc_confirm_suffix }) catch t.sc_confirm_suffix;
+    const msg = std.mem.print(&msg_buf, "{s} → {s} {s}", .{ name, target.machine_label, t.sc_confirm_suffix }) catch t.sc_confirm_suffix;
     // Explicit cleanup (not errdefer): this is a void fn, so errdefer would
     // never fire on the `catch return` paths.
     var tgt = target.clone(allocator) catch return;
@@ -1705,7 +1705,7 @@ pub fn skillCenterPreviewSelected(host: Host) bool {
     if (text) |t| {
         defer allocator.free(t);
         var title_buf: [160]u8 = undefined;
-        const title = std.fmt.bufPrint(&title_buf, "{s} / SKILL.md", .{name_buf[0..name_len]}) catch name_buf[0..name_len];
+        const title = std.mem.print(&title_buf, "{s} / SKILL.md", .{name_buf[0..name_len]}) catch name_buf[0..name_len];
         session.mutex.lock();
         session.model.openTextPreview(title, t) catch {};
         session.mutex.unlock();
@@ -2097,7 +2097,7 @@ fn resolveRemoteSkillRoot(
     const trimmed = std.mem.trim(u8, home, " \t\r\n");
     if (trimmed.len == 0) return null;
     // POSIX remote path → always '/' separators, never std.fs.path.join.
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ trimmed, software.rootRel() }) catch null;
+    return allocator.print("{s}/{s}", .{ trimmed, software.rootRel() }) catch null;
 }
 
 /// Deploy the library skill to a remote target via `scp -r` (no local tar).
@@ -2123,7 +2123,7 @@ fn nativeDeployToRemote(
     defer allocator.free(local_src);
     // Clean absolute remote path for scp (works under both the SFTP-default and
     // legacy protocols); the ssh prep above created exactly this dir.
-    const remote_stage = std.fmt.allocPrint(allocator, "{s}/{s}", .{ abs_root, skill_transfer_cmd.XFER_STAGING }) catch return false;
+    const remote_stage = allocator.print("{s}/{s}", .{ abs_root, skill_transfer_cmd.XFER_STAGING }) catch return false;
     defer allocator.free(remote_stage);
     var spec_buf: [512]u8 = undefined;
     const dst_spec = scp.remoteSpec(&spec_buf, conn, remote_stage);
@@ -2158,15 +2158,15 @@ fn nativeImportFromRemote(
     };
     const staging = std.fs.path.join(allocator, &.{ job.lib_path, skill_transfer_cmd.XFER_STAGING }) catch return false;
     defer allocator.free(staging);
-    std.fs.deleteTreeAbsolute(staging) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), staging) catch {};
     skill_local_fs.ensureDirAbsolute(staging) catch {
         tctx.noteErr("local staging failed");
         return false;
     };
-    defer std.fs.deleteTreeAbsolute(staging) catch {};
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), staging) catch {};
 
     // Clean absolute remote source path for scp (SFTP-default safe).
-    const remote_src = std.fmt.allocPrint(allocator, "{s}/{s}", .{ abs_root, job.name }) catch return false;
+    const remote_src = allocator.print("{s}/{s}", .{ abs_root, job.name }) catch return false;
     defer allocator.free(remote_src);
     var spec_buf: [512]u8 = undefined;
     const src_spec = scp.remoteSpec(&spec_buf, conn, remote_src);
@@ -2180,8 +2180,8 @@ fn nativeImportFromRemote(
     defer allocator.free(staged_skill);
     const final = std.fs.path.join(allocator, &.{ job.lib_path, job.name }) catch return false;
     defer allocator.free(final);
-    std.fs.deleteTreeAbsolute(final) catch {};
-    std.fs.renameAbsolute(staged_skill, final) catch {
+    std.Io.Dir.cwd().deleteTree(app_io.io(), final) catch {};
+    std.Io.Dir.renameAbsolute(staged_skill, final, app_io.io()) catch {
         tctx.noteErr("local install failed");
         return false;
     };

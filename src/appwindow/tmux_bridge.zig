@@ -462,7 +462,7 @@ test "findTabIndexByWindowId scopes tmux windows to the owning controller" {
     t1.tmux_window_id = 5;
     t1.tmux_owner = owner_b_ptr;
 
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &t0;
     tab.g_tabs[1] = &t1;
     tab.g_tab_count = 2;
@@ -508,7 +508,7 @@ test "pruneDetachedPanes drops mappings not referenced by live owned tabs" {
     t.tmux_window_id = 7;
     t.tmux_owner = ownerPtr(bridge);
 
-    tab.g_tabs = .{null} ** tab.MAX_TABS;
+    tab.g_tabs = @splat(null);
     tab.g_tabs[0] = &t;
     tab.g_tab_count = 1;
     active_tab_state.g_active_tab = 0;

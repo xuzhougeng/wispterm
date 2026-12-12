@@ -5,6 +5,7 @@
 //! submits work. Terminal-grid rendering uses the D3D11 resource and pipeline
 //! modules through the existing GPU backend seam.
 
+const winapi = @import("../../../platform/winapi.zig");
 const std = @import("std");
 const windows = std.os.windows;
 const core = @import("../../../platform/dxgi_core.zig");
@@ -274,7 +275,7 @@ const GlTable = @import("GlTable.zig").GlTable;
 
 const AdapterInfo = struct {
     available: bool = false,
-    description: [128]u16 = [_]u16{0} ** 128,
+    description: [128]u16 = @splat(0),
     vendor_id: u32 = 0,
     device_id: u32 = 0,
     sub_sys_id: u32 = 0,
@@ -712,7 +713,7 @@ pub fn waitForFrameSlot() void {
         // The previous frame waited but never presented, so the waitable is
         // still unsignaled: waiting again would block for the whole timeout.
         if (!self.frame_slot.needsWait()) return;
-        windows.WaitForSingleObject(handle, frame_slot.wait_timeout_ms) catch |err| {
+        winapi.wait(handle, frame_slot.wait_timeout_ms) catch |err| {
             switch (err) {
                 error.WaitTimeOut => render_diagnostics.log("gpu-backend=d3d11 frame-latency wait timed out after {}ms", .{frame_slot.wait_timeout_ms}),
                 else => render_diagnostics.log("gpu-backend=d3d11 frame-latency wait failed error={s}", .{@errorName(err)}),
@@ -1025,7 +1026,7 @@ pub fn deinit() void {
 
 test "D3D11 context module exposes the backend lifecycle surface" {
     const init_info = @typeInfo(@TypeOf(initForWindow)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), init_info.params.len);
+    try std.testing.expectEqual(@as(usize, 3), init_info.param_types.len);
     try std.testing.expect(@typeInfo(@TypeOf(resize)).@"fn".return_type.? == bool);
     try std.testing.expect(@typeInfo(@TypeOf(present)).@"fn".return_type.? == PresentError!void);
 }

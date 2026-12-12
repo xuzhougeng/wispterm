@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const Surface = @import("../Surface.zig");
@@ -119,7 +120,7 @@ const Server = struct {
     }
 };
 
-threadlocal var g_servers: [MAX_SERVERS]?Server = [_]?Server{null} ** MAX_SERVERS;
+threadlocal var g_servers: [MAX_SERVERS]?Server = @splat(null);
 threadlocal var g_next_port: u16 = 49152;
 
 pub fn deinit() void {
@@ -200,7 +201,7 @@ fn ensureServerForSurface(allocator: std.mem.Allocator, surface: *Surface, root:
     if (findReusableServerSlot(allocator, surface, root, file_name)) |server_slot| {
         const port = g_servers[server_slot].?.port;
         var port_buf: [16]u8 = undefined;
-        const port_s = std.fmt.bufPrint(&port_buf, "{d}", .{port}) catch "";
+        const port_s = std.mem.print(&port_buf, "{d}", .{port}) catch "";
         preview_diagnostics.debug("html-server", &.{
             .{ .key = "stage", .value = "reuse-server" },
             .{ .key = "launch", .value = @tagName(surface.launch_kind) },
@@ -216,7 +217,7 @@ fn ensureServerForSurface(allocator: std.mem.Allocator, surface: *Surface, root:
     while (attempts < 8) : (attempts += 1) {
         const port = reserveServerPort() orelse return error.ServerUnavailable;
         var port_buf: [16]u8 = undefined;
-        const port_s = std.fmt.bufPrint(&port_buf, "{d}", .{port}) catch "";
+        const port_s = std.mem.print(&port_buf, "{d}", .{port}) catch "";
         preview_diagnostics.debug("html-server", &.{
             .{ .key = "stage", .value = "spawn-attempt" },
             .{ .key = "launch", .value = @tagName(surface.launch_kind) },
@@ -352,7 +353,7 @@ fn spawnReadySsh(allocator: std.mem.Allocator, surface: *Surface, root: []const 
 
 fn spawnLocal(allocator: std.mem.Allocator, root: []const u8, kind: model.ServerKind, port: u16) Error!std.process.Child {
     var port_buf: [16]u8 = undefined;
-    const port_s = std.fmt.bufPrint(&port_buf, "{d}", .{port}) catch return error.PathTooLong;
+    const port_s = std.mem.print(&port_buf, "{d}", .{port}) catch return error.PathTooLong;
     var py2_script: ?[]u8 = null;
     defer if (py2_script) |script| allocator.free(script);
 
@@ -420,13 +421,13 @@ fn spawnLocal(allocator: std.mem.Allocator, root: []const u8, kind: model.Server
         },
     };
 
-    var child = std.process.Child.init(argv, allocator);
-    child.cwd = root;
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Inherit;
-    child.create_no_window = true;
-    child.spawn() catch return error.SpawnFailed;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv };
+    spawn_options.cwd = .{ .path = root };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .inherit;
+    spawn_options.create_no_window = true;
+    const child = std.process.spawn(app_io.io(), spawn_options) catch return error.SpawnFailed;
     return child;
 }
 
@@ -435,36 +436,36 @@ fn spawnWsl(allocator: std.mem.Allocator, root: []const u8, kind: model.ServerKi
     defer allocator.free(command);
 
     const argv = platform_pty_command.wslExecArgv(command);
-    var child = std.process.Child.init(&argv, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Inherit;
-    child.create_no_window = true;
-    child.spawn() catch return error.SpawnFailed;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &argv };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .ignore;
+    spawn_options.stderr = .inherit;
+    spawn_options.create_no_window = true;
+    const child = std.process.spawn(app_io.io(), spawn_options) catch return error.SpawnFailed;
     return child;
 }
 
 fn spawnSsh(allocator: std.mem.Allocator, conn: *const Surface.SshConnection, root: []const u8, kind: model.ServerKind, port: u16) Error!std.process.Child {
     const command = try cdExecCommand(allocator, root, kind, port);
     defer allocator.free(command);
-    return spawnSshCommand(allocator, conn, command, .Ignore, .Inherit) orelse error.SpawnFailed;
+    return spawnSshCommand(allocator, conn, command, .ignore, .inherit) orelse error.SpawnFailed;
 }
 
 fn spawnSshCommand(
     allocator: std.mem.Allocator,
     conn: *const Surface.SshConnection,
     command: []const u8,
-    stdout_behavior: std.process.Child.StdIo,
-    stderr_behavior: std.process.Child.StdIo,
+    stdout_behavior: std.process.SpawnOptions.StdIo,
+    stderr_behavior: std.process.SpawnOptions.StdIo,
 ) ?std.process.Child {
     var askpass_path: ?[]const u8 = null;
     defer if (askpass_path) |path| allocator.free(path);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     defer if (env_map) |*map| map.deinit();
 
     if (conn.usesPasswordAuth()) {
         askpass_path = platform_process.ensureSshAskPassScript(allocator) orelse return null;
-        env_map = std.process.getEnvMap(allocator) catch return null;
+        env_map = app_io.environ().createMap(allocator) catch return null;
         if (env_map) |*map| {
             platform_process.putSshAskPassEnv(map, askpass_path.?, conn.password()) catch return null;
         }
@@ -496,7 +497,7 @@ fn spawnSshCommand(
     if (conn.network_proxy.kind != .none) appendSshOption(&argv_buf, &argc, conn.network_proxy.option());
     var proxy_opt_buf: [288]u8 = undefined;
     if (conn.proxyJump().len > 0) {
-        const opt = std.fmt.bufPrint(&proxy_opt_buf, "ProxyJump={s}", .{conn.proxyJump()}) catch return null;
+        const opt = std.mem.print(&proxy_opt_buf, "ProxyJump={s}", .{conn.proxyJump()}) catch return null;
         appendSshOption(&argv_buf, &argc, opt);
     }
     if (conn.port().len > 0) {
@@ -510,13 +511,13 @@ fn spawnSshCommand(
     argv_buf[argc] = command;
     argc += 1;
 
-    var child = std.process.Child.init(argv_buf[0..argc], allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = stdout_behavior;
-    child.stderr_behavior = stderr_behavior;
-    child.create_no_window = true;
-    if (env_map) |*map| child.env_map = map;
-    child.spawn() catch return null;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = argv_buf[0..argc] };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = stdout_behavior;
+    spawn_options.stderr = stderr_behavior;
+    spawn_options.create_no_window = true;
+    if (env_map) |*map| spawn_options.environ_map = map;
+    const child = std.process.spawn(app_io.io(), spawn_options) catch return null;
     return child;
 }
 
@@ -525,34 +526,33 @@ fn cdExecCommand(allocator: std.mem.Allocator, root: []const u8, kind: model.Ser
     const root_expr = platform_remote_file.shellPathExpr(&root_buf, root) orelse return error.PathTooLong;
     const command = serverCommandForKindAlloc(allocator, kind, port) catch return error.OutOfMemory;
     defer allocator.free(command);
-    return std.fmt.allocPrint(allocator, "cd {s} && exec {s}", .{ root_expr, command }) catch error.OutOfMemory;
+    return allocator.print("cd {s} && exec {s}", .{ root_expr, command }) catch error.OutOfMemory;
 }
 
 fn serverCommandForKindAlloc(allocator: std.mem.Allocator, kind: model.ServerKind, port: u16) ![]u8 {
     return switch (kind) {
-        .python3 => std.fmt.allocPrint(allocator, "python3 -m http.server {d} --bind 127.0.0.1", .{port}),
-        .py_launcher_python3 => std.fmt.allocPrint(allocator, "py -3 -m http.server {d} --bind 127.0.0.1", .{port}),
-        .python3_via_python => std.fmt.allocPrint(allocator, "python -m http.server {d} --bind 127.0.0.1", .{port}),
+        .python3 => allocator.print("python3 -m http.server {d} --bind 127.0.0.1", .{port}),
+        .py_launcher_python3 => allocator.print("py -3 -m http.server {d} --bind 127.0.0.1", .{port}),
+        .python3_via_python => allocator.print("python -m http.server {d} --bind 127.0.0.1", .{port}),
         .python2 => python2ShellCommandAlloc(allocator, "python2", port),
         .python2_via_python => python2ShellCommandAlloc(allocator, "python", port),
         .node_inline => blk: {
             const source = try shellQuoteAlloc(allocator, NODE_SERVER_SOURCE);
             defer allocator.free(source);
-            break :blk try std.fmt.allocPrint(allocator, "node -e {s} {d}", .{ source, port });
+            break :blk try allocator.print("node -e {s} {d}", .{ source, port });
         },
-        .npx_http_server => std.fmt.allocPrint(allocator, "npx --no-install http-server . -a 127.0.0.1 -p {d}", .{port}),
+        .npx_http_server => allocator.print("npx --no-install http-server . -a 127.0.0.1 -p {d}", .{port}),
     };
 }
 
 fn python2ShellCommandAlloc(allocator: std.mem.Allocator, executable: []const u8, port: u16) ![]u8 {
     const script = try python2CommandAlloc(allocator, port);
     defer allocator.free(script);
-    return std.fmt.allocPrint(allocator, "{s} -c \"{s}\"", .{ executable, script });
+    return allocator.print("{s} -c \"{s}\"", .{ executable, script });
 }
 
 fn python2CommandAlloc(allocator: std.mem.Allocator, port: u16) ![]u8 {
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "import SimpleHTTPServer,SocketServer; Handler=SimpleHTTPServer.SimpleHTTPRequestHandler; SocketServer.TCPServer.allow_reuse_address=True; httpd=SocketServer.TCPServer(('127.0.0.1', {d}), Handler); httpd.serve_forever()",
         .{port},
     );
@@ -568,22 +568,22 @@ fn serverProbeScript() []const u8 {
 }
 
 fn probeLocalPosix(allocator: std.mem.Allocator) ?model.ServerKind {
-    var child = std.process.Child.init(&.{ "sh", "-lc", serverProbeScript() }, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Ignore;
-    child.create_no_window = true;
-    child.spawn() catch return null;
+    var spawn_options: std.process.SpawnOptions = .{ .argv = &.{ "sh", "-lc", serverProbeScript() } };
+    spawn_options.stdin = .ignore;
+    spawn_options.stdout = .pipe;
+    spawn_options.stderr = .ignore;
+    spawn_options.create_no_window = true;
+    var child = std.process.spawn(app_io.io(), spawn_options) catch return null;
     const stdout = child.stdout orelse {
-        _ = child.wait() catch {};
+        _ = child.wait(app_io.io()) catch {};
         return null;
     };
-    const output = stdout.readToEndAlloc(allocator, 4096) catch {
-        _ = child.wait() catch {};
+    const output = app_io.readToEndAlloc(stdout, allocator, 4096) catch {
+        _ = child.wait(app_io.io()) catch {};
         return null;
     };
     defer allocator.free(output);
-    const term = child.wait() catch return null;
+    const term = child.wait(app_io.io()) catch return null;
     if (!termOk(term)) return null;
     return probeOutputToKind(output);
 }
@@ -635,21 +635,21 @@ fn shellQuoteAlloc(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
 }
 
 fn waitForLocalPortReady(allocator: std.mem.Allocator, port: u16, child: *std.process.Child) bool {
-    const deadline = std.time.milliTimestamp() + READY_TIMEOUT_MS;
-    while (std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + READY_TIMEOUT_MS;
+    while (app_io.milliTimestamp() < deadline) {
         if (canConnectToLocalPort(allocator, "127.0.0.1", port)) return true;
         if (childHasExited(child)) return false;
-        std.Thread.sleep(READY_POLL_NS);
+        app_io.sleep(READY_POLL_NS);
     }
     return false;
 }
 
 fn waitForRemotePortReady(allocator: std.mem.Allocator, conn: *const Surface.SshConnection, kind: model.ServerKind, port: u16, file_name: []const u8, child: *std.process.Child) bool {
-    const deadline = std.time.milliTimestamp() + READY_TIMEOUT_MS;
-    while (std.time.milliTimestamp() < deadline) {
+    const deadline = app_io.milliTimestamp() + READY_TIMEOUT_MS;
+    while (app_io.milliTimestamp() < deadline) {
         if (remotePortReadyOnce(allocator, conn, kind, port, file_name)) return true;
         if (childHasExited(child)) return false;
-        std.Thread.sleep(READY_POLL_NS);
+        app_io.sleep(READY_POLL_NS);
     }
     return false;
 }
@@ -657,8 +657,8 @@ fn waitForRemotePortReady(allocator: std.mem.Allocator, conn: *const Surface.Ssh
 fn remotePortReadyOnce(allocator: std.mem.Allocator, conn: *const Surface.SshConnection, kind: model.ServerKind, port: u16, file_name: []const u8) bool {
     const command = remoteReadyCommandAlloc(allocator, kind, port, file_name) catch return false;
     defer allocator.free(command);
-    var child = spawnSshCommand(allocator, conn, command, .Ignore, .Ignore) orelse return false;
-    const term = child.wait() catch return false;
+    var child = spawnSshCommand(allocator, conn, command, .ignore, .ignore) orelse return false;
+    const term = child.wait(app_io.io()) catch return false;
     return termOk(term);
 }
 
@@ -676,8 +676,7 @@ fn remoteReadyCommandAlloc(allocator: std.mem.Allocator, kind: model.ServerKind,
 fn pythonReadyCommandAlloc(allocator: std.mem.Allocator, executable: []const u8, port: u16, file_name: []const u8) ![]u8 {
     const encoded = try model.percentEncodeSegment(allocator, file_name);
     defer allocator.free(encoded);
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "{s} - <<'PY'\nimport socket, sys\ntry:\n    s=socket.socket()\n    s.settimeout(1)\n    s.connect(('127.0.0.1', {d}))\n    s.sendall(b'GET /{s} HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n')\n    data=b''\n    while len(data) < 512:\n        chunk=s.recv(512-len(data))\n        if not chunk:\n            break\n        data += chunk\n    s.close()\n    status=data.split(b'\\r\\n',1)[0].split(b'\\n',1)[0]\n    sys.exit(0 if status.startswith(b'HTTP/') and b' 200 ' in status else 1)\nexcept Exception:\n    sys.exit(1)\nPY",
         .{ executable, port, encoded },
     );
@@ -686,8 +685,7 @@ fn pythonReadyCommandAlloc(allocator: std.mem.Allocator, executable: []const u8,
 fn nodeReadyCommandAlloc(allocator: std.mem.Allocator, port: u16, file_name: []const u8) ![]u8 {
     const encoded = try model.percentEncodeSegment(allocator, file_name);
     defer allocator.free(encoded);
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "node -e \"var http=require('http');var req=http.get({{host:'127.0.0.1',port:{d},path:'/{s}',timeout:1000}},function(res){{process.exit(res.statusCode===200?0:1)}});req.on('timeout',function(){{req.destroy();process.exit(1)}});req.on('error',function(){{process.exit(1)}});\"",
         .{ port, encoded },
     );
@@ -695,20 +693,20 @@ fn nodeReadyCommandAlloc(allocator: std.mem.Allocator, port: u16, file_name: []c
 
 fn canConnectToLocalPort(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) bool {
     if (std.mem.eql(u8, local_host, "127.0.0.1") or std.mem.eql(u8, local_host, "localhost")) {
-        const address = std.net.Address.parseIp4("127.0.0.1", local_port) catch return false;
-        var stream = std.net.tcpConnectToAddress(address) catch {
+        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", local_port) catch return false;
+        var stream = address.connect(app_io.io(), .{ .mode = .stream }) catch {
             if (!std.mem.eql(u8, local_host, "localhost")) return false;
             return canConnectToLocalHostName(allocator, local_host, local_port);
         };
-        stream.close();
+        stream.close(app_io.io());
         return true;
     }
     return canConnectToLocalHostName(allocator, local_host, local_port);
 }
 
-fn canConnectToLocalHostName(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) bool {
-    var stream = std.net.tcpConnectToHost(allocator, local_host, local_port) catch return false;
-    stream.close();
+fn canConnectToLocalHostName(_: std.mem.Allocator, local_host: []const u8, local_port: u16) bool {
+    var stream = app_io.connectTcp(local_host, local_port) catch return false;
+    stream.close(app_io.io());
     return true;
 }
 
@@ -721,9 +719,9 @@ fn stopServer(slot: *?Server) void {
 
 fn stopChild(child: *std.process.Child) void {
     if (childHasExited(child)) {
-        _ = child.wait() catch {};
+        platform_process.finishReapedChild(child);
     } else {
-        _ = child.kill() catch {};
+        child.kill(app_io.io());
     }
 }
 
@@ -749,10 +747,9 @@ fn surfaceIdsEqual(a: *const [16]u8, b: *const [16]u8) bool {
 }
 
 fn childHasExited(child: *std.process.Child) bool {
-    return switch (platform_process.childExited(child.id, 0)) {
+    return switch (platform_process.childExited(child.id.?, 0)) {
         .running => false,
         .exited, .gone => {
-            if (builtin.os.tag != .windows) child.term = .{ .Unknown = 0 };
             return true;
         },
     };
@@ -776,17 +773,17 @@ fn reserveServerPort() ?u16 {
 }
 
 fn reserveLocalPort() ?u16 {
-    const address = std.net.Address.parseIp4("127.0.0.1", 0) catch return null;
-    var server = address.listen(.{}) catch return null;
-    const port = server.listen_address.getPort();
-    server.deinit();
+    const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", 0) catch return null;
+    var server = address.listen(app_io.io(), .{}) catch return null;
+    const port = server.socket.address.getPort();
+    server.deinit(app_io.io());
     return if (port == 0) null else port;
 }
 
 fn isLocalPortAvailable(port: u16) bool {
-    const address = std.net.Address.parseIp4("127.0.0.1", port) catch return false;
-    var server = address.listen(.{}) catch return false;
-    server.deinit();
+    const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch return false;
+    var server = address.listen(app_io.io(), .{}) catch return false;
+    server.deinit(app_io.io());
     return true;
 }
 
@@ -833,27 +830,27 @@ fn appendSshOption(argv_buf: *[48][]const u8, argc: *usize, option: []const u8) 
 
 fn termOk(term: std.process.Child.Term) bool {
     return switch (term) {
-        .Exited => |code| code == 0,
+        .exited => |code| code == 0,
         else => false,
     };
 }
 
 test "html_server: public open API shape stays stable" {
     const info = @typeInfo(@TypeOf(openForSurface)).@"fn";
-    try std.testing.expectEqual(@as(usize, 4), info.params.len);
+    try std.testing.expectEqual(@as(usize, 4), info.param_types.len);
     try std.testing.expect(info.return_type.? == OpenResult);
 }
 
 test "html_server: public stop API shape stays stable" {
     const info = @typeInfo(@TypeOf(stopAll)).@"fn";
-    try std.testing.expectEqual(@as(usize, 0), info.params.len);
+    try std.testing.expectEqual(@as(usize, 0), info.param_types.len);
     try std.testing.expect(info.return_type.? == void);
 }
 
 test "html_server: public surface stop API shape stays stable" {
     const info = @typeInfo(@TypeOf(stopForSurfaceId)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), info.params.len);
-    try std.testing.expect(info.params[0].type.? == *const [16]u8);
+    try std.testing.expectEqual(@as(usize, 1), info.param_types.len);
+    try std.testing.expect(info.param_types[0].? == *const [16]u8);
     try std.testing.expect(info.return_type.? == void);
 }
 
@@ -864,7 +861,7 @@ test "html_server: stale server cleanup keeps the current slot" {
 }
 
 test "html_server: surface ownership compares the full source id" {
-    var first = [_]u8{0} ** 16;
+    var first = @as([16]u8, @splat(0));
     var second = first;
     second[15] = 1;
 

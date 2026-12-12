@@ -271,26 +271,26 @@ test "browser_panel_stub: visible only on owning active tab" {
 
 test "browser_panel_stub: public parent handle API uses window backend handle" {
     const open_info = @typeInfo(@TypeOf(open)).@"fn";
-    try std.testing.expect(open_info.params[0].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(open_info.param_types[0].? == ?window_backend.NativeHandle);
 
     const open_surface_info = @typeInfo(@TypeOf(openForSurface)).@"fn";
-    try std.testing.expect(open_surface_info.params[1].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(open_surface_info.param_types[1].? == ?window_backend.NativeHandle);
 
     const toggle_info = @typeInfo(@TypeOf(toggle)).@"fn";
-    try std.testing.expect(toggle_info.params[0].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(toggle_info.param_types[0].? == ?window_backend.NativeHandle);
 
     const sync_info = @typeInfo(@TypeOf(sync)).@"fn";
-    try std.testing.expect(sync_info.params[0].type.? == window_backend.NativeHandle);
+    try std.testing.expect(sync_info.param_types[0].? == window_backend.NativeHandle);
 
     const submit_info = @typeInfo(@TypeOf(submitUrlBar)).@"fn";
-    try std.testing.expect(submit_info.params[1].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(submit_info.param_types[1].? == ?window_backend.NativeHandle);
 
     const open_jupyter_info = @typeInfo(@TypeOf(openJupyterForSurface)).@"fn";
-    try std.testing.expect(open_jupyter_info.params[1].type.? == ?window_backend.NativeHandle);
+    try std.testing.expect(open_jupyter_info.param_types[1].? == ?window_backend.NativeHandle);
     try std.testing.expect(open_jupyter_info.return_type.? == bool);
 
     const set_mode_info = @typeInfo(@TypeOf(setDisplayMode)).@"fn";
-    try std.testing.expect(set_mode_info.params[0].type.? == DisplayMode);
+    try std.testing.expect(set_mode_info.param_types[0].? == DisplayMode);
 
     const display_mode_info = @typeInfo(@TypeOf(displayMode)).@"fn";
     try std.testing.expect(display_mode_info.return_type.? == DisplayMode);

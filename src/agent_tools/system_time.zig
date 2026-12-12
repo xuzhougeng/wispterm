@@ -1,5 +1,6 @@
 //! Read the host clock only when the model asks. Keeping this out of the
 //! system prompt preserves the stable request prefix for provider caching.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ai_types = @import("../terminal_agents/sessions/types.zig");
 const local_time = @import("../terminal_agents/sessions/time.zig");
@@ -7,7 +8,7 @@ const local_time = @import("../terminal_agents/sessions/time.zig");
 const SECONDS_PER_DAY: i64 = 86_400;
 
 pub fn now(allocator: std.mem.Allocator) ![]u8 {
-    return format(allocator, std.time.milliTimestamp(), local_time.localOffsetSeconds());
+    return format(allocator, app_io.milliTimestamp(), local_time.localOffsetSeconds());
 }
 
 fn format(allocator: std.mem.Allocator, now_ms: i64, offset_seconds: i32) ![]u8 {
@@ -16,8 +17,7 @@ fn format(allocator: std.mem.Allocator, now_ms: i64, offset_seconds: i32) ![]u8 
     const date = ai_types.dateKeyFromMs(now_ms, offset_seconds);
     const offset_minutes: i32 = @divTrunc(offset_seconds, 60);
     const offset_abs: u32 = @abs(offset_minutes);
-    return std.fmt.allocPrint(
-        allocator,
+    return allocator.print(
         "Current local system time: {d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} UTC{c}{d:0>2}:{d:0>2} (Unix ms: {d}).",
         .{
             date / 10000,

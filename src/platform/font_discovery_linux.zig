@@ -66,7 +66,7 @@ pub const FontDiscovery = struct {
         _ = self;
         _ = style;
         const pat = fc.FcPatternCreate() orelse return null;
-        const family_z = try std.heap.c_allocator.dupeZ(u8, family_name);
+        const family_z = try std.heap.c_allocator.dupeSentinel(u8, family_name, 0);
         defer std.heap.c_allocator.free(family_z);
         _ = fc.FcPatternAddString(pat, fc.FC_FAMILY, @ptrCast(family_z.ptr));
         // Secondary family: if the configured family is not installed, fontconfig
@@ -77,7 +77,7 @@ pub const FontDiscovery = struct {
         // configs; a secondary family is the reliable lever.)
         const mono_fallback: [:0]const u8 = "monospace";
         _ = fc.FcPatternAddString(pat, fc.FC_FAMILY, @ptrCast(mono_fallback.ptr));
-        _ = fc.FcPatternAddInteger(pat, fc.FC_WEIGHT, fcw.fcWeight(@intCast(@intFromEnum(weight))));
+        _ = fc.FcPatternAddInteger(pat, fc.FC_WEIGHT, fcw.fcWeight(@intCast(@backingInt(weight))));
         _ = fc.FcConfigSubstitute(null, pat, fc.FcMatchPattern);
         fc.FcDefaultSubstitute(pat);
         var res: fc.FcResult = undefined;
@@ -214,7 +214,7 @@ pub fn fontFilePathAlloc(allocator: std.mem.Allocator, font: *FallbackFont) ?Fon
     const file_ptr = file orelse return null;
     var idx: c_int = 0;
     _ = fc.FcPatternGetInteger(font.handle, fc.FC_INDEX, 0, &idx);
-    const path = allocator.dupeZ(u8, std.mem.span(@as([*:0]const u8, @ptrCast(file_ptr)))) catch return null;
+    const path = allocator.dupeSentinel(u8, std.mem.span(@as([*:0]const u8, @ptrCast(file_ptr))), 0) catch return null;
     return .{
         .path = path,
         .face_index = @intCast(@max(@as(c_int, 0), idx)),

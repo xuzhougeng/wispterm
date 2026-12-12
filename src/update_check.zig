@@ -1,3 +1,4 @@
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_update_package = @import("platform/update_package.zig");
@@ -232,17 +233,17 @@ pub fn evaluateReleaseForPackage(current_version: []const u8, release: ReleaseIn
 
 pub fn formatStatusMessage(buf: []u8, result: CheckResult) ![]const u8 {
     return switch (result.state) {
-        .idle => std.fmt.bufPrint(buf, "", .{}),
-        .checking => std.fmt.bufPrint(buf, "Checking for updates...", .{}),
-        .up_to_date => std.fmt.bufPrint(buf, "WispTerm is up to date", .{}),
-        .update_available => std.fmt.bufPrint(buf, "Update available: {s}", .{result.latest_version}),
-        .downloading => std.fmt.bufPrint(buf, "Downloading update...", .{}),
-        .downloaded => std.fmt.bufPrint(buf, "Saved to Downloads - unzip to update", .{}),
-        .download_failed => std.fmt.bufPrint(buf, "Update download failed", .{}),
+        .idle => std.mem.print(buf, "", .{}),
+        .checking => std.mem.print(buf, "Checking for updates...", .{}),
+        .up_to_date => std.mem.print(buf, "WispTerm is up to date", .{}),
+        .update_available => std.mem.print(buf, "Update available: {s}", .{result.latest_version}),
+        .downloading => std.mem.print(buf, "Downloading update...", .{}),
+        .downloaded => std.mem.print(buf, "Saved to Downloads - unzip to update", .{}),
+        .download_failed => std.mem.print(buf, "Update download failed", .{}),
         .failed => if (result.latest_version.len > 0 and result.release_url.len > 0)
-            std.fmt.bufPrint(buf, "Manual update available: {s}", .{result.latest_version})
+            std.mem.print(buf, "Manual update available: {s}", .{result.latest_version})
         else
-            std.fmt.bufPrint(buf, "Update check failed", .{}),
+            std.mem.print(buf, "Update check failed", .{}),
     };
 }
 
@@ -281,6 +282,7 @@ pub fn fetchLatestReleaseForPackage(
     buffers: CheckResultBuffers,
 ) CheckResult {
     var client: std.http.Client = .{
+        .io = app_io.io(),
         .allocator = allocator,
         .write_buffer_size = 16 * 1024,
     };
@@ -450,7 +452,7 @@ test "update_check: selects supported Windows portable assets" {
     const compat_name = try platform_update_package.assetName(tag_name, compat_package, &compat_name_buf);
     const opengl_name = try platform_update_package.assetName(tag_name, opengl_package, &opengl_name_buf);
 
-    const json = try std.fmt.allocPrint(std.testing.allocator,
+    const json = try std.testing.allocator.print(
         \\{{
         \\  "tag_name":"{s}",
         \\  "html_url":"https://github.com/xuzhougeng/wispterm/releases/tag/{s}",

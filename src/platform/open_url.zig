@@ -51,9 +51,9 @@ test "platform open url API accepts a typed request without a native window hand
 
     try std.testing.expectEqual(Kind.html, request.kind);
     try std.testing.expectEqualStrings("https://example.test", request.url);
-    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(open)).@"fn".params.len);
-    try std.testing.expect(@typeInfo(@TypeOf(open)).@"fn".params[0].type.? == std.mem.Allocator);
-    try std.testing.expect(@typeInfo(@TypeOf(open)).@"fn".params[1].type.? == Request);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(@TypeOf(open)).@"fn".param_types.len);
+    try std.testing.expect(@typeInfo(@TypeOf(open)).@"fn".param_types[0].? == std.mem.Allocator);
+    try std.testing.expect(@typeInfo(@TypeOf(open)).@"fn".param_types[1].? == Request);
     try std.testing.expect(@typeInfo(@TypeOf(open)).@"fn".return_type.? == bool);
 }
 

@@ -152,8 +152,8 @@ fn startupShortcutKeys(entry: StartupShortcut, buf: []u8) []const u8 {
         return entry.keys;
     }
 
-    var stream = std.io.fixedBufferStream(buf);
-    const writer = stream.writer();
+    var stream = std.Io.Writer.fixed(buf);
+    const writer = &stream;
     const ok = switch (entry.kind) {
         .literal => true,
         .action => writeActionShortcut(writer, entry.first.?) catch false,
@@ -174,7 +174,7 @@ fn startupShortcutKeys(entry: StartupShortcut, buf: []u8) []const u8 {
             break :blk true;
         },
     };
-    return if (ok) stream.getWritten() else i18n.s().shortcuts_unbound;
+    return if (ok) stream.buffered() else i18n.s().shortcuts_unbound;
 }
 
 /// Render a centered startup overlay listing common keyboard shortcuts.

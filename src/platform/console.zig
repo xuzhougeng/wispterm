@@ -35,7 +35,7 @@ pub fn consoleAttachMode(os_tag: std.Target.Os.Tag) ConsoleAttachMode {
 }
 
 test "platform console exposes CLI console preparation API" {
-    try std.testing.expectEqual(@as(usize, 0), @typeInfo(@TypeOf(prepareCliConsole)).@"fn".params.len);
+    try std.testing.expectEqual(@as(usize, 0), @typeInfo(@TypeOf(prepareCliConsole)).@"fn".param_types.len);
     try std.testing.expect(@typeInfo(@TypeOf(prepareCliConsole)).@"fn".return_type.? == void);
     try std.testing.expectEqual(ConsoleAttachMode.parent_process, consoleAttachMode(.windows));
     try std.testing.expectEqual(ConsoleAttachMode.none, consoleAttachMode(.linux));

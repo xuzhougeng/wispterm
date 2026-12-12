@@ -1,6 +1,7 @@
 //! Assistant/agent boundary guard. These feature/domain folders must not reach
 //! up into AppWindow, and agent tool runtime must not depend on the AI chat session.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const max_source_bytes = 16 * 1024 * 1024;
@@ -22,18 +23,18 @@ fn checkTreeNoImports(
     root: []const u8,
     forbidden: []const []const u8,
 ) !bool {
-    var src_dir = try std.fs.cwd().openDir("src", .{ .iterate = true });
-    defer src_dir.close();
+    var src_dir = try std.Io.Dir.cwd().openDir(app_io.io(), "src", .{ .iterate = true });
+    defer src_dir.close(app_io.io());
 
     var ok = true;
     var walker = try src_dir.walk(allocator);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(app_io.io())) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.startsWith(u8, entry.path, root)) continue;
         if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;
 
-        const source = try src_dir.readFileAlloc(allocator, entry.path, max_source_bytes);
+        const source = try src_dir.readFileAlloc(app_io.io(), entry.path, allocator, .limited(max_source_bytes));
         defer allocator.free(source);
 
         for (forbidden) |target| {

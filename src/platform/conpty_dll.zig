@@ -9,6 +9,8 @@
 //!
 //! Only `platform/pty_windows.zig` may import this module.
 
+const winapi = @import("winapi.zig");
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const policy = @import("console_host_policy.zig");
 
@@ -63,7 +65,7 @@ const system_api = Api{
 const bundled_dll_name = "conpty.dll";
 const bundled_host_name = "OpenConsole.exe";
 
-var g_mutex: std.Thread.Mutex = .{};
+var g_mutex: app_io.Mutex = .{};
 var g_preference: policy.Preference = .auto;
 var g_resolved: ?*const Api = null;
 var g_bundled_api: Api = undefined;
@@ -101,8 +103,8 @@ pub fn acquire() *const Api {
 }
 
 fn resolveLocked() *const Api {
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const exe_dir = std.fs.selfExeDirPath(&dir_buf) catch {
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const exe_dir = app_io.executableDirPath(&dir_buf) catch {
         log.warn("cannot resolve exe dir; using system pseudo console", .{});
         return &system_api;
     };
@@ -123,15 +125,15 @@ fn resolveLocked() *const Api {
 }
 
 fn siblingExists(exe_dir: []const u8, name: []const u8) bool {
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "{s}\\{s}", .{ exe_dir, name }) catch return false;
-    std.fs.accessAbsolute(path, .{}) catch return false;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.mem.print(&path_buf, "{s}\\{s}", .{ exe_dir, name }) catch return false;
+    std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
     return true;
 }
 
 fn loadBundled(exe_dir: []const u8) ?*const Api {
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "{s}\\{s}", .{ exe_dir, bundled_dll_name }) catch return null;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.mem.print(&path_buf, "{s}\\{s}", .{ exe_dir, bundled_dll_name }) catch return null;
 
     var wide_buf: [windows.PATH_MAX_WIDE:0]u16 = undefined;
     const wide_len = std.unicode.utf8ToUtf16Le(&wide_buf, path) catch {
@@ -140,20 +142,20 @@ fn loadBundled(exe_dir: []const u8) ?*const Api {
     };
     wide_buf[wide_len] = 0;
 
-    const module = windows.kernel32.LoadLibraryW(wide_buf[0..wide_len :0].ptr) orelse {
+    const module = winapi.LoadLibraryW(wide_buf[0..wide_len :0].ptr) orelse {
         log.warn("LoadLibraryW(conpty.dll) failed ({}); using system pseudo console", .{windows.GetLastError()});
         return null;
     };
 
-    const create = windows.kernel32.GetProcAddress(module, "ConptyCreatePseudoConsole") orelse {
+    const create = winapi.GetProcAddress(module, "ConptyCreatePseudoConsole") orelse {
         log.warn("ConptyCreatePseudoConsole missing; using system pseudo console", .{});
         return null;
     };
-    const resize = windows.kernel32.GetProcAddress(module, "ConptyResizePseudoConsole") orelse {
+    const resize = winapi.GetProcAddress(module, "ConptyResizePseudoConsole") orelse {
         log.warn("ConptyResizePseudoConsole missing; using system pseudo console", .{});
         return null;
     };
-    const close = windows.kernel32.GetProcAddress(module, "ConptyClosePseudoConsole") orelse {
+    const close = winapi.GetProcAddress(module, "ConptyClosePseudoConsole") orelse {
         log.warn("ConptyClosePseudoConsole missing; using system pseudo console", .{});
         return null;
     };

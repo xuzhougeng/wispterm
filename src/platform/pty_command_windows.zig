@@ -1,3 +1,5 @@
+const winapi = @import("winapi.zig");
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const windows = std.os.windows;
 const ssh_connection = @import("../ssh/connection.zig");
@@ -37,7 +39,7 @@ pub const SshCommandOptions = struct {
 const HANDLE = windows.HANDLE;
 const INVALID_HANDLE_VALUE = windows.INVALID_HANDLE_VALUE;
 const DWORD = windows.DWORD;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 
 const wait_object_0: DWORD = 0x00000000;
 const wait_timeout: DWORD = 0x00000102;
@@ -87,7 +89,7 @@ extern "kernel32" fn CreateProcessW(
     lpEnvironment: ?*anyopaque,
     lpCurrentDirectory: ?[*:0]const u16,
     lpStartupInfo: *STARTUPINFOEXW,
-    lpProcessInformation: *windows.PROCESS_INFORMATION,
+    lpProcessInformation: *winapi.PROCESS_INFORMATION,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn WaitForSingleObject(hHandle: windows.HANDLE, dwMilliseconds: DWORD) callconv(.winapi) DWORD;
@@ -308,9 +310,9 @@ const lxss_subkey = std.unicode.utf8ToUtf16LeStringLiteral("Software\\Microsoft\
 /// spawning `wsl.exe --list`, which blocked the UI thread on the first WSL
 /// guest-path conversion (first split / new tab from a WSL tab).
 pub fn wslDefaultDistroName(out: []u8) ?[]const u8 {
-    const advapi32 = windows.advapi32;
+    const advapi32 = winapi;
     var hkey: windows.HKEY = undefined;
-    if (advapi32.RegOpenKeyExW(windows.HKEY_CURRENT_USER, lxss_subkey, 0, windows.KEY_READ, &hkey) != 0) return null;
+    if (advapi32.RegOpenKeyExW(windows.HKEY_CURRENT_USER, lxss_subkey, 0, winapi.KEY_READ, &hkey) != 0) return null;
     defer _ = advapi32.RegCloseKey(hkey);
 
     var guid: [64:0]u16 = undefined;
@@ -327,15 +329,15 @@ pub fn wslDefaultDistroName(out: []u8) ?[]const u8 {
 /// Null when missing, not a string, or longer than `buf`.
 fn readRegSz(hkey: windows.HKEY, subkey: [*:0]const u16, value: [*:0]const u16, buf: *[64:0]u16) ?[]const u16 {
     var size: windows.DWORD = @sizeOf([64:0]u16);
-    if (windows.advapi32.RegGetValueW(hkey, subkey, value, windows.advapi32.RRF.RT_REG_SZ, null, buf, &size) != 0) return null;
+    if (winapi.RegGetValueW(hkey, subkey, value, winapi.RRF.RT_REG_SZ, null, buf, &size) != 0) return null;
     const units: usize = size / 2;
     return buf[0..units -| 1];
 }
 
 fn probeWslInstalledDistro() bool {
-    const advapi32 = windows.advapi32;
+    const advapi32 = winapi;
     var hkey: windows.HKEY = undefined;
-    if (advapi32.RegOpenKeyExW(windows.HKEY_CURRENT_USER, lxss_subkey, 0, windows.KEY_READ, &hkey) != 0) {
+    if (advapi32.RegOpenKeyExW(windows.HKEY_CURRENT_USER, lxss_subkey, 0, winapi.KEY_READ, &hkey) != 0) {
         return false;
     }
     defer _ = advapi32.RegCloseKey(hkey);
@@ -530,14 +532,14 @@ fn countWslenvEntry(wslenv: []const u8, entry: []const u8) usize {
     return count;
 }
 
-fn appendWslenvEntry(allocator: std.mem.Allocator, env: *std.process.EnvMap, entry: []const u8) !void {
+fn appendWslenvEntry(allocator: std.mem.Allocator, env: *std.process.Environ.Map, entry: []const u8) !void {
     const key = "WSLENV";
     if (env.get(key)) |current| {
         if (wslenvContainsEntry(current, entry)) return;
         const merged = if (current.len == 0)
             try allocator.dupe(u8, entry)
         else
-            try std.fmt.allocPrint(allocator, "{s}:{s}", .{ current, entry });
+            try allocator.print("{s}:{s}", .{ current, entry });
         defer allocator.free(merged);
         try env.put(key, merged);
         return;
@@ -546,7 +548,7 @@ fn appendWslenvEntry(allocator: std.mem.Allocator, env: *std.process.EnvMap, ent
     try env.put(key, entry);
 }
 
-fn applyNativeTerminalEnvironment(env: *std.process.EnvMap) !void {
+fn applyNativeTerminalEnvironment(env: *std.process.Environ.Map) !void {
     // WispTerm embeds Ghostty's VT and Kitty graphics renderer. Advertise the
     // terminal identity so TUIs such as Pi select Kitty image output instead
     // of conservatively disabling images on native Windows consoles.
@@ -554,7 +556,7 @@ fn applyNativeTerminalEnvironment(env: *std.process.EnvMap) !void {
     try env.put("TERM_PROGRAM", "ghostty");
 }
 
-fn applyWslTerminalEnvironment(allocator: std.mem.Allocator, env: *std.process.EnvMap) !void {
+fn applyWslTerminalEnvironment(allocator: std.mem.Allocator, env: *std.process.Environ.Map) !void {
     try env.put("TERM", "xterm-256color");
     try applyNativeTerminalEnvironment(env);
     // Advertise as Ghostty (our embedded VT engine) so TUIs that gate the Kitty
@@ -570,14 +572,14 @@ fn applyWslTerminalEnvironment(allocator: std.mem.Allocator, env: *std.process.E
 fn allocTerminalEnvironmentBlock(
     allocator: std.mem.Allocator,
     command: CommandLine,
-    env_map_out: *?std.process.EnvMap,
+    env_map_out: *?std.process.Environ.Map,
     advertise_terminal_capabilities: bool,
-) !?[]u16 {
+) !?[:0]const u16 {
     const launch_kind = launchKindForCommand(command);
     const user_env = shell_env.entries();
     if (launch_kind == .ssh and !advertise_terminal_capabilities and user_env.len == 0) return null;
 
-    var env = try std.process.getEnvMap(allocator);
+    var env = try app_io.environ().createMap(allocator);
     errdefer env.deinit();
     if (launch_kind != .ssh or advertise_terminal_capabilities) {
         switch (launch_kind) {
@@ -589,7 +591,7 @@ fn allocTerminalEnvironmentBlock(
     // (Ghostty applies `config.env` the same way in termio/Exec.zig).
     for (user_env) |entry| try env.put(entry.key, entry.value);
 
-    const env_block = try std.process.createWindowsEnvBlock(allocator, &env);
+    const env_block = (try env.createWindowsBlock(allocator, .{})).slice;
     env_map_out.* = env;
     return env_block;
 }
@@ -659,7 +661,7 @@ pub const Command = struct {
         defer std.heap.page_allocator.free(cmd_buf);
         @memcpy(cmd_buf, command[0..cmd_len]);
 
-        var env_map: ?std.process.EnvMap = null;
+        var env_map: ?std.process.Environ.Map = null;
         defer if (env_map) |*map| map.deinit();
 
         const env_block = try allocTerminalEnvironmentBlock(std.heap.page_allocator, command, &env_map, advertise_terminal_capabilities);
@@ -668,7 +670,7 @@ pub const Command = struct {
         const creation_flags: DWORD = extended_startupinfo_present |
             (if (env_block != null) create_unicode_environment else 0);
 
-        var proc_info: windows.PROCESS_INFORMATION = undefined;
+        var proc_info: winapi.PROCESS_INFORMATION = undefined;
         if (CreateProcessW(
             null,
             @ptrCast(cmd_buf.ptr),
@@ -676,7 +678,7 @@ pub const Command = struct {
             null,
             0,
             creation_flags,
-            if (env_block) |block| @ptrCast(block.ptr) else null,
+            if (env_block) |block| @ptrCast(@constCast(block.ptr)) else null,
             cwd,
             &startup_info,
             &proc_info,
@@ -705,13 +707,13 @@ pub const Command = struct {
 
     pub fn waitUntilReaped(self: *Command, timeout_ms: u64) ?Exit {
         if (self.process == INVALID_HANDLE_VALUE) return null;
-        const start_ms = std.time.milliTimestamp();
+        const start_ms = app_io.milliTimestamp();
         while (true) {
             const result = self.wait(false) catch return null;
             if (result) |exit| return exit;
             if (self.process == INVALID_HANDLE_VALUE) return null;
-            if (std.time.milliTimestamp() - start_ms >= @as(i64, @intCast(timeout_ms))) return null;
-            std.Thread.sleep(5 * std.time.ns_per_ms);
+            if (app_io.milliTimestamp() - start_ms >= @as(i64, @intCast(timeout_ms))) return null;
+            app_io.sleep(5 * std.time.ns_per_ms);
         }
     }
 
@@ -730,7 +732,7 @@ pub const Command = struct {
     /// POSIX SIGHUP exists for console processes here, so this hard-kills.
     pub fn kill(self: *Command) void {
         if (self.process == INVALID_HANDLE_VALUE) return;
-        windows.TerminateProcess(self.process, 1) catch {};
+        _ = winapi.TerminateProcess(self.process, 1);
     }
 
     /// No POSIX-style pid cwd query on Windows (local preview uses OSC 7).
@@ -746,7 +748,7 @@ pub fn startInPseudoConsole(command: *Command, pseudo_console: PseudoConsoleHand
 
 /// Match the executable only: a local command may mention wsl.exe in its arguments.
 pub fn isWslClient(command_line: CommandLine) !bool {
-    var args = try std.process.ArgIteratorWindows.init(std.heap.page_allocator, command_line);
+    var args = try std.process.Args.Iterator.Windows.init(std.heap.page_allocator, command_line);
     defer args.deinit();
     const executable = args.next() orelse return false;
     const name = std.fs.path.basenameWindows(executable);
@@ -938,7 +940,7 @@ test "windows pty command builds WSL exec argv for helper processes" {
 }
 
 test "windows pty command advertises native terminal capabilities" {
-    var env = std.process.EnvMap.init(std.testing.allocator);
+    var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
 
     try applyNativeTerminalEnvironment(&env);
@@ -953,7 +955,7 @@ test "windows pty command leaves SSH environment untouched" {
     const ssh = try allocCommandLineFromUtf8(allocator, "cmd.exe /c ssh.exe -tt user@example.test");
     defer freeCommandLine(allocator, ssh);
 
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &env_map, false);
     try std.testing.expect(env_block == null);
     try std.testing.expect(env_map == null);
@@ -964,7 +966,7 @@ test "windows pty command opts into SSH terminal environment" {
     const ssh = try allocCommandLineFromUtf8(allocator, "cmd.exe /c ssh.exe -tt user@example.test");
     defer freeCommandLine(allocator, ssh);
 
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &env_map, true);
     defer if (env_block) |block| allocator.free(block);
     defer if (env_map) |*map| map.deinit();
@@ -985,7 +987,7 @@ test "windows pty command applies user env config over terminal defaults" {
 
     const local = try allocCommandLineFromUtf8(allocator, "cmd.exe");
     defer freeCommandLine(allocator, local);
-    var env_map: ?std.process.EnvMap = null;
+    var env_map: ?std.process.Environ.Map = null;
     const env_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(local), &env_map, false);
     defer if (env_block) |block| allocator.free(block);
     defer if (env_map) |*m| m.deinit();
@@ -997,7 +999,7 @@ test "windows pty command applies user env config over terminal defaults" {
     // itself run inside a terminal that sets them).
     const ssh = try allocCommandLineFromUtf8(allocator, "cmd.exe /c ssh.exe -tt user@example.test");
     defer freeCommandLine(allocator, ssh);
-    var ssh_env: ?std.process.EnvMap = null;
+    var ssh_env: ?std.process.Environ.Map = null;
     const ssh_block = try allocTerminalEnvironmentBlock(allocator, commandLineFromOwned(ssh), &ssh_env, false);
     defer if (ssh_block) |block| allocator.free(block);
     defer if (ssh_env) |*m| m.deinit();
@@ -1006,7 +1008,7 @@ test "windows pty command applies user env config over terminal defaults" {
 }
 
 test "windows pty command applies WSL terminal environment bridge" {
-    var env = std.process.EnvMap.init(std.testing.allocator);
+    var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
 
     try env.put("WSLENV", "EXISTING/u:TERM_PROGRAM/u");

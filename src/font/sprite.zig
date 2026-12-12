@@ -160,9 +160,9 @@ fn drawBlockElement(codepoint: u32, canvas: *Canvas, metrics: Metrics) void {
         0x258E => canvas.box(0, 0, @divFloor(w, 4), h, .on), // Left 1/4
         0x258F => canvas.box(0, 0, @divFloor(w, 8), h, .on), // Left 1/8
         0x2590 => canvas.box(half_w, 0, w, h, .on), // Right half
-        0x2591 => canvas.box(0, 0, w, h, @enumFromInt(0x40)), // Light shade (25%)
-        0x2592 => canvas.box(0, 0, w, h, @enumFromInt(0x80)), // Medium shade (50%)
-        0x2593 => canvas.box(0, 0, w, h, @enumFromInt(0xc0)), // Dark shade (75%)
+        0x2591 => canvas.box(0, 0, w, h, @fromBackingInt(0x40)), // Light shade (25%)
+        0x2592 => canvas.box(0, 0, w, h, @fromBackingInt(0x80)), // Medium shade (50%)
+        0x2593 => canvas.box(0, 0, w, h, @fromBackingInt(0xc0)), // Dark shade (75%)
         0x2594 => canvas.box(0, 0, w, @divFloor(h, 8), .on), // Upper 1/8
         0x2595 => canvas.box(w - @divFloor(w, 8), 0, w, h, .on), // Right 1/8
         // Quadrants

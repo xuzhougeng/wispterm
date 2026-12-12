@@ -205,7 +205,7 @@ fn appendFormPart(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8)
         if (unreserved) {
             try out.append(allocator, ch);
         } else {
-            try out.writer(allocator).print("%{X:0>2}", .{ch});
+            try out.print(allocator, "%{X:0>2}", .{ch});
         }
     }
 }
@@ -283,7 +283,7 @@ test "chatgpt account id is read from the access-token claim" {
     const enc = try std.testing.allocator.alloc(u8, enc_len);
     defer std.testing.allocator.free(enc);
     _ = Encoder.encode(enc, payload.items);
-    const jwt = try std.fmt.allocPrint(std.testing.allocator, "e30.{s}.sig", .{enc});
+    const jwt = try std.testing.allocator.print("e30.{s}.sig", .{enc});
     defer std.testing.allocator.free(jwt);
     const account = try chatgptAccountId(std.testing.allocator, jwt);
     defer std.testing.allocator.free(account);

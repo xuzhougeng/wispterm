@@ -3,6 +3,7 @@
 //! a same-user process can read this key file.
 //! ponytail: no Secret Service (libsecret/D-Bus) yet; add it here when the
 //! Linux build leaves experimental.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_dirs = @import("dirs.zig");
 const platform_atomic_file = @import("atomic_file.zig");
@@ -11,14 +12,14 @@ pub fn loadOrCreate(allocator: std.mem.Allocator) ![32]u8 {
     const path = try platform_dirs.pathInConfigDir(allocator, "passwords.key");
     defer allocator.free(path);
     var key: [32]u8 = undefined;
-    if (std.fs.cwd().readFile(path, &key)) |read| {
+    if (std.Io.Dir.cwd().readFile(app_io.io(), path, &key)) |read| {
         if (read.len != key.len) return error.KeyFileCorrupt;
         return key;
     } else |err| switch (err) {
         error.FileNotFound => {},
         else => return err,
     }
-    std.crypto.random.bytes(&key);
+    app_io.io().random(&key);
     try platform_atomic_file.writeFileReplaceSafeWithOptions(path, &key, .{ .mode = 0o600 });
     return key;
 }

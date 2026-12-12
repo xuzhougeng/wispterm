@@ -40,7 +40,7 @@ pub const SnapCell = struct {
     fg: [3]f32,
     bg: ?[3]f32,
     wide: enum(u2) { narrow = 0, wide = 1, spacer_tail = 2, spacer_head = 3 } = .narrow,
-    grapheme: [MAX_GRAPHEME]u21 = .{0} ** MAX_GRAPHEME,
+    grapheme: [MAX_GRAPHEME]u21 = @splat(0),
     grapheme_len: u4 = 0,
 };
 

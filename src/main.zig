@@ -4,6 +4,7 @@
 //! manages one or more AppWindow instances. Most terminal logic lives
 //! in AppWindow.zig.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const update_inplace = @import("update_inplace.zig");
 const builtin = @import("builtin");
@@ -56,11 +57,11 @@ fn prepareCliConsole() void {
 /// release build.
 fn rerootCwdFromBundleRootIfNeeded() void {
     if (builtin.os.tag == .macos) {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd = std.process.getCwd(&buf) catch return;
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const cwd = app_io.currentPath(&buf) catch return;
         if (!std.mem.eql(u8, cwd, "/")) return;
-        const home = std.posix.getenv("HOME") orelse return;
-        std.posix.chdir(home) catch {};
+        const home = app_io.environ().getPosix("HOME") orelse return;
+        std.process.setCurrentPath(app_io.io(), home) catch {};
     }
 }
 
@@ -124,10 +125,9 @@ fn testFontDiscovery(allocator: std.mem.Allocator, writer: anytype) !void {
     }
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(context: std.process.Init) !void {
+    app_io.init(context);
+    const allocator = context.gpa;
 
     // Handle special commands before loading full config
     const cli_command_mode =
@@ -146,11 +146,13 @@ pub fn main() !void {
         return;
     }
     if (Config.hasCommand(allocator, "version") or Config.hasCommand(allocator, "v")) {
-        try app_metadata.printVersion(std.fs.File.stdout().deprecatedWriter());
+        var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+        try app_metadata.printVersion(&output.interface);
         return;
     }
     if (Config.hasCommand(allocator, "list-fonts")) {
-        try listSystemFonts(allocator, std.fs.File.stdout().deprecatedWriter());
+        var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+        try listSystemFonts(allocator, &output.interface);
         return;
     }
     if (Config.hasCommand(allocator, "list-themes")) {
@@ -158,7 +160,8 @@ pub fn main() !void {
         return;
     }
     if (Config.hasCommand(allocator, "test-font-discovery")) {
-        try testFontDiscovery(allocator, std.fs.File.stdout().deprecatedWriter());
+        var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+        try testFontDiscovery(allocator, &output.interface);
         return;
     }
     if (Config.hasCommand(allocator, "show-config-path")) {

@@ -164,7 +164,7 @@ pub fn render(
         var help_buf: [2048]u8 = undefined;
         const label = if (session.settings) |settings| if (session.selected < settings.items.len) settings.items[session.selected].label else "" else "";
         const location = if (session.settings) |settings| if (session.selected < settings.items.len) settings.items[session.selected].id else "" else "";
-        const help = std.fmt.bufPrint(&help_buf, "{s} / {s}\n\n{s}", .{ location, label, i18n.s().memory_settings_help }) catch i18n.s().memory_settings_help;
+        const help = std.mem.print(&help_buf, "{s} / {s}\n\n{s}", .{ location, label, i18n.s().memory_settings_help }) catch i18n.s().memory_settings_help;
         const body_top = top + headerHeight(draw.cell_h) + 18;
         const total = wrappedLineCount(help, @max(1, layout.detail_w - PAD_X * 2), draw.glyphAdvance);
         const visible: usize = @intFromFloat(@max(0, @floor((content_bottom - body_top) / (draw.cell_h + 4))));
@@ -206,7 +206,7 @@ fn renderSources(
             draw.fillQuad(layout.left_x, yFromTop(window_height, row_top, source_row_h), 4, source_row_h, accent);
         }
         var count_buf: [16]u8 = undefined;
-        const count_text = if (source == .settings) "" else std.fmt.bufPrint(&count_buf, "{d}", .{if (session.snapshot) |snap| snap.count(source) else 0}) catch "";
+        const count_text = if (source == .settings) "" else std.mem.print(&count_buf, "{d}", .{if (session.snapshot) |snap| snap.count(source) else 0}) catch "";
         const count_w = countColumnWidth(count_text, draw.glyphAdvance);
         const count_x = layout.left_x + layout.left_w - PAD_X - count_w;
         const label_x = layout.left_x + PAD_X + 6;
@@ -272,7 +272,7 @@ fn renderList(
 
     const count = session.count();
     var header_buf: [96]u8 = undefined;
-    const header = std.fmt.bufPrint(&header_buf, "{s} ({d})", .{ sourceLabel(session.source), count }) catch sourceLabel(session.source);
+    const header = std.mem.print(&header_buf, "{s} ({d})", .{ sourceLabel(session.source), count }) catch sourceLabel(session.source);
     _ = draw.renderTextLimited(header, layout.list_x + PAD_X, yTextFromTop(draw, window_height, top + 11), fg, layout.list_w - PAD_X * 2);
 
     const status = session.status();
@@ -309,7 +309,7 @@ fn renderList(
         if (session.source == .settings) {
             const item = session.settings.?.items[i];
             var label_buf: [512]u8 = undefined;
-            const label = std.fmt.bufPrint(&label_buf, "{s}[{s}] {s}", .{ if (item.tool != null) "    " else "", if (item.checked) "x" else " ", item.label }) catch item.label;
+            const label = std.mem.print(&label_buf, "{s}[{s}] {s}", .{ if (item.tool != null) "    " else "", if (item.checked) "x" else " ", item.label }) catch item.label;
             _ = draw.renderTextLimited(label, layout.list_x + PAD_X, yTextFromTop(draw, window_height, row_top_px + 8), if (item.tool != null and !item.location_enabled) muted else fg, layout.list_w - PAD_X * 2);
             _ = draw.renderTextLimited(if (item.tool != null) (if (item.location_enabled) item.id else i18n.s().memory_location_disabled) else i18n.s().memory_settings_location, layout.list_x + PAD_X, yTextFromTop(draw, window_height, row_top_px + row_h - 9 - draw.cell_h), muted, layout.list_w - PAD_X * 2);
             continue;
@@ -388,7 +388,7 @@ fn renderDetail(
     _ = draw.renderTextLimited(row.title, layout.detail_x + PAD_X, yTextFromTop(draw, window_height, y), fg, layout.detail_w - PAD_X * 2);
     y += draw.cell_h + 8;
     var meta_buf: [192]u8 = undefined;
-    const meta = std.fmt.bufPrint(&meta_buf, "{s} / {s}", .{ sourceLabel(row.source), row.scope }) catch row.scope;
+    const meta = std.mem.print(&meta_buf, "{s} / {s}", .{ sourceLabel(row.source), row.scope }) catch row.scope;
     _ = draw.renderTextLimited(meta, layout.detail_x + PAD_X, yTextFromTop(draw, window_height, y), accent, layout.detail_w - PAD_X * 2);
     y += draw.cell_h + 8;
     if (row.detail.len > 0) {

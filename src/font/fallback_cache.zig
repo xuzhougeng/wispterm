@@ -160,10 +160,10 @@ pub fn formatIdentity(
     face_index: u32,
 ) ?[]u8 {
     if (postscript_name) |name| {
-        if (name.len > 0) return std.fmt.allocPrint(allocator, "ps:{s}", .{name}) catch null;
+        if (name.len > 0) return allocator.print("ps:{s}", .{name}) catch null;
     }
     if (path) |p| {
-        if (p.len > 0) return std.fmt.allocPrint(allocator, "file:{s}#{d}", .{ p, face_index }) catch null;
+        if (p.len > 0) return allocator.print("file:{s}#{d}", .{ p, face_index }) catch null;
     }
     return null;
 }

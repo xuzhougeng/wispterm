@@ -140,7 +140,7 @@ test "remote file capture helpers use process_runner" {
 
 test "agent exec runArgv uses process_runner instead of drain threads" {
     const exec_source = @embedFile("agent_tools/exec.zig");
-    const raw_spawn = "std.process." ++ "Child.init";
+    const raw_spawn = "std.process." ++ "spawn(";
     const runner_call = "process_runner." ++ "runCapture";
     const drain_thread = "captureOutput" ++ "Thread";
     try std.testing.expect(std.mem.indexOf(u8, exec_source, runner_call) != null);
@@ -240,7 +240,7 @@ test "App Feishu env fallback uses cross-platform env API" {
     const end = std.mem.indexOf(u8, rest, "pub fn startAgentControl") orelse return error.MissingStartFeishuEnd;
     const body = rest[0..end];
     try std.testing.expect(std.mem.indexOf(u8, body, "std.posix.getenv") == null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "std.process.getEnvVarOwned") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "app_io.environ().getAlloc") != null);
 }
 
 test {

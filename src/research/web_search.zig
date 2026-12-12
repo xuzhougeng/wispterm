@@ -2,6 +2,7 @@
 //! helpers plus one HTTP call (`executeSearch`). Only the `jina` engine exists
 //! today; a new engine is a new branch in `executeSearch`. HTTP transport goes
 //! through `platform/http_client.zig` so desktop builds can use system proxies.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_http = @import("../platform/http_client.zig");
 
@@ -42,7 +43,7 @@ fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u
         '\r' => try out.appendSlice(allocator, "\\r"),
         '\t' => try out.appendSlice(allocator, "\\t"),
         else => |ch| if (ch < 0x20)
-            try out.writer(allocator).print("\\u{x:0>4}", .{ch})
+            try out.print(allocator, "\\u{x:0>4}", .{ch})
         else
             try out.append(allocator, ch),
     };
@@ -133,15 +134,14 @@ test "parseJinaResponse caps at max_results and handles empty data" {
 pub fn formatForUser(allocator: std.mem.Allocator, query: []const u8, results: []const SearchResult) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    const w = out.writer(allocator);
     if (results.len == 0) {
-        try w.print("No web results for: {s}", .{query});
+        try out.print(allocator, "No web results for: {s}", .{query});
         return out.toOwnedSlice(allocator);
     }
-    try w.print("Web results for \"{s}\":\n", .{query});
+    try out.print(allocator, "Web results for \"{s}\":\n", .{query});
     for (results, 0..) |r, i| {
-        try w.print("\n{d}. {s}\n{s}\n", .{ i + 1, r.title, r.url });
-        if (r.description.len > 0) try w.print("{s}\n", .{r.description});
+        try out.print(allocator, "\n{d}. {s}\n{s}\n", .{ i + 1, r.title, r.url });
+        if (r.description.len > 0) try out.print(allocator, "{s}\n", .{r.description});
     }
     return out.toOwnedSlice(allocator);
 }
@@ -150,16 +150,15 @@ pub fn formatForUser(allocator: std.mem.Allocator, query: []const u8, results: [
 pub fn formatForAgent(allocator: std.mem.Allocator, query: []const u8, results: []const SearchResult) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    const w = out.writer(allocator);
     if (results.len == 0) {
-        try w.print("No results found for query: {s}", .{query});
+        try out.print(allocator, "No results found for query: {s}", .{query});
         return out.toOwnedSlice(allocator);
     }
-    try w.print("Search results for \"{s}\" ({d} results):\n", .{ query, results.len });
+    try out.print(allocator, "Search results for \"{s}\" ({d} results):\n", .{ query, results.len });
     for (results, 0..) |r, i| {
-        try w.print("\n[{d}] {s}\nURL: {s}\n", .{ i + 1, r.title, r.url });
-        if (r.description.len > 0) try w.print("{s}\n", .{r.description});
-        if (r.content) |c| try w.print("\n{s}\n", .{c});
+        try out.print(allocator, "\n[{d}] {s}\nURL: {s}\n", .{ i + 1, r.title, r.url });
+        if (r.description.len > 0) try out.print(allocator, "{s}\n", .{r.description});
+        if (r.content) |c| try out.print(allocator, "\n{s}\n", .{c});
     }
     return out.toOwnedSlice(allocator);
 }
@@ -190,7 +189,7 @@ test "formatForAgent includes content; empty results message" {
 }
 
 // --- Process-global Jina API key (set from config, read by both entry points) ---
-var g_jina_mutex: std.Thread.Mutex = .{};
+var g_jina_mutex: app_io.Mutex = .{};
 var g_jina_key_buf: [512]u8 = undefined;
 var g_jina_key_len: usize = 0;
 
@@ -230,7 +229,7 @@ fn clearErrorDetail() void {
 }
 
 fn setErrorDetail(kind: ErrorDetailKind, comptime fmt: []const u8, args: anytype) void {
-    const text = std.fmt.bufPrint(&g_error_detail_buf, fmt, args) catch {
+    const text = std.mem.print(&g_error_detail_buf, fmt, args) catch {
         const fallback = "Web search failed: diagnostic message was too long.";
         @memcpy(g_error_detail_buf[0..fallback.len], fallback);
         g_error_detail_len = fallback.len;
@@ -313,7 +312,7 @@ pub fn errorText(err: anyerror) []const u8 {
 pub fn formatErrorText(allocator: std.mem.Allocator, err: anyerror) ![]u8 {
     return switch (err) {
         error.MissingApiKey, error.Network, error.HttpStatus, error.ParseFailed => allocator.dupe(u8, errorText(err)),
-        else => std.fmt.allocPrint(allocator, "Web search failed: {s}.", .{@errorName(err)}),
+        else => allocator.print("Web search failed: {s}.", .{@errorName(err)}),
     };
 }
 
@@ -333,7 +332,7 @@ pub fn executeSearch(gpa: std.mem.Allocator, query: []const u8, opts: Options) !
 fn searchJina(arena: std.mem.Allocator, gpa: std.mem.Allocator, query: []const u8, opts: Options) ![]SearchResult {
     const body = try buildJinaRequestBody(gpa, query);
     defer gpa.free(body);
-    const bearer = try std.fmt.allocPrint(gpa, "Bearer {s}", .{opts.api_key});
+    const bearer = try gpa.print("Bearer {s}", .{opts.api_key});
     defer gpa.free(bearer);
 
     var headers: [4]platform_http.Header = undefined;

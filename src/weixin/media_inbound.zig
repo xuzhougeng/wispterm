@@ -93,7 +93,7 @@ pub fn sanitizeFileName(name: []const u8) []const u8 {
 pub fn chooseFileName(allocator: std.mem.Allocator, plan: DownloadPlan, bytes: []const u8, index: usize) ![]u8 {
     return switch (plan.kind) {
         .file, .voice => allocator.dupe(u8, sanitizeFileName(plan.file_name)),
-        .image => std.fmt.allocPrint(allocator, "image_{d}.{s}", .{ index, detectImageMimeExt(bytes) }),
+        .image => allocator.print("image_{d}.{s}", .{ index, detectImageMimeExt(bytes) }),
     };
 }
 
@@ -106,7 +106,7 @@ pub fn dedupeFileName(allocator: std.mem.Allocator, name: []const u8, taken: []c
     const ext = if (dot) |d| name[d..] else "";
     var n: usize = 2;
     while (n < 10000) : (n += 1) {
-        const candidate = try std.fmt.allocPrint(allocator, "{s} ({d}){s}", .{ stem, n, ext });
+        const candidate = try allocator.print("{s} ({d}){s}", .{ stem, n, ext });
         if (!nameTaken(candidate, taken)) return candidate;
         allocator.free(candidate);
     }

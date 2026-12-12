@@ -186,7 +186,7 @@ test "fallback family setters keep a private copy of config-owned strings" {
 }
 
 test "fallback family setters truncate values longer than their buffers" {
-    const long = "x" ** 2000;
+    const long = @import("../test_data.zig").repeat("x", 2000);
     setCjkFontFamily(long);
     try std.testing.expect(g_cjk_font_family.?.len < long.len);
     setFallbackFontFamilies(long);

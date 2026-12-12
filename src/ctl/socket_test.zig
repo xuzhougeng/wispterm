@@ -8,6 +8,7 @@
 //! the round-trip previously ran only on non-Windows hosts (test_posix.zig), and
 //! the deprecated Stream.read it used is broken only on Windows overlapped
 //! sockets — so the bug was never exercised where it bit. See transport.zig.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const ctl_server = @import("server.zig");
 const protocol = @import("protocol.zig");
@@ -58,21 +59,21 @@ test "ctl server answers a real loopback request and stops cleanly" {
     try srv.start();
     try std.testing.expect(srv.port != 0);
 
-    const addr = try std.net.Address.parseIp4("127.0.0.1", srv.port);
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", srv.port);
 
     // Drive the client side through ctl/transport — the same code path
     // wisptermctl uses — so this round-trip guards the transport the Windows
     // v1.30.0 bug lived in, not just the protocol layer.
     const roundtrip = struct {
-        fn run(a: std.mem.Allocator, ad: std.net.Address, req: protocol.Request, sink: *std.ArrayListUnmanaged(u8)) !void {
-            var stream = try std.net.tcpConnectToAddress(ad);
-            defer stream.close();
+        fn run(a: std.mem.Allocator, ad: std.Io.net.IpAddress, req: protocol.Request, sink: *std.ArrayListUnmanaged(u8)) !void {
+            var stream = try ad.connect(app_io.io(), .{ .mode = .stream });
+            defer stream.close(app_io.io());
             const line = try protocol.encodeRequest(a, req);
             defer a.free(line);
-            try transport.sendAll(stream.handle, line);
+            try transport.sendAll(stream.socket.handle, line);
             var chunk: [4096]u8 = undefined;
             while (true) {
-                const n = transport.recv(stream.handle, &chunk) catch break;
+                const n = transport.recv(stream.socket.handle, &chunk) catch break;
                 if (n == 0) break;
                 try sink.appendSlice(a, chunk[0..n]);
                 if (std.mem.indexOfScalar(u8, sink.items, '\n') != null) break;
@@ -151,19 +152,20 @@ test "ctl server shutdown does not hang on a stalled (newline-less) connection" 
     };
 
     const srv = try ctl_server.Server.create(std.testing.allocator, C.iface(), "tok", 0);
+    errdefer srv.destroy();
     try srv.start();
 
     // Open a connection and send a partial request with NO trailing newline,
     // then never read/close it until after shutdown — the worst case for the
     // serial accept loop.
-    const addr = try std.net.Address.parseIp4("127.0.0.1", srv.port);
-    var stalled = try std.net.tcpConnectToAddress(addr);
-    try transport.sendAll(stalled.handle, "{\"token\":\"tok\",\"cmd\":\"pa");
-    std.Thread.sleep(50 * std.time.ns_per_ms); // let the accept loop block in read()
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", srv.port);
+    var stalled = try addr.connect(app_io.io(), .{ .mode = .stream });
+    defer stalled.close(app_io.io());
+    try transport.sendAll(stalled.socket.handle, "{\"token\":\"tok\",\"cmd\":\"pa");
+    app_io.sleep(50 * std.time.ns_per_ms); // let the accept loop block in read()
 
     // If the recv-timeout + stop-flag fix regressed, destroy() -> join() would
     // block forever and this test would hang (a visible failure). With the fix
     // it returns within the recv timeout.
     srv.destroy();
-    stalled.close();
 }

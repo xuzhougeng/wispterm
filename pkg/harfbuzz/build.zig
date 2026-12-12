@@ -30,23 +30,25 @@ pub fn build(b: *std.Build) !void {
         break :harfbuzz module;
     };
 
-    const dynamic_link_opts: std.Build.Module.LinkSystemLibraryOptions = .{
-        .preferred_link_mode = .dynamic,
-        .search_strategy = .mode_first,
-    };
-
-    if (!b.systemIntegrationOption("harfbuzz", .{})) {
-        const lib = try buildLib(b, module, .{
-            .target = target,
-            .optimize = optimize,
-            .freetype_enabled = freetype_enabled,
-            .dynamic_link_opts = dynamic_link_opts,
-        });
-        _ = lib;
-    }
+    const system = b.systemIntegrationOption("harfbuzz", .{});
+    const libs: []const *std.Build.Step.Compile = if (system) &.{} else &.{try buildLib(b, .{
+        .target = target,
+        .optimize = optimize,
+        .freetype_enabled = freetype_enabled,
+    })};
+    // hb-ft entry points are declared in freetype.zig so both modules use
+    // the same FT_Face pointer type.
+    try @import("translate_c").addImportToModule(b, "hb_c", module, .{
+        .source = .{ .includes = .{ .files = &.{.{ .path = "hb.h" }} } },
+        .target = target,
+        .optimize = optimize,
+        .link_system_libs = if (system) &.{"harfbuzz"} else &.{},
+        .link_libs = libs,
+        .default_init = true,
+    });
 }
 
-fn buildLib(b: *std.Build, module: *std.Build.Module, options: anytype) !*std.Build.Step.Compile {
+fn buildLib(b: *std.Build, options: anytype) !*std.Build.Step.Compile {
     const target = options.target;
     const optimize = options.optimize;
     const freetype_enabled = options.freetype_enabled;
@@ -62,11 +64,11 @@ fn buildLib(b: *std.Build, module: *std.Build.Module, options: anytype) !*std.Bu
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
+            .link_libcpp = true,
         }),
         .linkage = .static,
     });
-    lib.linkLibC();
-    lib.linkLibCpp();
 
     if (target.result.os.tag.isDarwin()) {
         try apple_sdk.addPaths(b, lib);
@@ -94,20 +96,12 @@ fn buildLib(b: *std.Build, module: *std.Build.Module, options: anytype) !*std.Bu
             "-DHAVE_FT_GET_TRANSFORM=1",
         });
 
-        lib.linkLibrary(freetype.artifact("freetype"));
-
-        if (freetype.builder.lazyDependency(
-            "freetype",
-            .{},
-        )) |freetype_dep| {
-            module.addIncludePath(freetype_dep.path("include"));
-        }
+        lib.root_module.linkLibrary(freetype.artifact("freetype"));
     }
 
     if (b.lazyDependency("harfbuzz", .{})) |upstream| {
-        lib.addIncludePath(upstream.path("src"));
-        module.addIncludePath(upstream.path("src"));
-        lib.addCSourceFile(.{
+        lib.root_module.addIncludePath(upstream.path("src"));
+        lib.root_module.addCSourceFile(.{
             .file = upstream.path("src/harfbuzz.cc"),
             .flags = flags.items,
         });

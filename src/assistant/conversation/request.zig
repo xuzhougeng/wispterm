@@ -2,6 +2,7 @@
 //! network calls, request-JSON serialization, and request-message cloning.
 //! Mutually imports session.zig for Session/ChatRequest and the (pub) Session-
 //! state helpers; references are pointer-based so the cycle is legal in Zig.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const ai_chat = @import("session.zig");
 const session_results = @import("session_results.zig");
@@ -63,7 +64,7 @@ pub fn requestThreadMain(request: *ChatRequest) void {
                 session_results.finishStoppedRequest(request.session);
                 return;
             }
-            const text = std.fmt.allocPrint(allocator, "Agent request failed: {}", .{err}) catch return;
+            const text = allocator.print("Agent request failed: {}", .{err}) catch return;
             break :blk ApiResult{ .content = text };
         };
         defer result.deinit(allocator);
@@ -82,7 +83,7 @@ pub fn requestThreadMain(request: *ChatRequest) void {
                 session_results.finishStoppedRequest(request.session);
                 return;
             }
-            const text = std.fmt.allocPrint(allocator, "AI stream failed: {}", .{err}) catch return;
+            const text = allocator.print("AI stream failed: {}", .{err}) catch return;
             defer allocator.free(text);
             session_results.appendAssistantResult(request.session, .{ .content = text }, request.started_ms);
         };
@@ -99,7 +100,7 @@ pub fn requestThreadMain(request: *ChatRequest) void {
             session_results.finishStoppedRequest(request.session);
             return;
         }
-        const text = std.fmt.allocPrint(allocator, "AI request failed: {}", .{err}) catch return;
+        const text = allocator.print("AI request failed: {}", .{err}) catch return;
         break :blk ApiResult{ .content = text };
     };
     defer result.deinit(allocator);
@@ -362,7 +363,7 @@ fn runAgentRequest(request: *ChatRequest) !ApiResult {
             if (session_results.requestCancelled(request)) return error.Canceled;
             const progress = try request.session.secret_filter.redactOwned(
                 request.allocator,
-                try std.fmt.allocPrint(request.allocator, "running {s} {s}", .{ call.name, call.arguments }),
+                try request.allocator.print("running {s} {s}", .{ call.name, call.arguments }),
             );
             defer request.allocator.free(progress);
             // ask_user's question card already shows its arguments: keep the
@@ -371,10 +372,10 @@ fn runAgentRequest(request: *ChatRequest) !ApiResult {
             const asks_user = std.mem.eql(u8, call.name, question_answer.TOOL_NAME);
             session_results.appendProgressMessageCollapsed(request.session, progress, asks_user) catch {};
 
-            const tool_started_ms = std.time.milliTimestamp();
+            const tool_started_ms = app_io.milliTimestamp();
             const tool_result = try executeToolCall(request, call);
             defer request.allocator.free(tool_result);
-            if (asks_user) user_wait_ms += @max(@as(i64, 0), std.time.milliTimestamp() - tool_started_ms);
+            if (asks_user) user_wait_ms += @max(@as(i64, 0), app_io.milliTimestamp() - tool_started_ms);
             if (session_results.requestCancelled(request)) return error.Canceled;
             if (std.mem.eql(u8, call.name, "skill_info")) {
                 session_results.appendReplayableToolMessage(request.session, call.id, call.name, tool_result) catch {};
@@ -474,7 +475,7 @@ pub fn runSubagentTaskWithModel(request: *ChatRequest, task: []const u8, model: 
                 request.subagent_usage.add(sub_usage);
                 request.subagent_usage_present = true;
             }
-            const done = std.fmt.allocPrint(allocator, "subagent: done ({d} rounds, {d} tokens)", .{ rounds, sub_usage.total_tokens }) catch null;
+            const done = allocator.print("subagent: done ({d} rounds, {d} tokens)", .{ rounds, sub_usage.total_tokens }) catch null;
             if (done) |text| {
                 defer allocator.free(text);
                 session_results.appendProgressMessage(request.session, text) catch {};
@@ -491,7 +492,7 @@ pub fn runSubagentTaskWithModel(request: *ChatRequest, task: []const u8, model: 
 
         for (result.tool_calls.?) |tool_call| {
             if (session_results.requestCancelled(request)) return error.Canceled;
-            const progress = try std.fmt.allocPrint(allocator, "subagent: running {s}", .{tool_call.name});
+            const progress = try allocator.print("subagent: running {s}", .{tool_call.name});
             defer allocator.free(progress);
             session_results.appendProgressMessage(request.session, progress) catch {};
 
@@ -581,7 +582,7 @@ pub fn runOneShotPrompt(allocator: std.mem.Allocator, profile: OneShotProfile, s
         .agent_enabled = false,
         .tool_host = null,
         .tool_snapshot = null,
-        .started_ms = std.time.milliTimestamp(),
+        .started_ms = app_io.milliTimestamp(),
     };
 
     const result = try runChatRequestForMessages(&request, messages, false);
@@ -615,7 +616,7 @@ fn prepareCall(request: *const ChatRequest) !PreparedCall {
         else => return error.RefreshFailed,
     };
     errdefer access.deinit(allocator);
-    const bearer = try std.fmt.allocPrint(allocator, "Bearer {s}", .{access.token});
+    const bearer = try allocator.print("Bearer {s}", .{access.token});
     errdefer allocator.free(bearer);
     var prepared = PreparedCall{ .access = access, .bearer = bearer };
     switch (ai_chat_protocol.wireProtocol(request.protocol, request.model)) {
@@ -640,7 +641,7 @@ fn prepareCall(request: *const ChatRequest) !PreparedCall {
         const session_id = if (request.schedule_session_id.len > 0) request.schedule_session_id else "wispterm";
         prepared.extra[prepared.extra_len] = .{ .name = "x-opencode-session", .value = session_id };
         prepared.extra_len += 1;
-        prepared.user_agent = try std.fmt.allocPrint(allocator, "wispterm/{s}", .{app_metadata.version});
+        prepared.user_agent = try allocator.print("wispterm/{s}", .{app_metadata.version});
     }
     return prepared;
 }
@@ -714,7 +715,7 @@ fn runChatRequestForMessages(request: *const ChatRequest, messages: []const Requ
         if (response.status != 200) {
             const trimmed = std.mem.trim(u8, response.body, " \t\r\n");
             if (trimmed.len > 0) return ApiResult{ .content = try allocator.dupe(u8, trimmed), .api_error = true };
-            return ApiResult{ .content = try std.fmt.allocPrint(allocator, "HTTP {d}", .{response.status}), .api_error = true };
+            return ApiResult{ .content = try allocator.print("HTTP {d}", .{response.status}), .api_error = true };
         }
         return if (request.stream)
             ai_chat_protocol.parseApiStreamResponse(allocator, response.body)
@@ -723,6 +724,7 @@ fn runChatRequestForMessages(request: *const ChatRequest, messages: []const Requ
     }
 
     var client: std.http.Client = .{
+        .io = app_io.io(),
         .allocator = allocator,
         .write_buffer_size = 16384,
     };
@@ -751,7 +753,7 @@ fn runChatRequestForMessages(request: *const ChatRequest, messages: []const Requ
     if (result.status != .ok) {
         const trimmed = std.mem.trim(u8, resp_list.items, " \t\r\n");
         if (trimmed.len > 0) return ApiResult{ .content = try allocator.dupe(u8, trimmed), .api_error = true };
-        return ApiResult{ .content = try std.fmt.allocPrint(allocator, "HTTP {d}", .{@intFromEnum(result.status)}), .api_error = true };
+        return ApiResult{ .content = try allocator.print("HTTP {d}", .{@backingInt(result.status)}), .api_error = true };
     }
 
     return if (request.stream)
@@ -789,7 +791,7 @@ fn runChatRequestStreaming(request: *const ChatRequest) !void {
             if (trimmed.len > 0) {
                 session_results.failAssistantStream(request.session, null, trimmed);
             } else {
-                const msg = try std.fmt.allocPrint(allocator, "HTTP {d}", .{response.status});
+                const msg = try allocator.print("HTTP {d}", .{response.status});
                 defer allocator.free(msg);
                 session_results.failAssistantStream(request.session, null, msg);
             }
@@ -801,7 +803,7 @@ fn runChatRequestStreaming(request: *const ChatRequest) !void {
         var lines = std.mem.splitScalar(u8, response.body, '\n');
         while (lines.next()) |line_raw| {
             if (session_results.requestCancelled(request)) return error.Canceled;
-            const line = std.mem.trimRight(u8, line_raw, "\r");
+            const line = std.mem.trimEnd(u8, line_raw, "\r");
             if (try session_results.applyApiStreamLineToSession(allocator, request.session, message_idx, line, &usage, &first_token_ms)) break;
         }
         session_results.finishAssistantStream(request.session, message_idx, request.started_ms, first_token_ms, usage);
@@ -809,6 +811,7 @@ fn runChatRequestStreaming(request: *const ChatRequest) !void {
     }
 
     var client: std.http.Client = .{
+        .io = app_io.io(),
         .allocator = allocator,
         .write_buffer_size = 16384,
     };
@@ -853,7 +856,7 @@ fn runChatRequestStreaming(request: *const ChatRequest) !void {
         if (trimmed.len > 0) {
             session_results.failAssistantStream(request.session, null, trimmed);
         } else {
-            const msg = try std.fmt.allocPrint(allocator, "HTTP {d}", .{@intFromEnum(response.head.status)});
+            const msg = try allocator.print("HTTP {d}", .{@backingInt(response.head.status)});
             defer allocator.free(msg);
             session_results.failAssistantStream(request.session, null, msg);
         }
@@ -867,7 +870,7 @@ fn runChatRequestStreaming(request: *const ChatRequest) !void {
         if (session_results.requestCancelled(request)) return error.Canceled;
         const line = reader.takeDelimiter('\n') catch |err| {
             if (session_results.requestCancelled(request)) return error.Canceled;
-            const msg = std.fmt.allocPrint(allocator, "Stream read failed: {}", .{err}) catch return err;
+            const msg = allocator.print("Stream read failed: {}", .{err}) catch return err;
             defer allocator.free(msg);
             session_results.failAssistantStream(request.session, message_idx, msg);
             return;
@@ -881,8 +884,7 @@ fn runChatRequestStreaming(request: *const ChatRequest) !void {
 
 fn networkFailureResult(allocator: std.mem.Allocator, endpoint: []const u8, err: anyerror) !ApiResult {
     return .{
-        .content = try std.fmt.allocPrint(
-            allocator,
+        .content = try allocator.print(
             "HTTP request failed before response: {s} ({s})",
             .{ @errorName(err), endpoint },
         ),
@@ -891,8 +893,7 @@ fn networkFailureResult(allocator: std.mem.Allocator, endpoint: []const u8, err:
 }
 
 fn failStreamNetworkRequest(request: *const ChatRequest, endpoint: []const u8, stage: []const u8, err: anyerror) !void {
-    const msg = try std.fmt.allocPrint(
-        request.allocator,
+    const msg = try request.allocator.print(
         "HTTP stream {s} failed before response: {s} ({s})",
         .{ stage, @errorName(err), endpoint },
     );
@@ -1068,7 +1069,7 @@ fn toolScheduleContinuation(
         delay_ms,
         message,
         .{ .session_id = schedule.session_id, .model = schedule.model, .title = schedule.title },
-        std.time.milliTimestamp(),
+        app_io.milliTimestamp(),
     );
     return info.id;
 }
@@ -1117,7 +1118,7 @@ pub fn executeToolCall(request: *ChatRequest, call: ToolCall) ![]u8 {
 
 fn executeToolCallUnmasked(request: *ChatRequest, call: ToolCall) ![]u8 {
     if (first_party_tools.isKnown(call.name) and first_party_tools.isDisabledName(request.disabled_first_party_tools, call.name)) {
-        return std.fmt.allocPrint(request.allocator, "Tool is disabled: {s}", .{call.name});
+        return request.allocator.print("Tool is disabled: {s}", .{call.name});
     }
     if (std.mem.eql(u8, call.name, "subagent")) return subagentToolCall(request, call);
     var tool_ctx = toolContextFromRequest(request);

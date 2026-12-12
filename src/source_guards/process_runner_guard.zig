@@ -1,6 +1,6 @@
 //! Process capture guard. Modules that have adopted `process_runner.runCapture`
 //! for bounded stdout/stderr capture should not grow a second direct
-//! `std.process.Child.init` lifecycle again. Long-lived tunnels/servers stay
+//! `std.process.spawn` lifecycle again. Long-lived tunnels/servers stay
 //! out of this guard until they have a matching runner abstraction.
 
 const std = @import("std");
@@ -16,12 +16,12 @@ const guarded = [_]GuardedSource{
     .{ .name = "agent_tools/exec.zig", .source = @embedFile("../agent_tools/exec.zig") },
 };
 
-test "process capture owners use process_runner instead of direct Child.init" {
+test "process capture owners use process_runner instead of direct process.spawn" {
     var failed = false;
     for (guarded) |g| {
-        if (std.mem.indexOf(u8, g.source, "std.process.Child.init") != null) {
+        if (std.mem.indexOf(u8, g.source, "std.process.spawn") != null) {
             std.debug.print(
-                "process_runner_guard: {s} directly initializes std.process.Child. " ++
+                "process_runner_guard: {s} directly spawns a child process. " ++
                     "Use process_runner.runCapture for bounded capture paths.\n",
                 .{g.name},
             );

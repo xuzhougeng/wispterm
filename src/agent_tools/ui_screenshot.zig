@@ -39,18 +39,16 @@ fn capture(
     surface_id: ?[]const u8,
 ) ![]u8 {
     const result = callback(ctx.tool_host.?.ctx, ctx.allocator, target, surface_id, ctx.settings.working_dir) catch |err| {
-        return std.fmt.allocPrint(ctx.allocator, "ui_screenshot failed: {s}", .{@errorName(err)});
+        return ctx.allocator.print("ui_screenshot failed: {s}", .{@errorName(err)});
     };
     defer result.deinit(ctx.allocator);
     if (result.surface_id) |result_surface_id| {
-        return std.fmt.allocPrint(
-            ctx.allocator,
+        return ctx.allocator.print(
             "screenshot path={s} mime={s} width={d} height={d} target={s} surface_id={s}",
             .{ result.path, result.mime, result.width, result.height, result.target.label(), result_surface_id },
         );
     }
-    return std.fmt.allocPrint(
-        ctx.allocator,
+    return ctx.allocator.print(
         "screenshot path={s} mime={s} width={d} height={d} target={s}",
         .{ result.path, result.mime, result.width, result.height, result.target.label() },
     );

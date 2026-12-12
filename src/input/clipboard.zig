@@ -1,5 +1,6 @@
 //! Clipboard, paste, and file drop handling for AppWindow input.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../AppWindow.zig");
 const window_backend = @import("../platform/window_backend.zig");
@@ -119,7 +120,7 @@ pub fn writePasteToPty(surface: *Surface, allocator: std.mem.Allocator, data: []
 
 fn initPasteTestSurface(surface: *Surface) !void {
     surface.allocator = std.testing.allocator;
-    surface.terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{ .cols = 80, .rows = 24 });
+    surface.terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{ .cols = 80, .rows = 24 });
     errdefer surface.terminal.deinit(std.testing.allocator);
     surface.render_state = @import("../renderer/State.zig").init(&surface.terminal);
     surface.mailbox = try @import("../termio/Mailbox.zig").init();
@@ -144,7 +145,7 @@ test "paste uses negotiated mode and queues complete Vim multiline paste (issue 
     try initPasteTestSurface(&surface);
     defer surface.terminal.deinit(std.testing.allocator);
     defer surface.mailbox.deinit();
-    var stream = Surface.VtStream.initAlloc(std.testing.allocator, Surface.VtHandler.init(&surface.terminal, &surface));
+    var stream = Surface.VtStream.init(.{ .allocator = std.testing.allocator, .handler = Surface.VtHandler.init(&surface.terminal, &surface) });
     defer stream.deinit();
 
     // Enable as Vim does, including a PTY read split in the middle of DECSET.
@@ -168,7 +169,7 @@ test "large bracketed paste retains framing and sanitizes embedded escape bytes"
     defer surface.mailbox.deinit();
     surface.terminal.modes.set(.bracketed_paste, true);
 
-    const body = "  # comment\n\n" ** 40;
+    const body = @import("../test_data.zig").repeat("  # comment\n\n", 40);
     writePasteToPty(&surface, std.testing.allocator, body ++ "\x1b[201~\x03");
     try expectPasteTestWrite(&surface, "\x1b[200~" ++ body ++ " [201~ \x1b[201~");
 }
@@ -198,7 +199,7 @@ test "bracketed paste fits the last mailbox slot without losing its body or end 
 
 fn quotePathForPaste(allocator: std.mem.Allocator, path: []const u8) ?[]u8 {
     if (std.mem.indexOfAny(u8, path, " \t\"") == null) return allocator.dupe(u8, path) catch null;
-    return std.fmt.allocPrint(allocator, "\"{s}\"", .{path}) catch null;
+    return allocator.print("\"{s}\"", .{path}) catch null;
 }
 
 fn clipboardImageBasename(path: []const u8) []const u8 {
@@ -211,9 +212,9 @@ fn clipboardImageBasename(path: []const u8) []const u8 {
 
 fn joinUnixPath(allocator: std.mem.Allocator, dir: []const u8, name: []const u8) ?[]u8 {
     if (dir.len == 0 or std.mem.eql(u8, dir, ".")) return allocator.dupe(u8, name) catch null;
-    if (std.mem.eql(u8, dir, "/")) return std.fmt.allocPrint(allocator, "/{s}", .{name}) catch null;
-    const base = std.mem.trimRight(u8, dir, "/");
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ base, name }) catch null;
+    if (std.mem.eql(u8, dir, "/")) return allocator.print("/{s}", .{name}) catch null;
+    const base = std.mem.trimEnd(u8, dir, "/");
+    return allocator.print("{s}/{s}", .{ base, name }) catch null;
 }
 
 const SshDropRemoteDir = struct {
@@ -274,7 +275,7 @@ fn shellSingleQuoteForPaste(allocator: std.mem.Allocator, text: []const u8) ?[]u
 fn remoteClipboardImagePath(allocator: std.mem.Allocator, local_path: []const u8) ?[]u8 {
     const basename = clipboardImageBasename(local_path);
     if (basename.len == 0) return null;
-    return std.fmt.allocPrint(allocator, "/tmp/{s}", .{basename}) catch null;
+    return allocator.print("/tmp/{s}", .{basename}) catch null;
 }
 
 fn uploadClipboardImageForSsh(allocator: std.mem.Allocator, surface: *const Surface, local_path: []const u8) ?[]u8 {
@@ -387,7 +388,7 @@ fn handleSshTerminalFileDrop(local_path: []const u8) bool {
     if (surface.launch_kind != .ssh) return false;
     const conn = surface.ssh_connection orelse return false;
 
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -792,10 +793,10 @@ fn pasteImageIntoAiChat(chat: *AppWindow.ai_chat.Session) PastedImageOutcome {
     const image_path = platform_clipboard.readImageAsPngTemp(allocator, owner) orelse return .no_image;
     defer allocator.free(image_path);
     // The temp PNG belongs to us once read; remove it either way.
-    defer std.fs.deleteFileAbsolute(image_path) catch {};
+    defer std.Io.Dir.deleteFileAbsolute(app_io.io(), image_path) catch {};
 
     const max_bytes = AppWindow.ai_chat.MAX_PASTED_IMAGE_BYTES;
-    const bytes = std.fs.cwd().readFileAlloc(allocator, image_path, max_bytes + 1) catch |err| {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), image_path, allocator, .limited(max_bytes + 1)) catch |err| {
         std.debug.print("Chat image paste: could not read {s}: {s}\n", .{ image_path, @errorName(err) });
         return .failed;
     };
@@ -864,10 +865,10 @@ pub fn writeTextToSurfacePty(surface: *Surface, text: []const u8) void {
 }
 
 test "terminal selection copy unwraps visual line wrapping (issue 595)" {
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 8,
         .rows = 6,
-        .max_scrollback = 64,
+        .max_scrollback_bytes = 64,
     });
     defer terminal.deinit(std.testing.allocator);
 
@@ -891,10 +892,10 @@ test "terminal selection copy unwraps visual line wrapping (issue 595)" {
 }
 
 test "terminal selection copy preserves hard line breaks as CRLF" {
-    var terminal = try ghostty_vt.Terminal.init(std.testing.allocator, .{
+    var terminal = try ghostty_vt.Terminal.init(std.testing.io, std.testing.allocator, .{
         .cols = 16,
         .rows = 3,
-        .max_scrollback = 0,
+        .max_scrollback_bytes = 0,
     });
     defer terminal.deinit(std.testing.allocator);
 

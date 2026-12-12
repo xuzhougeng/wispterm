@@ -1,6 +1,6 @@
 name: Build Windows Diagnostic
 
-# Manually-triggered diagnostic build: a console-subsystem, ReleaseSafe build
+# Manually-triggered diagnostic build: a console-subsystem, safe build
 # that writes an on-disk debug log + crash reports. Hand to a user to reproduce
 # a hard-to-diagnose crash/freeze. Not for release.
 
@@ -12,12 +12,12 @@ on:
         type: string
         default: main
       optimize:
-        description: Optimize mode (ReleaseSafe keeps safety checks; Debug adds richer traces)
+        description: Optimize mode (safe keeps safety checks; Debug adds richer traces)
         type: choice
-        default: ReleaseSafe
+        default: safe
         options:
-          - ReleaseSafe
-          - Debug
+          - safe
+          - debug
 
 permissions:
   contents: read
@@ -38,17 +38,17 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Cache Zig packages
         uses: actions/cache@v4
         with:
           path: |
-            .zig-cache/p
+            zig-pkg
             .zig-global-cache
-          key: ${{ runner.os }}-zig-0.15.2-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
+          key: ${{ runner.os }}-zig-0.17.1-${{ hashFiles('build.zig', 'build.zig.zon', 'pkg/**/build.zig.zon') }}
           restore-keys: |
-            ${{ runner.os }}-zig-0.15.2-
+            ${{ runner.os }}-zig-0.17.1-
 
       - name: Build diagnostic bundle
         shell: pwsh

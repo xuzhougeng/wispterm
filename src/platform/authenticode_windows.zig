@@ -10,7 +10,7 @@ const windows = std.os.windows;
 const authenticode = @import("authenticode.zig");
 
 const DWORD = windows.DWORD;
-const BOOL = windows.BOOL;
+const BOOL = i32;
 const HANDLE = windows.HANDLE;
 const HWND = windows.HWND;
 const GUID = windows.GUID;
@@ -125,7 +125,7 @@ pub fn signerSubject(path: []const u8, buf: *[authenticode.subject_buffer_len]u8
 
     const state = data.hWVTStateData orelse return null;
     const prov = WTHelperProvDataFromStateData(state) orelse return null;
-    const signer = WTHelperGetProvSignerFromChain(prov, 0, windows.FALSE, 0) orelse return null;
+    const signer = WTHelperGetProvSignerFromChain(prov, 0, 0, 0) orelse return null;
     if (signer.csCertChain == 0) return null;
     const chain = signer.pasCertChain orelse return null;
     const cert = chain[0].pCert orelse return null;

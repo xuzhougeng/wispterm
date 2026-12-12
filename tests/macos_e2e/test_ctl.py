@@ -44,6 +44,14 @@ def test_spawn_cwd_and_command(monkeypatch):
     assert seen == [["spawn", "--cwd", "/work", "--", "bash", "-lc", "true"]]
 
 
+def test_spawn_split(monkeypatch):
+    c = Ctl(home="/tmp/x", binary="/bin/false")
+    seen = []
+    monkeypatch.setattr(c, "_run", lambda args, timeout=10.0: seen.append(args) or "")
+    c.spawn(split="right")
+    assert seen == [["spawn", "--split", "right"]]
+
+
 def test_ctl_env_pins_xdg_config_under_home():
     c = Ctl(home="/tmp/iso-home", binary="/bin/false")
     env = c._env()

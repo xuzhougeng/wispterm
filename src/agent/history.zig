@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
 const platform_dirs = @import("../platform/dirs.zig");
@@ -58,12 +59,12 @@ pub const SessionRecord = struct {
     /// this existed are scrubbed the next time they are saved.
     pub fn jsonStringify(self: SessionRecord, jw: anytype) !void {
         try jw.beginObject();
-        inline for (std.meta.fields(SessionRecord)) |field| {
-            try jw.objectField(field.name);
-            if (comptime std.mem.eql(u8, field.name, "api_key")) {
+        inline for (@typeInfo(SessionRecord).@"struct".field_names) |field_name| {
+            try jw.objectField(field_name);
+            if (comptime std.mem.eql(u8, field_name, "api_key")) {
                 try jw.write("");
             } else {
-                try jw.write(@field(self, field.name));
+                try jw.write(@field(self, field_name));
             }
         }
         try jw.endObject();
@@ -261,7 +262,7 @@ pub const Store = struct {
 
 pub fn saveJsonToPath(path: []const u8, json: []const u8) !void {
     if (std.fs.path.dirname(path)) |dir| {
-        std.fs.cwd().makePath(dir) catch |err| {
+        std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch |err| {
             log.warn("failed to create history dir {s}: {}", .{ dir, err });
             return err;
         };
@@ -563,7 +564,7 @@ pub fn sanitizeSessionFileName(allocator: std.mem.Allocator, session_id: []const
         }
     }
     if (all_safe) {
-        return std.fmt.allocPrint(allocator, "{s}.json", .{session_id});
+        return allocator.print("{s}.json", .{session_id});
     }
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     defer buf.deinit(allocator);
@@ -571,7 +572,7 @@ pub fn sanitizeSessionFileName(allocator: std.mem.Allocator, session_id: []const
         try buf.append(allocator, if (isSafeFileChar(c)) c else '_');
     }
     const h = std.hash.Wyhash.hash(0, session_id);
-    return std.fmt.allocPrint(allocator, "{s}-{x}.json", .{ buf.items, h });
+    return allocator.print("{s}-{x}.json", .{ buf.items, h });
 }
 
 fn dupeOptionalString(allocator: std.mem.Allocator, value: ?[]const u8) !?[]const u8 {
@@ -632,8 +633,8 @@ fn cloneMessages(allocator: std.mem.Allocator, message_inputs: anytype) ![]Messa
                 },
                 .@"struct" => |info| {
                     if (!info.is_tuple) @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple");
-                    inline for (info.fields) |field| {
-                        messages[initialized] = try cloneMessage(allocator, @field(message_inputs.*, field.name));
+                    inline for (info.field_names) |field_name| {
+                        messages[initialized] = try cloneMessage(allocator, @field(message_inputs.*, field_name));
                         initialized += 1;
                     }
                 },
@@ -649,8 +650,8 @@ fn cloneMessages(allocator: std.mem.Allocator, message_inputs: anytype) ![]Messa
         },
         .@"struct" => |info| {
             if (!info.is_tuple) @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple");
-            inline for (info.fields) |field| {
-                messages[initialized] = try cloneMessage(allocator, @field(message_inputs, field.name));
+            inline for (info.field_names) |field_name| {
+                messages[initialized] = try cloneMessage(allocator, @field(message_inputs, field_name));
                 initialized += 1;
             }
         },
@@ -689,13 +690,13 @@ fn messageInputCount(message_inputs: anytype) usize {
             .slice => message_inputs.len,
             .one => switch (@typeInfo(pointer.child)) {
                 .array => |array| array.len,
-                .@"struct" => |info| if (info.is_tuple) info.fields.len else @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
+                .@"struct" => |info| if (info.is_tuple) info.field_names.len else @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
                 else => @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
             },
             else => @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
         },
         .array => |array| array.len,
-        .@"struct" => |info| if (info.is_tuple) info.fields.len else @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
+        .@"struct" => |info| if (info.is_tuple) info.field_names.len else @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
         else => @compileError("agent_history messages must be an array, slice, pointer-to-array, or tuple"),
     };
 }
@@ -1139,7 +1140,6 @@ test "agent_history: upsertRecord cleans owned clone when append fails" {
             if (!failing_allocator.has_induced_failure) break;
         } else |err| switch (err) {
             error.OutOfMemory => saw_oom = true,
-            else => return err,
         }
     }
 

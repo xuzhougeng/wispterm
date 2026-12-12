@@ -11,6 +11,7 @@
 //! a slave device path, `fork`/`setsid`/`TIOCSCTTY`/`dup2`/`execvp` to launch
 //! the child on the slave side, and a self-pipe so `cancelOutputRead` can break
 //! the blocking `poll`-based `readOutput`.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const c = std.c;
@@ -54,7 +55,7 @@ const MAX_ARGV = 64;
 const ARG_BUF = 1024;
 
 fn errno() c.E {
-    return @enumFromInt(c._errno().*);
+    return @fromBackingInt(@intCast(c._errno().*));
 }
 
 pub const ReadError = error{ ReadInterrupted, BrokenPipe, ReadFailed };
@@ -85,7 +86,7 @@ fn osWinsize(s: winsize) OsWinsize {
 }
 
 fn setCloexec(fd: std.posix.fd_t) void {
-    _ = std.posix.fcntl(fd, std.posix.F.SETFD, std.posix.FD_CLOEXEC) catch {};
+    _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
 }
 
 pub const Pty = struct {
@@ -121,10 +122,12 @@ pub const Pty = struct {
         self.master = master;
 
         // Self-pipe used to interrupt the blocking poll in readOutput.
-        self.cancel_pipe = try std.posix.pipe2(.{ .CLOEXEC = true });
+        if (std.c.pipe(&self.cancel_pipe) != 0) return error.PipeFailed;
+        setCloexec(self.cancel_pipe[0]);
+        setCloexec(self.cancel_pipe[1]);
         errdefer {
-            std.posix.close(self.cancel_pipe[0]);
-            std.posix.close(self.cancel_pipe[1]);
+            _ = std.c.close(self.cancel_pipe[0]);
+            _ = std.c.close(self.cancel_pipe[1]);
         }
 
         return self;
@@ -141,7 +144,7 @@ pub const Pty = struct {
 
         pub fn deinit(self: *VirtualController) void {
             if (self.fd >= 0) {
-                std.posix.close(self.fd);
+                _ = std.c.close(self.fd);
                 self.fd = -1;
             }
         }
@@ -190,7 +193,9 @@ pub const Pty = struct {
         self.size = size;
         setCloexec(sv[0]);
         setCloexec(sv[1]);
-        self.cancel_pipe = try std.posix.pipe2(.{ .CLOEXEC = true });
+        if (std.c.pipe(&self.cancel_pipe) != 0) return error.PipeFailed;
+        setCloexec(self.cancel_pipe[0]);
+        setCloexec(self.cancel_pipe[1]);
         return .{ .pty = self, .controller = .{ .fd = sv[1] } };
     }
 
@@ -200,11 +205,11 @@ pub const Pty = struct {
             self.master = -1;
         }
         if (self.cancel_pipe[0] >= 0) {
-            std.posix.close(self.cancel_pipe[0]);
+            _ = std.c.close(self.cancel_pipe[0]);
             self.cancel_pipe[0] = -1;
         }
         if (self.cancel_pipe[1] >= 0) {
-            std.posix.close(self.cancel_pipe[1]);
+            _ = std.c.close(self.cancel_pipe[1]);
             self.cancel_pipe[1] = -1;
         }
     }
@@ -225,7 +230,8 @@ pub const Pty = struct {
     }
 
     pub fn startCommand(self: *Pty, command: *pty_command.Command, command_line: pty_command.CommandLine, cwd: pty_command.Cwd, advertise_terminal_capabilities: bool) !void {
-        const pid = std.posix.fork() catch return error.ForkFailed;
+        const pid = std.c.fork();
+        if (pid < 0) return error.ForkFailed;
         if (pid == 0) {
             // Child: set up the slave as the controlling tty, then exec.
             childExec(self.master, self.slave_path[0..], self.cancel_pipe, self.size, command_line, cwd, advertise_terminal_capabilities);
@@ -351,7 +357,10 @@ fn readableVirtual(fd: fd_t) bool {
 fn writeAllVirtual(fd: fd_t, bytes: []const u8) void {
     var off: usize = 0;
     while (off < bytes.len) {
-        const n = std.posix.write(fd, bytes[off..]) catch return;
+        const rc = std.c.write(fd, bytes[off..].ptr, bytes.len - off);
+        if (rc < 0 and std.posix.errno(rc) == .INTR) continue;
+        if (rc <= 0) return;
+        const n: usize = @intCast(rc);
         if (n == 0) return;
         off += n;
     }
@@ -737,7 +746,7 @@ test "outputAvailable returns a byte count after child writes" {
                 break;
             }
         }
-        std.Thread.sleep(2 * std.time.ns_per_ms);
+        app_io.sleep(2 * std.time.ns_per_ms);
     }
 
     try std.testing.expect(available > 0);
@@ -755,7 +764,7 @@ test "cancelOutputRead interrupts a blocking readOutput" {
     const Ctx = struct {
         pty: *Pty,
         fn run(p: *Pty) void {
-            std.Thread.sleep(20 * std.time.ns_per_ms);
+            app_io.sleep(20 * std.time.ns_per_ms);
             p.cancelOutputRead();
         }
     };

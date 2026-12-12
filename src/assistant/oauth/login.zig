@@ -1,6 +1,7 @@
 //! Background subscription sign-in for the AI profile form.
 //! The worker thread only talks to `client.zig` and the two callbacks
 //! (open the verification page, wake the UI). It does not touch overlay state.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const client = @import("client.zig");
 const codec = @import("codec.zig");
@@ -24,7 +25,7 @@ const Job = struct {
     open: *const fn ([]const u8) void,
 };
 
-var g_lock: std.Thread.Mutex = .{};
+var g_lock: app_io.Mutex = .{};
 var g_inflight: bool = false;
 var g_generation: u64 = 0;
 var g_cancel: bool = false;

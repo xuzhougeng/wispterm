@@ -216,7 +216,7 @@ test "inferPrefixForClick: wide CJK in the ls directory is not split by spacers"
             const file = [_]u21{ 'a', '.', 'm', 'd' };
             return file[col];
         }
-        fn isSpacer(_: @This(), row: usize, col: usize) bool {
+        pub fn isSpacer(_: @This(), row: usize, col: usize) bool {
             return row == 0 and (col == 4 or col == 6);
         }
     };
@@ -249,10 +249,10 @@ pub fn applyLsPrefix(allocator: std.mem.Allocator, path: []const u8, ls_prefix: 
     const pfx = ls_prefix orelse return null;
     if (!isBareRelativeFilename(path)) return null;
     if (pfx.len > 0 and (pfx[pfx.len - 1] == '/' or pfx[pfx.len - 1] == '\\')) {
-        return try std.fmt.allocPrint(allocator, "{s}{s}", .{ pfx, path });
+        return try allocator.print("{s}{s}", .{ pfx, path });
     }
     const sep = if (std.mem.indexOfScalar(u8, pfx, '\\') != null and std.mem.indexOfScalar(u8, pfx, '/') == null) "\\" else "/";
-    return try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ pfx, sep, path });
+    return try allocator.print("{s}{s}{s}", .{ pfx, sep, path });
 }
 
 test "isBareRelativeFilename: accepts plain names, rejects pathed tokens" {

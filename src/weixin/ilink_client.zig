@@ -1,6 +1,7 @@
 //! ilink HTTP client over std.http.Client. Network calls are not unit-tested on
 //! the dev host (no live WeChat endpoint); logic that consumes this goes through
 //! ClientApi so the poller can be tested with a fake.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const codec = @import("ilink_codec.zig");
@@ -67,7 +68,7 @@ pub const Client = struct {
     base_url: []const u8,
     token: []const u8,
     rng: std.Random.DefaultPrng,
-    rng_mutex: std.Thread.Mutex = .{},
+    rng_mutex: app_io.Mutex = .{},
     transport_ctx: ?*anyopaque = null,
     fetch_impl: FetchImpl = httpFetch,
     cdn_upload_impl: CdnUploadImpl = httpUploadBufferToCdn,
@@ -110,7 +111,7 @@ pub const Client = struct {
             .allocator = allocator,
             .base_url = if (base_url.len != 0) base_url else codec.DEFAULT_BASE_URL,
             .token = token,
-            .rng = std.Random.DefaultPrng.init(@bitCast(std.time.milliTimestamp())),
+            .rng = std.Random.DefaultPrng.init(@bitCast(app_io.milliTimestamp())),
         };
     }
 
@@ -173,7 +174,7 @@ pub const Client = struct {
         if (w.ret) |ret| {
             if (ret != 0) {
                 std.debug.print("weixin send({d}): kind=sendmessage status=failed ret={} errcode={} message={s}\n", .{
-                    std.time.milliTimestamp(),
+                    app_io.milliTimestamp(),
                     ret,
                     w.errcode,
                     logSafeDiagnosticText(a, w.message),
@@ -184,8 +185,8 @@ pub const Client = struct {
     }
 
     pub fn clientId(self: *Client, allocator: std.mem.Allocator) ![]u8 {
-        return std.fmt.allocPrint(allocator, "wispterm-weixin-{d}-{d}", .{
-            std.time.milliTimestamp(), self.nextRandomU32(),
+        return allocator.print("wispterm-weixin-{d}-{d}", .{
+            app_io.milliTimestamp(), self.nextRandomU32(),
         });
     }
 
@@ -313,7 +314,7 @@ pub const Client = struct {
         const upload = parsed.value;
         if (upload.ret != 0) {
             std.debug.print("weixin upload-url({d}): kind={s} status=failed ret={} errcode={} message={s}\n", .{
-                std.time.milliTimestamp(),
+                app_io.milliTimestamp(),
                 kind.name(),
                 upload.ret,
                 upload.errcode,
@@ -323,7 +324,7 @@ pub const Client = struct {
         }
         if (upload.upload_param.len == 0) {
             std.debug.print("weixin upload-url({d}): kind={s} status=missing-upload-param ret={} errcode={} message={s}\n", .{
-                std.time.milliTimestamp(),
+                app_io.milliTimestamp(),
                 kind.name(),
                 upload.ret,
                 upload.errcode,
@@ -352,7 +353,7 @@ pub const Client = struct {
         upload_url: []const u8,
         encrypted: []u8,
     ) ![]u8 {
-        var client: std.http.Client = .{ .allocator = self.allocator };
+        var client: std.http.Client = .{ .io = app_io.io(), .allocator = self.allocator };
         defer client.deinit();
 
         const uri = try std.Uri.parse(upload_url);
@@ -382,20 +383,20 @@ pub const Client = struct {
         }
 
         const response_excerpt = readResponseBodyExcerptFromResponse(arena, &response) catch |err| {
-            std.debug.print("weixin upload-cdn({d}): status=read_failed err={}\n", .{ std.time.milliTimestamp(), err });
+            std.debug.print("weixin upload-cdn({d}): status=read_failed err={}\n", .{ app_io.milliTimestamp(), err });
             return error.WeixinCdnUploadFailed;
         };
 
         if (status != .ok) {
             std.debug.print("weixin upload-cdn({d}): status=failed http_status={} body_excerpt={s}\n", .{
-                std.time.milliTimestamp(),
+                app_io.milliTimestamp(),
                 status,
                 logSafeResponseExcerpt(arena, response_excerpt),
             });
             return error.WeixinCdnUploadFailed;
         }
         std.debug.print("weixin upload-cdn({d}): status=missing-encrypted-param body_excerpt={s}\n", .{
-            std.time.milliTimestamp(),
+            app_io.milliTimestamp(),
             logSafeResponseExcerpt(arena, response_excerpt),
         });
         return error.WeixinCdnMissingEncryptedParam;
@@ -407,7 +408,7 @@ pub const Client = struct {
         arena: std.mem.Allocator,
         url: []const u8,
     ) ![]u8 {
-        var client: std.http.Client = .{ .allocator = self.allocator };
+        var client: std.http.Client = .{ .io = app_io.io(), .allocator = self.allocator };
         defer client.deinit();
 
         var body: std.Io.Writer.Allocating = .init(arena);
@@ -417,13 +418,13 @@ pub const Client = struct {
             .keep_alive = false,
             .response_writer = &body.writer,
         }) catch |err| {
-            std.debug.print("weixin download-cdn({d}): status=request_failed err={}\n", .{ std.time.milliTimestamp(), err });
+            std.debug.print("weixin download-cdn({d}): status=request_failed err={}\n", .{ app_io.milliTimestamp(), err });
             return error.WeixinCdnDownloadFailed;
         };
         const items = body.toArrayList().items;
         if (response.status != .ok) {
             std.debug.print("weixin download-cdn({d}): status=failed http_status={} body_excerpt={s}\n", .{
-                std.time.milliTimestamp(),
+                app_io.milliTimestamp(),
                 response.status,
                 logSafeResponseExcerpt(arena, items),
             });
@@ -442,7 +443,7 @@ pub const Client = struct {
         const ret = w.ret orelse return;
         if (ret != 0) {
             std.debug.print("weixin send({d}): kind=attachment status=failed ret={} errcode={} message={s}\n", .{
-                std.time.milliTimestamp(),
+                app_io.milliTimestamp(),
                 ret,
                 w.errcode,
                 logSafeDiagnosticText(arena, w.message),
@@ -473,14 +474,14 @@ pub const Client = struct {
         payload: ?[]const u8,
         client_version: ?[]const u8,
     ) ![]u8 {
-        var client: std.http.Client = .{ .allocator = self.allocator };
+        var client: std.http.Client = .{ .io = app_io.io(), .allocator = self.allocator };
         defer client.deinit();
 
-        const url = try std.fmt.allocPrint(arena, "{s}{s}", .{ self.base_url, path });
+        const url = try arena.print("{s}{s}", .{ self.base_url, path });
 
         // X-WECHAT-UIN: base64 of a random uint decimal string (mirrors the TS bridge).
         var num_buf: [16]u8 = undefined;
-        const num_str = std.fmt.bufPrint(&num_buf, "{d}", .{self.nextRandomU32()}) catch "0";
+        const num_str = std.mem.print(&num_buf, "{d}", .{self.nextRandomU32()}) catch "0";
         const uin = try arena.alloc(u8, std.base64.standard.Encoder.calcSize(num_str.len));
         _ = std.base64.standard.Encoder.encode(uin, num_str);
 
@@ -497,7 +498,7 @@ pub const Client = struct {
             .content_type = .{ .override = "application/json" },
         };
         if (self.token.len != 0) {
-            req_headers.authorization = .{ .override = try std.fmt.allocPrint(arena, "Bearer {s}", .{self.token}) };
+            req_headers.authorization = .{ .override = try arena.print("Bearer {s}", .{self.token}) };
         }
 
         var body: std.Io.Writer.Allocating = .init(arena);
@@ -529,7 +530,7 @@ pub const Client = struct {
     }
 
     fn randomBytes(_: *Client, out: []u8) void {
-        std.crypto.random.bytes(out);
+        app_io.io().random(out);
     }
 
     // --- ClientApi adapter ---
@@ -610,28 +611,28 @@ fn readLocalFileAlloc(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     }
 
     var file = if (std.fs.path.isAbsolute(path))
-        try std.fs.openFileAbsolute(path, .{})
+        try std.Io.Dir.openFileAbsolute(app_io.io(), path, .{})
     else
-        try std.fs.cwd().openFile(path, .{});
-    defer file.close();
+        try std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
+    defer file.close(app_io.io());
 
     // Re-check the opened handle so a path replaced after the initial stat is
     // not read if it no longer resolves to a regular file.
-    const stat = try file.stat();
+    const stat = try file.stat(app_io.io());
     switch (stat.kind) {
         .file => {
             try checkAttachmentSize(stat.size);
             // The readToEndAlloc cap re-bounds the read in case the file
             // grows between the stat above and the read.
-            return file.readToEndAlloc(allocator, MAX_ATTACHMENT_BYTES);
+            return app_io.readToEndAlloc(file, allocator, MAX_ATTACHMENT_BYTES);
         },
         .directory => return error.IsDir,
         else => return error.WeixinAttachmentNotRegularFile,
     }
 }
 
-fn localPathKind(path: []const u8) !std.fs.File.Kind {
-    const stat = std.fs.cwd().statFile(path) catch |err| switch (err) {
+fn localPathKind(path: []const u8) !std.Io.File.Kind {
+    const stat = std.Io.Dir.cwd().statFile(app_io.io(), path, .{}) catch |err| switch (err) {
         error.IsDir => return .directory,
         error.AccessDenied => {
             if (pathIsDirectory(path)) return .directory;
@@ -644,11 +645,11 @@ fn localPathKind(path: []const u8) !std.fs.File.Kind {
 
 fn pathIsDirectory(path: []const u8) bool {
     var dir = if (std.fs.path.isAbsolute(path))
-        std.fs.openDirAbsolute(path, .{})
+        std.Io.Dir.openDirAbsolute(app_io.io(), path, .{})
     else
-        std.fs.cwd().openDir(path, .{});
+        std.Io.Dir.cwd().openDir(app_io.io(), path, .{});
     if (dir) |*d| {
-        d.close();
+        d.close(app_io.io());
         return true;
     } else |_| {
         return false;
@@ -973,7 +974,7 @@ test "checkAttachmentSize allows sizes up to the cap and rejects beyond" {
 test "readLocalFileAlloc rejects directories" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
 
     try std.testing.expectError(error.IsDir, readLocalFileAlloc(std.testing.allocator, root));
@@ -1090,8 +1091,8 @@ test "voice attachment uploads as a file item through injected transport" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "voice.mp3", .data = "hello" });
-    const root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "voice.mp3", .data = "hello" });
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
     const path = try std.fs.path.join(std.testing.allocator, &.{ root, "voice.mp3" });
     defer std.testing.allocator.free(path);

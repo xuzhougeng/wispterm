@@ -4,6 +4,7 @@
 //! shared titlebar glyph atlas, either beside the tab sidebar (`render`) or as
 //! the Files tab of the right dock (`renderDocked`).
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const AppWindow = @import("../AppWindow.zig");
 const titlebar = AppWindow.titlebar;
@@ -275,7 +276,7 @@ fn drawWrapped(text: []const u8, x: f32, top_px: f32, max_w: f32, line_h: f32, w
         const y = window_height - y_top - font.g_titlebar_cell_height;
         _ = titlebar.renderTextLimited(line, x, y, color, max_w);
         y_top += line_h;
-        rest = std.mem.trimLeft(u8, rest[end..], " ");
+        rest = std.mem.trimStart(u8, rest[end..], " ");
     }
     return y_top;
 }
@@ -499,19 +500,19 @@ fn historyRowSubtitle(row: *const file_explorer.HistoryRow, buf: *[32]u8) []cons
 }
 
 fn formatRelativeTimestamp(updated_at: i64, buf: *[32]u8) []const u8 {
-    const delta_ms = @max(@as(i64, 0), std.time.milliTimestamp() - updated_at);
+    const delta_ms = @max(@as(i64, 0), app_io.milliTimestamp() - updated_at);
     const delta_s = @divTrunc(delta_ms, 1000);
     if (delta_s < 60) return "just now";
-    if (delta_s < 3600) return std.fmt.bufPrint(buf, "{d}m ago", .{@divTrunc(delta_s, 60)}) catch "recent";
-    if (delta_s < 86400) return std.fmt.bufPrint(buf, "{d}h ago", .{@divTrunc(delta_s, 3600)}) catch "recent";
-    return std.fmt.bufPrint(buf, "{d}d ago", .{@divTrunc(delta_s, 86400)}) catch "recent";
+    if (delta_s < 3600) return std.mem.print(buf, "{d}m ago", .{@divTrunc(delta_s, 60)}) catch "recent";
+    if (delta_s < 86400) return std.mem.print(buf, "{d}h ago", .{@divTrunc(delta_s, 3600)}) catch "recent";
+    return std.mem.print(buf, "{d}d ago", .{@divTrunc(delta_s, 86400)}) catch "recent";
 }
 
 fn renderInputField(x: f32, y: f32, max_w: f32, text_color: [3]f32, cursor_color: [3]f32) void {
     const text = file_explorer.g_input_buf[0..file_explorer.g_input_len];
     const text_end = titlebar.renderTextLimited(text, x, y, text_color, max_w);
     // Blinking cursor
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     if (@mod(@divTrunc(now, 530), 2) == 0) {
         const font_mod = @import("../font/manager.zig");
         ui_pipeline.fillQuad(text_end + 1, y, 1, font_mod.g_titlebar_cell_height, cursor_color);

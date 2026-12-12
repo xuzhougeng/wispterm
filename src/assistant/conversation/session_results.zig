@@ -8,6 +8,7 @@
 //!
 //! Split out of session.zig by responsibility: session.zig owns the session
 //! state and the UI-thread API, this file owns what worker threads write back.
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const ai_chat = @import("session.zig");
 const ai_chat_protocol = @import("protocol.zig");
@@ -78,7 +79,7 @@ pub fn appendAssistantResult(session: *Session, result: ApiResult, started_ms: i
         session.setStatusLocked("Out of memory");
         return;
     };
-    const timing = turn_stats.Timing{ .started_ms = started_ms, .finished_ms = std.time.milliTimestamp(), .user_wait_ms = result.user_wait_ms };
+    const timing = turn_stats.Timing{ .started_ms = started_ms, .finished_ms = app_io.milliTimestamp(), .user_wait_ms = result.user_wait_ms };
     var usage_footer = allocUsageFooter(allocator, timing, result.usage) catch null;
     var reasoning_copy: ?[]u8 = null;
     if (result.reasoning) |reasoning| {
@@ -92,7 +93,7 @@ pub fn appendAssistantResult(session: *Session, result: ApiResult, started_ms: i
         .usage_footer = usage_footer,
         .reasoning_collapsed = reasoning_visible,
         .reasoning_auto_expand = false,
-        .ts_ms = std.time.milliTimestamp(),
+        .ts_ms = app_io.milliTimestamp(),
     }) catch {
         allocator.free(content);
         if (reasoning_copy) |r| allocator.free(r);
@@ -182,7 +183,7 @@ pub fn applyDistillCandidate(session: *Session, candidate: *ai_skill_distill.Can
 pub fn failDistillRequest(session: *Session, err: anyerror) void {
     defer session.markUiDirty();
     const allocator = session.allocator;
-    const text = std.fmt.allocPrint(allocator, "Could not distill this conversation: {}.", .{err}) catch null;
+    const text = allocator.print("Could not distill this conversation: {}.", .{err}) catch null;
     defer if (text) |msg| allocator.free(msg);
 
     session.mutex.lock();
@@ -224,7 +225,7 @@ pub fn appendProgressMessageCollapsed(session: *Session, text: []const u8, colla
         .persist_to_history = false,
         .content_collapsed = collapsed,
         .content_auto_expand = true,
-        .ts_ms = std.time.milliTimestamp(),
+        .ts_ms = app_io.milliTimestamp(),
     });
     session.scroll_px = 1_000_000;
     session.setStatusLocked("Running tools...");
@@ -257,7 +258,7 @@ pub fn appendReplayableToolMessage(
         .replay_to_model = true,
         .content_collapsed = true,
         .content_auto_expand = false,
-        .ts_ms = std.time.milliTimestamp(),
+        .ts_ms = app_io.milliTimestamp(),
     };
     content_owned = false;
     id_owned = false;
@@ -298,7 +299,7 @@ pub fn beginAssistantStream(session: *Session) !usize {
         .reasoning = null,
         .reasoning_collapsed = false,
         .reasoning_auto_expand = true,
-        .ts_ms = std.time.milliTimestamp(),
+        .ts_ms = app_io.milliTimestamp(),
     });
     session.scroll_px = 1_000_000;
     session.setStatusLocked("Streaming...");
@@ -409,7 +410,7 @@ pub fn finishAssistantStream(session: *Session, message_idx: usize, started_ms: 
         session.setStatusLocked("Stopped");
         return;
     }
-    const timing = turn_stats.Timing{ .started_ms = started_ms, .finished_ms = std.time.milliTimestamp(), .first_token_ms = first_token_ms };
+    const timing = turn_stats.Timing{ .started_ms = started_ms, .finished_ms = app_io.milliTimestamp(), .first_token_ms = first_token_ms };
     history_change = sealStreamMessageLocked(session, message_idx, timing, usage);
     session.request_inflight = false;
     session.distill_inflight = false;
@@ -448,7 +449,7 @@ pub fn sealCancelledAssistantStream(session: *Session, message_idx: usize, start
         session.notifyHistoryChange(history_change);
     }
     if (session.closing.load(.acquire)) return;
-    history_change = sealStreamMessageLocked(session, message_idx, .{ .started_ms = started_ms, .finished_ms = std.time.milliTimestamp() }, usage);
+    history_change = sealStreamMessageLocked(session, message_idx, .{ .started_ms = started_ms, .finished_ms = app_io.milliTimestamp() }, usage);
 }
 
 pub fn failAssistantStream(session: *Session, message_idx: ?usize, text: []const u8) void {
@@ -500,7 +501,7 @@ pub fn applyApiStreamLineToSession(
         if (std.mem.eql(u8, event_type, "response.output_text.delta")) {
             const content_delta = jsonStringValue(obj.get("delta")) orelse "";
             try appendAssistantStreamDelta(session, message_idx, content_delta, "");
-            if (content_delta.len > 0 and first_token_ms.* == 0) first_token_ms.* = std.time.milliTimestamp();
+            if (content_delta.len > 0 and first_token_ms.* == 0) first_token_ms.* = app_io.milliTimestamp();
             return false;
         }
         if (std.mem.eql(u8, event_type, "response.reasoning_summary_text.delta") or
@@ -508,7 +509,7 @@ pub fn applyApiStreamLineToSession(
         {
             const reasoning_delta = jsonStringValue(obj.get("delta")) orelse "";
             try appendAssistantStreamDelta(session, message_idx, "", reasoning_delta);
-            if (reasoning_delta.len > 0 and first_token_ms.* == 0) first_token_ms.* = std.time.milliTimestamp();
+            if (reasoning_delta.len > 0 and first_token_ms.* == 0) first_token_ms.* = app_io.milliTimestamp();
             return false;
         }
         if (std.mem.eql(u8, event_type, "response.completed")) {
@@ -555,7 +556,7 @@ pub fn applyApiStreamLineToSession(
     else
         "";
     try appendAssistantStreamDelta(session, message_idx, content_delta, reasoning_delta);
-    if ((content_delta.len > 0 or reasoning_delta.len > 0) and first_token_ms.* == 0) first_token_ms.* = std.time.milliTimestamp();
+    if ((content_delta.len > 0 or reasoning_delta.len > 0) and first_token_ms.* == 0) first_token_ms.* = app_io.milliTimestamp();
     return false;
 }
 
@@ -576,7 +577,7 @@ test "ai chat appends usage footer to completed assistant message" {
             .prompt_cache_miss_tokens = 7,
             .total_tokens = 46,
         },
-    }, std.time.milliTimestamp() - 2300);
+    }, app_io.milliTimestamp() - 2300);
 
     try std.testing.expectEqual(@as(usize, 1), session.messages.items.len);
     try std.testing.expect(session.messages.items[0].usage_footer != null);

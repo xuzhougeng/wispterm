@@ -1,3 +1,4 @@
+const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const types = @import("types.zig");
 const platform_atomic_file = @import("../../platform/atomic_file.zig");
@@ -54,7 +55,7 @@ pub fn loadDefault(allocator: std.mem.Allocator) !std.json.Parsed(CacheFile) {
 }
 
 pub fn loadFromPath(allocator: std.mem.Allocator, path: []const u8) !std.json.Parsed(CacheFile) {
-    const bytes = std.fs.cwd().readFileAlloc(allocator, path, MAX_CACHE_BYTES) catch |err| switch (err) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_CACHE_BYTES)) catch |err| switch (err) {
         error.FileNotFound => return try load(allocator, "{\"version\":1,\"records\":[]}"),
         else => return err,
     };

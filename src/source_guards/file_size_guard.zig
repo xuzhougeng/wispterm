@@ -39,22 +39,22 @@ test "lineCount counts newlines" {
 // only ever FAILS on a genuinely oversized file found on disk.
 test "no src/*.zig file exceeds the line backstop" {
     const gpa = std.testing.allocator;
-    var dir = std.fs.cwd().openDir("src", .{ .iterate = true }) catch return;
-    defer dir.close();
+    var dir = std.Io.Dir.cwd().openDir(std.testing.io, "src", .{ .iterate = true }) catch return;
+    defer dir.close(std.testing.io);
 
     var offenders = std.ArrayList(u8).empty;
     defer offenders.deinit(gpa);
 
     var walker = try dir.walk(gpa);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(std.testing.io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;
-        const source = try dir.readFileAlloc(gpa, entry.path, 16 * 1024 * 1024);
+        const source = try dir.readFileAlloc(std.testing.io, entry.path, gpa, .limited(16 * 1024 * 1024));
         defer gpa.free(source);
         const lines = lineCount(source);
         if (exceedsLimit(lines)) {
-            try offenders.writer(gpa).print("  src/{s}: {d} lines (> {d})\n", .{ entry.path, lines, max_lines });
+            try offenders.print(gpa, "  src/{s}: {d} lines (> {d})\n", .{ entry.path, lines, max_lines });
         }
     }
 

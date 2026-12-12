@@ -26,6 +26,7 @@
 ///   before one notify.
 /// - Mutex-based, not lock-free — adequate for our pattern with tiny critical
 ///   sections.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const xev = @import("xev");
 const Message = @import("message.zig").Message;
@@ -54,7 +55,7 @@ count: usize = 0,
 pending_resize: ?geometry.GridSize = null,
 pending_immediate_resize: ?geometry.GridSize = null,
 
-mutex: std.Thread.Mutex = .{},
+mutex: app_io.Mutex = .{},
 wakeup: xev.Async,
 
 pub fn init() !Mailbox {
@@ -293,7 +294,7 @@ test "deinit frees heap-owned write_alloc payload left in the ring" {
     // A leak here would fail the testing allocator. The ring keeps the owning
     // write_alloc, and deinit must drain+free it.
     var mailbox = try Mailbox.init();
-    const owned = try std.testing.allocator.dupe(u8, "x" ** (Message.WRITE_SMALL_MAX + 1));
+    const owned = try std.testing.allocator.dupe(u8, @import("../test_data.zig").repeat("x", Message.WRITE_SMALL_MAX + 1));
     const msg: Message = .{ .write_alloc = .{ .allocator = std.testing.allocator, .data = owned } };
     try std.testing.expectEqual(SendResult.queued, mailbox.sendWrite(msg));
     mailbox.deinit();

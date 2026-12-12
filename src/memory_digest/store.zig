@@ -2,6 +2,7 @@
 //! daily raw-session listing and the index; LLM summary fields arrive in
 //! M2. Everything goes through atomic replace so a crash never leaves a
 //! half-written artifact.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const atomic_file = @import("../platform/atomic_file.zig");
 
@@ -86,7 +87,7 @@ pub const Index = struct {
 
 /// Packed YYYYMMDD (ai_types.DateKey) → "YYYY-MM-DD".
 pub fn formatDate(date_key: u32, buf: *[10]u8) []const u8 {
-    _ = std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+    _ = std.mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
         date_key / 10000,
         date_key / 100 % 100,
         date_key % 100,
@@ -97,8 +98,8 @@ pub fn formatDate(date_key: u32, buf: *[10]u8) []const u8 {
 pub fn writeDaily(gpa: std.mem.Allocator, memory_root: []const u8, daily: Daily) !void {
     const dir = try std.fs.path.join(gpa, &.{ memory_root, "daily" });
     defer gpa.free(dir);
-    try std.fs.cwd().makePath(dir);
-    const name = try std.fmt.allocPrint(gpa, "{s}.json", .{daily.date});
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
+    const name = try gpa.print("{s}.json", .{daily.date});
     defer gpa.free(name);
     const path = try std.fs.path.join(gpa, &.{ dir, name });
     defer gpa.free(path);
@@ -106,7 +107,7 @@ pub fn writeDaily(gpa: std.mem.Allocator, memory_root: []const u8, daily: Daily)
 }
 
 pub fn writeIndex(gpa: std.mem.Allocator, memory_root: []const u8, index: Index) !void {
-    try std.fs.cwd().makePath(memory_root);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), memory_root);
     const path = try std.fs.path.join(gpa, &.{ memory_root, "index.json" });
     defer gpa.free(path);
     try writeJson(gpa, path, index);
@@ -134,7 +135,7 @@ pub fn upsertTimelineEntry(gpa: std.mem.Allocator, memory_root: []const u8, slug
     const arena = arena_state.allocator();
 
     const dir = try projectDir(arena, memory_root, slug);
-    try std.fs.cwd().makePath(dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
     const path = try std.fs.path.join(arena, &.{ dir, "timeline.json" });
 
     const FileShape = struct {
@@ -144,7 +145,7 @@ pub fn upsertTimelineEntry(gpa: std.mem.Allocator, memory_root: []const u8, slug
     };
 
     var existing: []const TimelineEntry = &.{};
-    if (std.fs.cwd().readFileAlloc(arena, path, 16 * 1024 * 1024)) |bytes| {
+    if (std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(16 * 1024 * 1024))) |bytes| {
         if (std.json.parseFromSlice(FileShape, arena, bytes, .{
             .ignore_unknown_fields = true,
         })) |parsed| {
@@ -192,7 +193,7 @@ pub fn upsertProject(gpa: std.mem.Allocator, memory_root: []const u8, slug: []co
     const arena = arena_state.allocator();
 
     const dir = try projectDir(arena, memory_root, slug);
-    try std.fs.cwd().makePath(dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
     const path = try std.fs.path.join(arena, &.{ dir, "project.json" });
 
     var proj: Project = .{
@@ -201,7 +202,7 @@ pub fn upsertProject(gpa: std.mem.Allocator, memory_root: []const u8, slug: []co
         .first_seen = date,
         .last_active = date,
     };
-    if (std.fs.cwd().readFileAlloc(arena, path, 16 * 1024 * 1024)) |bytes| {
+    if (std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(16 * 1024 * 1024))) |bytes| {
         if (std.json.parseFromSlice(Project, arena, bytes, .{
             .ignore_unknown_fields = true,
         })) |parsed| {
@@ -236,7 +237,7 @@ pub fn upsertProjectAlias(gpa: std.mem.Allocator, memory_root: []const u8, slug:
     const arena = arena_state.allocator();
 
     const dir = try projectDir(arena, memory_root, slug);
-    try std.fs.cwd().makePath(dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
     const path = try std.fs.path.join(arena, &.{ dir, "project.json" });
 
     var proj: Project = .{
@@ -245,7 +246,7 @@ pub fn upsertProjectAlias(gpa: std.mem.Allocator, memory_root: []const u8, slug:
         .first_seen = date,
         .last_active = date,
     };
-    if (std.fs.cwd().readFileAlloc(arena, path, 16 * 1024 * 1024)) |bytes| {
+    if (std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(16 * 1024 * 1024))) |bytes| {
         if (std.json.parseFromSlice(Project, arena, bytes, .{
             .ignore_unknown_fields = true,
         })) |parsed| {
@@ -304,7 +305,7 @@ pub fn appendRunRecord(gpa: std.mem.Allocator, memory_root: []const u8, rec: Run
     const arena = arena_state.allocator();
 
     const dir = try std.fs.path.join(arena, &.{ memory_root, "state" });
-    try std.fs.cwd().makePath(dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
     const path = try std.fs.path.join(arena, &.{ dir, "runs.json" });
 
     const FileShape = struct {
@@ -313,7 +314,7 @@ pub fn appendRunRecord(gpa: std.mem.Allocator, memory_root: []const u8, rec: Run
     };
 
     var existing: []const RunRecord = &.{};
-    if (std.fs.cwd().readFileAlloc(arena, path, MAX_RUNS_STORE_BYTES)) |bytes| {
+    if (std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, arena, .limited(MAX_RUNS_STORE_BYTES))) |bytes| {
         if (std.json.parseFromSlice(FileShape, arena, bytes, .{
             .ignore_unknown_fields = true,
         })) |parsed| {
@@ -401,7 +402,7 @@ pub const SummaryStore = struct {
     pub fn loadFromPath(gpa: std.mem.Allocator, path: []const u8) !SummaryStore {
         var store = SummaryStore.init(gpa);
         errdefer store.deinit();
-        const bytes = std.fs.cwd().readFileAlloc(gpa, path, MAX_SUMMARY_STORE_BYTES) catch |err| switch (err) {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, gpa, .limited(MAX_SUMMARY_STORE_BYTES)) catch |err| switch (err) {
             error.FileNotFound => return store,
             else => return err,
         };
@@ -440,7 +441,7 @@ test "memory_digest_store: writeDaily creates dirs and overwrites idempotently" 
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     const daily: Daily = .{
@@ -458,7 +459,7 @@ test "memory_digest_store: writeDaily creates dirs and overwrites idempotently" 
     try writeDaily(allocator, root, daily);
     try writeDaily(allocator, root, daily); // idempotent overwrite
 
-    const bytes = try tmp.dir.readFileAlloc(allocator, "daily/2026-07-07.json", 1 << 20);
+    const bytes = try tmp.dir.readFileAlloc(app_io.io(), "daily/2026-07-07.json", allocator, .limited(1 << 20));
     defer allocator.free(bytes);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"session_id\": \"s1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"schema_version\": 1") != null);
@@ -468,7 +469,7 @@ test "memory_digest_store: writeIndex lands at root" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try writeIndex(allocator, root, .{
@@ -476,7 +477,7 @@ test "memory_digest_store: writeIndex lands at root" {
         .days = &.{"2026-07-07"},
         .projects = &.{.{ .slug = "phantty", .name = "phantty", .last_active = "2026-07-07", .session_count = 3 }},
     });
-    const bytes = try tmp.dir.readFileAlloc(allocator, "index.json", 1 << 20);
+    const bytes = try tmp.dir.readFileAlloc(app_io.io(), "index.json", allocator, .limited(1 << 20));
     defer allocator.free(bytes);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"phantty\"") != null);
 }
@@ -485,14 +486,14 @@ test "memory_digest_store: upsertTimelineEntry creates, appends, then replaces i
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try upsertTimelineEntry(allocator, root, "phantty", .{ .date = "2026-07-07", .summary = "day one" });
     try upsertTimelineEntry(allocator, root, "phantty", .{ .date = "2026-07-08", .summary = "day two" });
 
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/timeline.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/timeline.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(struct {
             slug: []const u8 = "",
@@ -509,7 +510,7 @@ test "memory_digest_store: upsertTimelineEntry creates, appends, then replaces i
     // Replay the first date with a new summary: must replace, not duplicate.
     try upsertTimelineEntry(allocator, root, "phantty", .{ .date = "2026-07-07", .summary = "day one revised" });
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/timeline.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/timeline.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(struct {
             entries: []const TimelineEntry = &.{},
@@ -526,12 +527,12 @@ test "memory_digest_store: upsertProject creates then extends paths and active r
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try upsertProject(allocator, root, "phantty", "/home/me/phantty", "2026-07-05");
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/project.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/project.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(Project, allocator, bytes, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
@@ -545,7 +546,7 @@ test "memory_digest_store: upsertProject creates then extends paths and active r
     // Second call: new path (ssh alias) + later date → paths grows, last_active advances.
     try upsertProject(allocator, root, "phantty", "ssh:hk:/root/phantty", "2026-07-07");
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/project.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/project.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(Project, allocator, bytes, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
@@ -557,7 +558,7 @@ test "memory_digest_store: upsertProject creates then extends paths and active r
     // Earlier date → first_seen moves back; same path is not duplicated.
     try upsertProject(allocator, root, "phantty", "/home/me/phantty", "2026-07-01");
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/project.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/project.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(Project, allocator, bytes, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
@@ -571,12 +572,12 @@ test "memory_digest_store: upsertProjectAlias creates then dedupes aliases, exte
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try upsertProjectAlias(allocator, root, "phantty", "ssh:hk:/root/phantty", "2026-07-05");
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/project.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/project.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(Project, allocator, bytes, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
@@ -591,7 +592,7 @@ test "memory_digest_store: upsertProjectAlias creates then dedupes aliases, exte
     // Same alias again -> not duplicated.
     try upsertProjectAlias(allocator, root, "phantty", "ssh:hk:/root/phantty", "2026-07-06");
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "projects/phantty/project.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "projects/phantty/project.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(Project, allocator, bytes, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
@@ -623,7 +624,7 @@ test "memory_digest_store: SummaryStore save and load roundtrip" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir);
     const path = try std.fs.path.join(allocator, &.{ dir, "session_summaries.json" });
     defer allocator.free(path);
@@ -653,12 +654,12 @@ test "memory_digest_store: appendRunRecord creates, appends, then truncates to 6
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try appendRunRecord(allocator, root, .{ .started_at = 1, .status = "ok" });
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "state/runs.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "state/runs.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(struct {
             runs: []const RunRecord = &.{},
@@ -670,7 +671,7 @@ test "memory_digest_store: appendRunRecord creates, appends, then truncates to 6
 
     try appendRunRecord(allocator, root, .{ .started_at = 2, .status = "failed" });
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "state/runs.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "state/runs.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(struct {
             runs: []const RunRecord = &.{},
@@ -688,7 +689,7 @@ test "memory_digest_store: appendRunRecord creates, appends, then truncates to 6
         try appendRunRecord(allocator, root, .{ .started_at = i, .status = "ok" });
     }
     {
-        const bytes = try tmp.dir.readFileAlloc(allocator, "state/runs.json", 1 << 20);
+        const bytes = try tmp.dir.readFileAlloc(app_io.io(), "state/runs.json", allocator, .limited(1 << 20));
         defer allocator.free(bytes);
         const parsed = try std.json.parseFromSlice(struct {
             runs: []const RunRecord = &.{},
@@ -704,7 +705,7 @@ test "memory_digest_store: appendRunRecord round-trips token usage fields" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
     try appendRunRecord(allocator, root, .{
@@ -715,7 +716,7 @@ test "memory_digest_store: appendRunRecord round-trips token usage fields" {
         .total_tokens = 168,
     });
 
-    const bytes = try tmp.dir.readFileAlloc(allocator, "state/runs.json", 1 << 20);
+    const bytes = try tmp.dir.readFileAlloc(app_io.io(), "state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(bytes);
     const parsed = try std.json.parseFromSlice(struct {
         runs: []const RunRecord = &.{},
@@ -729,7 +730,7 @@ test "memory_digest_store: appendRunRecord round-trips token usage fields" {
     // A record with no usage set (M1-era stub path) defaults to 0 — schema
     // compatibility with pre-M5 runs.json entries missing these fields.
     try appendRunRecord(allocator, root, .{ .started_at = 2, .status = "ok" });
-    const bytes2 = try tmp.dir.readFileAlloc(allocator, "state/runs.json", 1 << 20);
+    const bytes2 = try tmp.dir.readFileAlloc(app_io.io(), "state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(bytes2);
     const parsed2 = try std.json.parseFromSlice(struct {
         runs: []const RunRecord = &.{},
@@ -742,15 +743,15 @@ test "memory_digest_store: appendRunRecord rebuilds from a corrupt runs.json" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(root);
 
-    try tmp.dir.makePath("state");
-    try tmp.dir.writeFile(.{ .sub_path = "state/runs.json", .data = "{\"schema_version\":1,\"runs\":[{brok" });
+    try tmp.dir.createDirPath(app_io.io(), "state");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "state/runs.json", .data = "{\"schema_version\":1,\"runs\":[{brok" });
 
     try appendRunRecord(allocator, root, .{ .started_at = 42, .status = "ok" });
 
-    const bytes = try tmp.dir.readFileAlloc(allocator, "state/runs.json", 1 << 20);
+    const bytes = try tmp.dir.readFileAlloc(app_io.io(), "state/runs.json", allocator, .limited(1 << 20));
     defer allocator.free(bytes);
     const parsed = try std.json.parseFromSlice(struct {
         runs: []const RunRecord = &.{},
@@ -768,12 +769,12 @@ test "memory_digest_store: SummaryStore missing or corrupt file loads empty" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
     defer allocator.free(dir);
     const path = try std.fs.path.join(allocator, &.{ dir, "session_summaries.json" });
     defer allocator.free(path);
 
-    try tmp.dir.writeFile(.{ .sub_path = "session_summaries.json", .data = "{\"schema_version\":1,\"records\":[{brok" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "session_summaries.json", .data = "{\"schema_version\":1,\"records\":[{brok" });
     var corrupt = try SummaryStore.loadFromPath(allocator, path);
     defer corrupt.deinit();
     try std.testing.expectEqual(@as(usize, 0), corrupt.records.items.len);
@@ -783,7 +784,7 @@ test "memory_digest_store: DailySession source_file round-trips and defaults for
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
 
     try writeDaily(a, root, .{
@@ -802,7 +803,7 @@ test "memory_digest_store: DailySession source_file round-trips and defaults for
 
     const path = try std.fs.path.join(a, &.{ root, "daily", "2026-07-09.json" });
     defer a.free(path);
-    const bytes = try std.fs.cwd().readFileAlloc(a, path, 1 << 20);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, a, .limited(1 << 20));
     defer a.free(bytes);
     var parsed = try std.json.parseFromSlice(Daily, a, bytes, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();

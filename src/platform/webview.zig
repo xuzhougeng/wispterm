@@ -93,23 +93,23 @@ test "platform webview exposes backend-neutral browser API" {
     try std.testing.expect(@hasDecl(@This(), "urlFromUtf8"));
 
     const create_info = @typeInfo(@TypeOf(create)).@"fn";
-    try std.testing.expectEqual(@as(usize, 3), create_info.params.len);
-    try std.testing.expect(create_info.params[0].type.? == @This().NativeWindowHandle);
-    try std.testing.expect(create_info.params[1].type.? == @This().Bounds);
-    try std.testing.expect(create_info.params[2].type.? == @This().Url);
+    try std.testing.expectEqual(@as(usize, 3), create_info.param_types.len);
+    try std.testing.expect(create_info.param_types[0].? == @This().NativeWindowHandle);
+    try std.testing.expect(create_info.param_types[1].? == @This().Bounds);
+    try std.testing.expect(create_info.param_types[2].? == @This().Url);
 
     const set_bounds_info = @typeInfo(@TypeOf(setBounds)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), set_bounds_info.params.len);
-    try std.testing.expect(set_bounds_info.params[0].type.? == *@This().Browser);
-    try std.testing.expect(set_bounds_info.params[1].type.? == @This().Bounds);
+    try std.testing.expectEqual(@as(usize, 2), set_bounds_info.param_types.len);
+    try std.testing.expect(set_bounds_info.param_types[0].? == *@This().Browser);
+    try std.testing.expect(set_bounds_info.param_types[1].? == @This().Bounds);
 
     const navigate_info = @typeInfo(@TypeOf(navigate)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), navigate_info.params.len);
-    try std.testing.expect(navigate_info.params[1].type.? == @This().Url);
+    try std.testing.expectEqual(@as(usize, 2), navigate_info.param_types.len);
+    try std.testing.expect(navigate_info.param_types[1].? == @This().Url);
 
     const reload_info = @typeInfo(@TypeOf(reload)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), reload_info.params.len);
-    try std.testing.expect(reload_info.params[0].type.? == *@This().Browser);
+    try std.testing.expectEqual(@as(usize, 1), reload_info.param_types.len);
+    try std.testing.expect(reload_info.param_types[0].? == *@This().Browser);
 
     var url_buf: UrlBuffer = undefined;
     const url = urlFromUtf8("https://example.test", &url_buf).?;

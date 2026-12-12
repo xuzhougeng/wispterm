@@ -17,6 +17,7 @@
 /// Every config key is also a valid CLI flag: `--key value` or `--key=value`.
 const Config = @This();
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const ai_agent_config = @import("agent/config.zig");
@@ -81,10 +82,10 @@ pub const Theme = struct {
     }
 
     pub fn loadFromFile(allocator: std.mem.Allocator, path: []const u8) !Theme {
-        const file = try std.fs.cwd().openFile(path, .{});
-        defer file.close();
+        const file = try std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
+        defer file.close(app_io.io());
 
-        const content = try file.readToEndAlloc(allocator, 1024 * 1024);
+        const content = try app_io.readToEndAlloc(file, allocator, 1024 * 1024);
         defer allocator.free(content);
 
         return parseThemeContent(content);
@@ -636,7 +637,7 @@ foreground: ?Color = null,
 
 /// Palette color overrides. Indexed 0-15 for the 16 ANSI colors.
 /// Use syntax: palette = N=#RRGGBB (e.g., palette = 0=#000000)
-palette_overrides: [16]?Color = .{null} ** 16,
+palette_overrides: [16]?Color = @splat(null),
 
 // ============================================================================
 // Background Image
@@ -770,7 +771,8 @@ pub fn sessionFilePath(allocator: std.mem.Allocator) ![]const u8 {
 
 /// Print the path that would be used for the config file.
 pub fn printConfigPath(allocator: std.mem.Allocator) void {
-    writeConfigPath(allocator, std.fs.File.stdout().deprecatedWriter()) catch {};
+    var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+    writeConfigPath(allocator, &output.interface) catch {};
 }
 
 pub fn writeConfigPath(allocator: std.mem.Allocator, writer: anytype) !void {
@@ -783,8 +785,9 @@ pub fn writeConfigPath(allocator: std.mem.Allocator, writer: anytype) !void {
 }
 
 fn mainConfigPathArgFromProcess(allocator: std.mem.Allocator) !?[]const u8 {
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    var args_arena = std.heap.ArenaAllocator.init(allocator);
+    defer args_arena.deinit();
+    const args = try app_io.args().toSlice(args_arena.allocator());
     return mainConfigPathArg(allocator, args);
 }
 
@@ -844,10 +847,10 @@ fn selectConfigFilePath(
 
 fn pathExists(path: []const u8) bool {
     if (std.fs.path.isAbsolute(path)) {
-        std.fs.accessAbsolute(path, .{}) catch return false;
+        std.Io.Dir.accessAbsolute(app_io.io(), path, .{}) catch return false;
         return true;
     }
-    std.fs.cwd().access(path, .{}) catch return false;
+    std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch return false;
     return true;
 }
 
@@ -871,10 +874,10 @@ fn dupeString(self: *Config, allocator: std.mem.Allocator, value: []const u8) ?[
 
 /// Load config values from a file. Values override current state.
 fn loadFile(self: *Config, allocator: std.mem.Allocator, path: []const u8) !void {
-    const file = try std.fs.cwd().openFile(path, .{});
-    defer file.close();
+    const file = try std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
+    defer file.close(app_io.io());
 
-    const content = try file.readToEndAlloc(allocator, 1024 * 1024);
+    const content = try app_io.readToEndAlloc(file, allocator, 1024 * 1024);
     defer allocator.free(content);
 
     const dir = std.fs.path.dirname(path) orelse ".";
@@ -1540,8 +1543,9 @@ fn loadConfigFileDirective(self: *Config, allocator: std.mem.Allocator, raw_path
 
 /// Parse CLI args and apply them to the config (highest priority).
 fn loadCliArgs(self: *Config, allocator: std.mem.Allocator) !void {
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    var args_arena = std.heap.ArenaAllocator.init(allocator);
+    defer args_arena.deinit();
+    const args = try app_io.args().toSlice(args_arena.allocator());
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -1610,8 +1614,9 @@ pub fn isSpecialCommand(flag: []const u8) bool {
 
 /// Check if CLI args contain a specific command flag (e.g. --list-fonts).
 pub fn hasCommand(allocator: std.mem.Allocator, command: []const u8) bool {
-    const args = std.process.argsAlloc(allocator) catch return false;
-    defer std.process.argsFree(allocator, args);
+    var args_arena = std.heap.ArenaAllocator.init(allocator);
+    defer args_arena.deinit();
+    const args = app_io.args().toSlice(args_arena.allocator()) catch return false;
 
     for (args[1..]) |arg| {
         const flag = stripDashes(arg);
@@ -1694,7 +1699,8 @@ fn applyColorOverrides(self: *Config) void {
 // ============================================================================
 
 pub fn listThemes() void {
-    writeThemes(std.fs.File.stdout().deprecatedWriter()) catch {};
+    var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+    writeThemes(&output.interface) catch {};
 }
 
 pub fn writeThemes(writer: anytype) !void {
@@ -1707,7 +1713,8 @@ pub fn writeThemes(writer: anytype) !void {
 }
 
 pub fn printHelp() void {
-    writeHelp(std.fs.File.stdout().deprecatedWriter()) catch {};
+    var output = std.Io.File.stdout().writerStreaming(app_io.io(), &.{});
+    writeHelp(&output.interface) catch {};
 }
 
 pub fn writeHelp(writer: anytype) !void {
@@ -1847,10 +1854,10 @@ pub fn ensureConfigExists(allocator: std.mem.Allocator) void {
 
     // Create parent directory recursively
     if (std.fs.path.dirname(path)) |dir| {
-        std.fs.cwd().makePath(dir) catch return;
+        std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch return;
     }
 
-    std.fs.cwd().access(path, .{}) catch |err| switch (err) {
+    std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch |err| switch (err) {
         error.FileNotFound => {
             platform_atomic_file.writeFileReplaceSafe(path, default_config_template) catch return;
             log.info("created default config file: {s}", .{path});
@@ -1878,13 +1885,13 @@ pub fn openConfigInEditor(allocator: std.mem.Allocator) void {
     // Create parent directory recursively
     if (std.fs.path.dirname(path)) |dir| {
         std.debug.print("[config] creating directory: {s}\n", .{dir});
-        std.fs.cwd().makePath(dir) catch |err| {
+        std.Io.Dir.cwd().createDirPath(app_io.io(), dir) catch |err| {
             std.debug.print("[config] ERROR: failed to create directory: {}\n", .{err});
             return;
         };
     }
 
-    std.fs.cwd().access(path, .{}) catch |err| switch (err) {
+    std.Io.Dir.cwd().access(app_io.io(), path, .{}) catch |err| switch (err) {
         error.FileNotFound => {
             platform_atomic_file.writeFileReplaceSafe(path, default_config_template) catch |write_err| {
                 std.debug.print("[config] ERROR: failed to create config file: {}\n", .{write_err});
@@ -1916,7 +1923,7 @@ pub fn setConfigValue(allocator: std.mem.Allocator, key: []const u8, value: []co
     const path = try configFilePath(allocator);
     defer allocator.free(path);
 
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch |err| switch (err) {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => "",
         else => return err,
     };
@@ -1943,10 +1950,10 @@ pub fn setConfigValueInContent(allocator: std.mem.Allocator, content: []const u8
     var replaced = false;
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         if (configLineMatchesKey(line, key)) {
             if (!replaced) {
-                try out.writer(allocator).print("{s} = {s}\n", .{ key, value });
+                try out.print(allocator, "{s} = {s}\n", .{ key, value });
                 replaced = true;
             }
             // Drop later duplicate active lines for the same key.
@@ -1962,7 +1969,7 @@ pub fn setConfigValueInContent(allocator: std.mem.Allocator, content: []const u8
         if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') {
             try out.append(allocator, '\n');
         }
-        try out.writer(allocator).print("{s} = {s}\n", .{ key, value });
+        try out.print(allocator, "{s} = {s}\n", .{ key, value });
     }
 
     return out.toOwnedSlice(allocator);
@@ -1977,7 +1984,7 @@ pub fn stripConfigKeys(allocator: std.mem.Allocator, content: []const u8, keys: 
 
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line_raw| {
-        const line = std.mem.trimRight(u8, line_raw, "\r");
+        const line = std.mem.trimEnd(u8, line_raw, "\r");
         var should_remove = false;
         for (keys) |key| {
             if (configLineMatchesKey(line, key)) {
@@ -2002,7 +2009,7 @@ pub fn removeConfigKeys(allocator: std.mem.Allocator, keys: []const []const u8) 
     const path = try configFilePath(allocator);
     defer allocator.free(path);
 
-    const content = std.fs.cwd().readFileAlloc(allocator, path, 1024 * 1024) catch |err| switch (err) {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch |err| switch (err) {
         error.FileNotFound => "",
         else => return err,
     };
@@ -2220,7 +2227,7 @@ fn stripInlineComment(s: []const u8) []const u8 {
         if (ch == '"' and !escaped) {
             in_quotes = !in_quotes;
         } else if (ch == '#' and !in_quotes and i > 0 and std.ascii.isWhitespace(s[i - 1])) {
-            return std.mem.trimRight(u8, s[0..i], " \t");
+            return std.mem.trimEnd(u8, s[0..i], " \t");
         }
         escaped = false;
     }
@@ -2256,8 +2263,8 @@ test "config: explicit main config path beats portable and default paths" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_path = try tmp.dir.realpath(".", &dir_buf);
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &dir_buf)];
     const portable_path = try std.fs.path.join(allocator, &.{ dir_path, "wispterm.conf" });
     defer allocator.free(portable_path);
     const default_path = try std.fs.path.join(allocator, &.{ dir_path, "appdata", "config" });
@@ -2265,8 +2272,8 @@ test "config: explicit main config path beats portable and default paths" {
     const explicit_path = try std.fs.path.join(allocator, &.{ dir_path, "profiles", "shell.conf" });
     defer allocator.free(explicit_path);
 
-    var portable_file = try tmp.dir.createFile("wispterm.conf", .{});
-    portable_file.close();
+    var portable_file = try tmp.dir.createFile(app_io.io(), "wispterm.conf", .{});
+    portable_file.close(app_io.io());
 
     const selected = try selectConfigFilePath(allocator, explicit_path, portable_path, default_path);
     defer allocator.free(selected);
@@ -2279,15 +2286,15 @@ test "config: portable config next to exe beats default config when present" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_path = try tmp.dir.realpath(".", &dir_buf);
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &dir_buf)];
     const portable_path = try std.fs.path.join(allocator, &.{ dir_path, "wispterm.conf" });
     defer allocator.free(portable_path);
     const default_path = try std.fs.path.join(allocator, &.{ dir_path, "appdata", "config" });
     defer allocator.free(default_path);
 
-    var portable_file = try tmp.dir.createFile("wispterm.conf", .{});
-    portable_file.close();
+    var portable_file = try tmp.dir.createFile(app_io.io(), "wispterm.conf", .{});
+    portable_file.close(app_io.io());
 
     const selected = try selectConfigFilePath(allocator, null, portable_path, default_path);
     defer allocator.free(selected);
@@ -2300,8 +2307,8 @@ test "config: default config is used when explicit and portable paths are absent
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_path = try tmp.dir.realpath(".", &dir_buf);
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &dir_buf)];
     const portable_path = try std.fs.path.join(allocator, &.{ dir_path, "wispterm.conf" });
     defer allocator.free(portable_path);
     const default_path = try std.fs.path.join(allocator, &.{ dir_path, "appdata", "config" });
@@ -2329,7 +2336,9 @@ test "config: help text is writable to a caller-provided writer" {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     defer out.deinit(allocator);
 
-    try writeHelp(out.writer(allocator));
+    var help = std.Io.Writer.Allocating.init(allocator);
+    try writeHelp(&help.writer);
+    out = help.toArrayList();
 
     try std.testing.expect(std.mem.indexOf(u8, out.items, "Usage: wispterm [options]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.items, "--config <path>") != null);
@@ -2389,9 +2398,9 @@ test "config: a config-file that includes itself stops instead of recursing fore
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "loop.conf", .data = "window-width = 90\nconfig-file = loop.conf\n" });
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_path = try tmp.dir.realpath(".", &dir_buf);
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "loop.conf", .data = "window-width = 90\nconfig-file = loop.conf\n" });
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &dir_buf)];
 
     var cfg: Config = .{};
     defer cfg.deinit(allocator);
@@ -2452,10 +2461,12 @@ test "config: env follows ghostty repeatable map semantics" {
 
 test "config: help lists working-directory CLI option" {
     const allocator = std.testing.allocator;
-    var out = std.ArrayList(u8){};
+    var out = std.ArrayList(u8).empty;
     defer out.deinit(allocator);
 
-    try writeHelp(out.writer(allocator));
+    var help = std.Io.Writer.Allocating.init(allocator);
+    try writeHelp(&help.writer);
+    out = help.toArrayList();
     try std.testing.expect(std.mem.indexOf(u8, out.items, "--working-directory <path>") != null);
 }
 
@@ -2569,7 +2580,7 @@ test "config: settings reset strips settings-page keys but preserves everything 
     for (settings_reset_keys) |key| {
         var lines = std.mem.splitScalar(u8, stripped, '\n');
         while (lines.next()) |line| {
-            if (configLineMatchesKey(std.mem.trimRight(u8, line, "\r"), key)) {
+            if (configLineMatchesKey(std.mem.trimEnd(u8, line, "\r"), key)) {
                 std.debug.print("reset left an active line for key: {s}\n", .{key});
                 return error.SettingKeyNotStripped;
             }

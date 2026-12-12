@@ -84,5 +84,5 @@ test "mergeGates prompts when either side would" {
 /// Allocate a human-readable approval reason naming the protected path. Returns
 /// null on OOM (callers fall back to a static reason).
 pub fn allocBlacklistReason(allocator: std.mem.Allocator, matched: []const u8) ?[]u8 {
-    return std.fmt.allocPrint(allocator, "Reads protected path \"{s}\" — confirm to allow", .{matched}) catch null;
+    return allocator.print("Reads protected path \"{s}\" — confirm to allow", .{matched}) catch null;
 }

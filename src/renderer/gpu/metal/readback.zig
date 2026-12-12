@@ -76,7 +76,7 @@ fn extractRgbaBottomUp(
 test "extractRgbaBottomUp swaps BGRA->RGBA and flips to bottom-up" {
     // 2x2 BGRA top-down image, stride padded past the 8 used bytes.
     const stride: usize = 16;
-    var src = [_]u8{0} ** (stride * 2);
+    var src = @as([(stride * 2)]u8, @splat(0));
     // top row:    left = B,G,R,A = 10,20,30,40 ; right = 11,21,31,41
     src[0..4].* = .{ 10, 20, 30, 40 };
     src[4..8].* = .{ 11, 21, 31, 41 };
@@ -94,7 +94,7 @@ test "extractRgbaBottomUp swaps BGRA->RGBA and flips to bottom-up" {
 }
 
 test "extractRgbaBottomUp rejects out-of-bounds rect" {
-    var src = [_]u8{0} ** 16;
+    var src = @as([16]u8, @splat(0));
     var out: [4]u8 = undefined;
     try std.testing.expectError(error.InvalidReadbackRect, extractRgbaBottomUp(&src, 8, 2, 2, 2, 0, 1, 1, &out));
     try std.testing.expectError(error.InvalidReadbackRect, extractRgbaBottomUp(&src, 8, 2, 2, 0, 2, 1, 1, &out));

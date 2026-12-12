@@ -1,5 +1,6 @@
 //! Windows: the key lives in `<config-dir>/passwords.key`, sealed with DPAPI
 //! (CryptProtectData) so it only unseals under this Windows user account.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const windows = std.os.windows;
 const platform_dirs = @import("dirs.zig");
@@ -20,7 +21,7 @@ extern "crypt32" fn CryptProtectData(
     prompt: ?*anyopaque,
     flags: u32,
     data_out: *DATA_BLOB,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "crypt32" fn CryptUnprotectData(
     data_in: *const DATA_BLOB,
@@ -30,7 +31,7 @@ extern "crypt32" fn CryptUnprotectData(
     prompt: ?*anyopaque,
     flags: u32,
     data_out: *DATA_BLOB,
-) callconv(.winapi) windows.BOOL;
+) callconv(.winapi) i32;
 
 extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
 
@@ -46,7 +47,7 @@ pub fn loadOrCreate(allocator: std.mem.Allocator) ![32]u8 {
     defer allocator.free(path);
     const entropy = blob(entropy_bytes);
 
-    if (std.fs.cwd().readFileAlloc(allocator, path, 4096)) |sealed| {
+    if (std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(4096))) |sealed| {
         defer allocator.free(sealed);
         var out: DATA_BLOB = .{ .cbData = 0, .pbData = null };
         if (CryptUnprotectData(&blob(sealed), null, &entropy, null, null, CRYPTPROTECT_UI_FORBIDDEN, &out) == 0) return error.KeyUnsealFailed;
@@ -64,7 +65,7 @@ pub fn loadOrCreate(allocator: std.mem.Allocator) ![32]u8 {
     }
 
     var key: [32]u8 = undefined;
-    std.crypto.random.bytes(&key);
+    app_io.io().random(&key);
     var out: DATA_BLOB = .{ .cbData = 0, .pbData = null };
     if (CryptProtectData(&blob(&key), null, &entropy, null, null, CRYPTPROTECT_UI_FORBIDDEN, &out) == 0) return error.KeySealFailed;
     defer _ = LocalFree(out.pbData);

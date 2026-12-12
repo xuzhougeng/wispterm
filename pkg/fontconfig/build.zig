@@ -19,11 +19,10 @@ pub fn build(b: *std.Build) void {
 /// Resolve a pkg-config variable (e.g. "includedir") at configure time so the
 /// header path is not hardcoded per distro. Returns null if unavailable.
 fn pkgConfigVariable(b: *std.Build, lib: []const u8, variable: []const u8) ?[]const u8 {
-    const result = std.process.Child.run(.{
-        .allocator = b.allocator,
+    const result = std.process.run(b.allocator, b.graph.io, .{
         .argv = &.{ "pkg-config", b.fmt("--variable={s}", .{variable}), lib },
     }) catch return null;
-    if (result.term != .Exited or result.term.Exited != 0) return null;
+    if (result.term != .exited or result.term.exited != 0) return null;
     const trimmed = std.mem.trim(u8, result.stdout, " \t\r\n");
     return if (trimmed.len == 0) null else b.dupe(trimmed);
 }

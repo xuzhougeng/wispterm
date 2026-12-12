@@ -1,5 +1,6 @@
 //! Preview path detection, source loading, and terminal preview commands.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Surface = @import("../Surface.zig");
 const file_explorer = @import("../file_explorer.zig");
@@ -87,11 +88,11 @@ fn finishPreviewRead(allocator: std.mem.Allocator, source: []u8, limit: usize, a
 /// cap instead of failing on a larger file (unlike `readToEndAlloc`, which errors
 /// with StreamTooLong). The returned buffer is sized to the bytes actually read,
 /// so a huge log yields exactly its first `max_bytes` for the head-window policy.
-fn readFileHeadAlloc(allocator: std.mem.Allocator, file: std.fs.File, max_bytes: usize) ![]u8 {
+fn readFileHeadAlloc(allocator: std.mem.Allocator, file: std.Io.File, max_bytes: usize) ![]u8 {
     const buf = allocator.alloc(u8, max_bytes) catch return error.PreviewFailed;
     var total: usize = 0;
     while (total < max_bytes) {
-        const n = file.read(buf[total..]) catch {
+        const n = app_io.read(file, buf[total..]) catch {
             allocator.free(buf);
             return error.PreviewFailed;
         };
@@ -129,11 +130,11 @@ pub fn readLocalPreviewSource(allocator: std.mem.Allocator, path: []const u8, li
 
     var file = blk: {
         if (std.fs.path.isAbsolute(open_path)) {
-            break :blk std.fs.openFileAbsolute(open_path, .{}) catch return error.PreviewFailed;
+            break :blk std.Io.Dir.openFileAbsolute(app_io.io(), open_path, .{}) catch return error.PreviewFailed;
         }
-        break :blk std.fs.cwd().openFile(open_path, .{}) catch return error.PreviewFailed;
+        break :blk std.Io.Dir.cwd().openFile(app_io.io(), open_path, .{}) catch return error.PreviewFailed;
     };
-    defer file.close();
+    defer file.close(app_io.io());
 
     // Read up to limit+1 bytes: the +1 makes an over-limit file observable
     // (source.len > limit) so finishPreviewRead can truncate (text) or reject it.
@@ -144,7 +145,7 @@ pub fn readLocalPreviewSource(allocator: std.mem.Allocator, path: []const u8, li
 fn buildRemotePreviewReadCommand(allocator: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
     var path_buf: [1024]u8 = undefined;
     const path_expr = platform_remote_file.shellPathExpr(&path_buf, path) orelse return error.PreviewFailed;
-    return std.fmt.allocPrint(allocator, "head -c {} -- {s}", .{ limit + 1, path_expr });
+    return allocator.print("head -c {} -- {s}", .{ limit + 1, path_expr });
 }
 
 /// Signature of `scp.sshExecCapped`, isolated so tests can inject a fake exec.
@@ -204,7 +205,7 @@ pub fn readPreviewSourceForKind(allocator: std.mem.Allocator, source_kind: Sourc
 fn buildWslPreviewReadCommand(allocator: std.mem.Allocator, path: []const u8, limit: usize) ![]u8 {
     var path_buf: [1024]u8 = undefined;
     const path_expr = platform_remote_file.wslPathExpr(&path_buf, path) orelse return error.PreviewFailed;
-    return std.fmt.allocPrint(allocator, "head -c {} -- {s}", .{ limit + 1, path_expr });
+    return allocator.print("head -c {} -- {s}", .{ limit + 1, path_expr });
 }
 
 pub fn readWslPreviewSource(allocator: std.mem.Allocator, path: []const u8, limit: usize, allow_truncate: bool) !PreviewRead {
@@ -233,9 +234,9 @@ fn isUnixAbsoluteOrHome(path: []const u8) bool {
 fn joinUnixPreviewPath(allocator: std.mem.Allocator, cwd: []const u8, path: []const u8) ![]u8 {
     if (isUnixAbsoluteOrHome(path)) return allocator.dupe(u8, path);
     if (cwd.len == 0) return allocator.dupe(u8, path);
-    if (std.mem.eql(u8, cwd, "/")) return std.fmt.allocPrint(allocator, "/{s}", .{path});
-    const base = std.mem.trimRight(u8, cwd, "/");
-    return std.fmt.allocPrint(allocator, "{s}/{s}", .{ base, path });
+    if (std.mem.eql(u8, cwd, "/")) return allocator.print("/{s}", .{path});
+    const base = std.mem.trimEnd(u8, cwd, "/");
+    return allocator.print("{s}/{s}", .{ base, path });
 }
 
 /// Remote command that prints the working directory of tmux's active pane.
@@ -428,8 +429,8 @@ test "preview_source: local read truncates an over-limit text file to a head win
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const content = "line1\nline2\nline3\nline4\n"; // 24 bytes, four 6-byte lines
-    try tmp.dir.writeFile(.{ .sub_path = "big.log", .data = content });
-    const path = try tmp.dir.realpathAlloc(allocator, "big.log");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "big.log", .data = content });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "big.log", allocator);
     defer allocator.free(path);
 
     // Over the limit (12): reads 13 bytes, trims to the last newline within 12 ->

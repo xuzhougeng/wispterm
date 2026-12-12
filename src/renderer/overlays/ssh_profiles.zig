@@ -22,9 +22,9 @@ pub const State = struct {
     list_visible: bool = false,
     form_visible: bool = false,
     proxy_display_buf: [80]u8 = undefined,
-    focus: usize = @intFromEnum(SshField.name),
+    focus: usize = @backingInt(SshField.name),
     bufs: [SSH_FIELD_COUNT][SSH_FIELD_MAX]u8 = undefined,
-    lens: [SSH_FIELD_COUNT]usize = .{0} ** SSH_FIELD_COUNT,
+    lens: [SSH_FIELD_COUNT]usize = @splat(0),
     profiles: [SSH_PROFILE_MAX]SshProfile = undefined,
     profile_count: usize = 0,
     profiles_loaded: bool = false,
@@ -37,16 +37,16 @@ pub const State = struct {
     list_mode: SshListMode = .manage,
     list_filter_buf: [SSH_FIELD_MAX]u8 = undefined,
     list_filter_len: usize = 0,
-    delete_selected: [SSH_PROFILE_MAX]bool = .{false} ** SSH_PROFILE_MAX,
+    delete_selected: [SSH_PROFILE_MAX]bool = @splat(false),
     edit_index: usize = SSH_PROFILE_NONE,
 
     pub fn formField(self: *const State, field: SshField) []const u8 {
-        const idx = @intFromEnum(field);
+        const idx = @backingInt(field);
         return self.bufs[idx][0..self.lens[idx]];
     }
 
     pub fn setFormField(self: *State, field: SshField, value: []const u8) void {
-        const idx = @intFromEnum(field);
+        const idx = @backingInt(field);
         const len = @min(value.len, SSH_FIELD_MAX);
         @memcpy(self.bufs[idx][0..len], value[0..len]);
         self.lens[idx] = len;
@@ -68,8 +68,8 @@ pub const State = struct {
     }
 
     pub fn resetForm(self: *State) void {
-        self.lens = .{0} ** SSH_FIELD_COUNT;
-        self.focus = @intFromEnum(SshField.name);
+        self.lens = @splat(0);
+        self.focus = @backingInt(SshField.name);
         self.edit_index = SSH_PROFILE_NONE;
     }
 
@@ -126,7 +126,7 @@ test "ssh form reset clears fields and edit index" {
     state.resetForm();
 
     try std.testing.expectEqualStrings("", state.formField(.name));
-    try std.testing.expectEqual(@intFromEnum(SshField.name), state.focus);
+    try std.testing.expectEqual(@backingInt(SshField.name), state.focus);
     try std.testing.expectEqual(SSH_PROFILE_NONE, state.edit_index);
 }
 

@@ -392,7 +392,7 @@ test "offsetAt maps a click to the nearest caret on its wrapped line" {
 test "Index anchors resume wrapping at the same lines" {
     var text_buf: [8192]u8 = undefined;
     var len: usize = 0;
-    for (0..300) |i| len += (try std.fmt.bufPrint(text_buf[len..], "{d:0>4} line text {d}\n", .{ i, i % 7 })).len;
+    for (0..300) |i| len += (try std.mem.print(text_buf[len..], "{d:0>4} line text {d}\n", .{ i, i % 7 })).len;
     const text = text_buf[0..len];
 
     const index = try Index.build(std.testing.allocator, text, 9, &testAdvance);
@@ -419,7 +419,7 @@ test "Index anchors resume wrapping at the same lines" {
 test "Visible yields only lines near the band, at walked positions" {
     var text_buf: [4096]u8 = undefined;
     var len: usize = 0;
-    for (0..400) |i| len += (try std.fmt.bufPrint(text_buf[len..], "row {d}\n", .{i})).len;
+    for (0..400) |i| len += (try std.mem.print(text_buf[len..], "row {d}\n", .{i})).len;
     const text = text_buf[0..len];
     const index = try Index.build(std.testing.allocator, text, 100, &testAdvance);
     defer index.deinit(std.testing.allocator);
@@ -438,7 +438,7 @@ test "Visible yields only lines near the band, at walked positions" {
             // Same line content as a full walk would put at this position.
             const n: usize = @intFromFloat((v.top_px - top) / line_h);
             var want_buf: [16]u8 = undefined;
-            const want = try std.fmt.bufPrint(&want_buf, "row {d}", .{n});
+            const want = try std.mem.print(&want_buf, "row {d}", .{n});
             try std.testing.expectEqualStrings(want, text[v.line.start..v.line.end]);
         }
         // Covers the band with at most one line of margin on each side.
@@ -498,7 +498,7 @@ test "Cache sweep handles more stale entries than one batch" {
     defer cache.deinit(allocator);
     var buf: [16]u8 = undefined;
     for (0..200) |i| {
-        const text = try std.fmt.bufPrint(&buf, "msg {d}", .{i});
+        const text = try std.mem.print(&buf, "msg {d}", .{i});
         _ = try cache.put(allocator, Key.of(.wrapped, text, 50, 0), .{ .index = try Index.build(allocator, text, 50, &testAdvance) });
     }
     for (0..3) |_| cache.beginPass();

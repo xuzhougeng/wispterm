@@ -5,6 +5,7 @@
 //! goes through `platform/http_client.zig` so desktop builds can use system proxies.
 //! Mirrors `web_search.zig`; intentionally does NOT depend on it — the Jina key is
 //! passed in via `Options.api_key` (empty = anonymous).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_http = @import("../platform/http_client.zig");
 const web_read_cache = @import("web_read_cache.zig");
@@ -51,7 +52,7 @@ fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u
         '\r' => try out.appendSlice(allocator, "\\r"),
         '\t' => try out.appendSlice(allocator, "\\t"),
         else => |ch| if (ch < 0x20)
-            try out.writer(allocator).print("\\u{x:0>4}", .{ch})
+            try out.print(allocator, "\\u{x:0>4}", .{ch})
         else
             try out.append(allocator, ch),
     };
@@ -107,16 +108,15 @@ pub const MultipartBody = struct { body: []u8, content_type: []u8 };
 pub fn buildMultipartBody(allocator: std.mem.Allocator, filename: []const u8, bytes: []const u8) !MultipartBody {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    const w = out.writer(allocator);
-    try w.print("--{s}\r\n", .{upload_boundary});
-    try w.writeAll("Content-Disposition: form-data; name=\"file\"; filename=\"");
-    for (filename) |c| try w.writeByte(if (c == '"' or c == '\r' or c == '\n') '_' else c);
-    try w.writeAll("\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-    try w.writeAll(bytes);
-    try w.print("\r\n--{s}--\r\n", .{upload_boundary});
+    try out.print(allocator, "--{s}\r\n", .{upload_boundary});
+    try out.appendSlice(allocator, "Content-Disposition: form-data; name=\"file\"; filename=\"");
+    for (filename) |c| try out.append(allocator, if (c == '"' or c == '\r' or c == '\n') '_' else c);
+    try out.appendSlice(allocator, "\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+    try out.appendSlice(allocator, bytes);
+    try out.print(allocator, "\r\n--{s}--\r\n", .{upload_boundary});
     const body = try out.toOwnedSlice(allocator);
     errdefer allocator.free(body);
-    const content_type = try std.fmt.allocPrint(allocator, "multipart/form-data; boundary={s}", .{upload_boundary});
+    const content_type = try allocator.print("multipart/form-data; boundary={s}", .{upload_boundary});
     return .{ .body = body, .content_type = content_type };
 }
 
@@ -135,11 +135,11 @@ pub const LocalFile = struct { basename: []const u8, bytes: []u8 };
 /// Caller frees `.bytes`. Maps open/stat failure to error.FileNotFound and an
 /// oversize file to error.FileTooLarge.
 pub fn readLocalFileForUpload(gpa: std.mem.Allocator, path: []const u8, max_bytes: usize) !LocalFile {
-    const file = std.fs.cwd().openFile(path, .{}) catch return error.FileNotFound;
-    defer file.close();
-    const stat = file.stat() catch return error.FileNotFound;
+    const file = std.Io.Dir.cwd().openFile(app_io.io(), path, .{}) catch return error.FileNotFound;
+    defer file.close(app_io.io());
+    const stat = file.stat(app_io.io()) catch return error.FileNotFound;
     if (stat.size > max_bytes) return error.FileTooLarge;
-    const bytes = file.readToEndAlloc(gpa, max_bytes) catch |err| switch (err) {
+    const bytes = app_io.readToEndAlloc(file, gpa, max_bytes) catch |err| switch (err) {
         error.FileTooBig => return error.FileTooLarge,
         else => return error.FileNotFound,
     };
@@ -160,17 +160,16 @@ fn utf8SafeCut(s: []const u8, cap: usize) usize {
 pub fn formatForUser(allocator: std.mem.Allocator, target: []const u8, result: *const ReadResult) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    const w = out.writer(allocator);
-    try w.print("Read \"{s}\"{s}:\n", .{ target, if (result.cached) " (cached)" else "" });
-    if (result.title.len > 0) try w.print("\n# {s}\n", .{result.title});
-    if (result.url.len > 0) try w.print("{s}\n", .{result.url});
-    try w.writeAll("\n");
+    try out.print(allocator, "Read \"{s}\"{s}:\n", .{ target, if (result.cached) " (cached)" else "" });
+    if (result.title.len > 0) try out.print(allocator, "\n# {s}\n", .{result.title});
+    if (result.url.len > 0) try out.print(allocator, "{s}\n", .{result.url});
+    try out.appendSlice(allocator, "\n");
     if (result.content.len > user_truncate_cap) {
         const cut = utf8SafeCut(result.content, user_truncate_cap);
-        try w.writeAll(result.content[0..cut]);
-        try w.print("\n\n…(truncated, {d} chars total)\n", .{result.content.len});
+        try out.appendSlice(allocator, result.content[0..cut]);
+        try out.print(allocator, "\n\n…(truncated, {d} chars total)\n", .{result.content.len});
     } else {
-        try w.writeAll(result.content);
+        try out.appendSlice(allocator, result.content);
     }
     return out.toOwnedSlice(allocator);
 }
@@ -179,11 +178,10 @@ pub fn formatForUser(allocator: std.mem.Allocator, target: []const u8, result: *
 pub fn formatForAgent(allocator: std.mem.Allocator, target: []const u8, result: *const ReadResult) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    const w = out.writer(allocator);
-    try w.print("Content of \"{s}\":\n", .{target});
-    if (result.title.len > 0) try w.print("Title: {s}\n", .{result.title});
-    if (result.url.len > 0) try w.print("URL: {s}\n", .{result.url});
-    try w.print("\n{s}\n", .{result.content});
+    try out.print(allocator, "Content of \"{s}\":\n", .{target});
+    if (result.title.len > 0) try out.print(allocator, "Title: {s}\n", .{result.title});
+    if (result.url.len > 0) try out.print(allocator, "URL: {s}\n", .{result.url});
+    try out.print(allocator, "\n{s}\n", .{result.content});
     return out.toOwnedSlice(allocator);
 }
 
@@ -199,7 +197,7 @@ fn clearErrorDetail() void {
 }
 
 fn setErrorDetail(kind: ErrorDetailKind, comptime fmt: []const u8, args: anytype) void {
-    const text = std.fmt.bufPrint(&g_error_detail_buf, fmt, args) catch {
+    const text = std.mem.print(&g_error_detail_buf, fmt, args) catch {
         const fallback = "Web read failed: diagnostic message was too long.";
         @memcpy(g_error_detail_buf[0..fallback.len], fallback);
         g_error_detail_len = fallback.len;
@@ -235,7 +233,7 @@ pub fn errorText(err: anyerror) []const u8 {
 pub fn formatErrorText(allocator: std.mem.Allocator, err: anyerror) ![]u8 {
     return switch (err) {
         error.FileNotFound, error.FileTooLarge, error.Network, error.HttpStatus, error.ParseFailed => allocator.dupe(u8, errorText(err)),
-        else => std.fmt.allocPrint(allocator, "Web read failed: {s}.", .{@errorName(err)}),
+        else => allocator.print("Web read failed: {s}.", .{@errorName(err)}),
     };
 }
 
@@ -249,7 +247,7 @@ fn appendAuthHeader(headers: []platform_http.Header, n: *usize, bearer: ?[]const
 fn fetchUrl(gpa: std.mem.Allocator, url: []const u8, opts: Options) !platform_http.Response {
     const body = try buildUrlRequestBody(gpa, url);
     defer gpa.free(body);
-    const bearer: ?[]u8 = if (opts.api_key.len > 0) try std.fmt.allocPrint(gpa, "Bearer {s}", .{opts.api_key}) else null;
+    const bearer: ?[]u8 = if (opts.api_key.len > 0) try gpa.print("Bearer {s}", .{opts.api_key}) else null;
     defer if (bearer) |b| gpa.free(b);
 
     var headers: [4]platform_http.Header = undefined;
@@ -277,7 +275,7 @@ fn uploadFile(gpa: std.mem.Allocator, lf: LocalFile, opts: Options) !platform_ht
     const mp = try buildMultipartBody(gpa, lf.basename, lf.bytes);
     defer gpa.free(mp.body);
     defer gpa.free(mp.content_type);
-    const bearer: ?[]u8 = if (opts.api_key.len > 0) try std.fmt.allocPrint(gpa, "Bearer {s}", .{opts.api_key}) else null;
+    const bearer: ?[]u8 = if (opts.api_key.len > 0) try gpa.print("Bearer {s}", .{opts.api_key}) else null;
     defer if (bearer) |b| gpa.free(b);
 
     var headers: [4]platform_http.Header = undefined;
@@ -431,8 +429,8 @@ test "readLocalFileForUpload reads bytes, reports missing and oversize" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "doc.txt", .data = "hello world" });
-    const path = try tmp.dir.realpathAlloc(a, "doc.txt");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "doc.txt", .data = "hello world" });
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), "doc.txt", a);
     defer a.free(path);
 
     const lf = try readLocalFileForUpload(a, path, 1024);
@@ -533,9 +531,9 @@ test "executeRead returns cached content with no network on a cache hit" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(a, ".");
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(dir);
-    try tmp.dir.writeFile(.{ .sub_path = "doc.pdf", .data = "PDFDATA" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "doc.pdf", .data = "PDFDATA" });
     const pdf = try std.fs.path.join(a, &.{ dir, "doc.pdf" });
     defer a.free(pdf);
 

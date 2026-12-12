@@ -5,7 +5,7 @@ const MAX_URL_BYTES = 2048;
 
 threadlocal var g_visible: bool = false;
 threadlocal var g_bufs: [MAX_URLS][MAX_URL_BYTES]u8 = undefined;
-threadlocal var g_lens: [MAX_URLS]usize = [_]usize{0} ** MAX_URLS;
+threadlocal var g_lens: [MAX_URLS]usize = @splat(0);
 threadlocal var g_count: usize = 0;
 threadlocal var g_selected: usize = 0;
 

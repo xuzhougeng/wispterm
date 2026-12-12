@@ -13,6 +13,7 @@
 //!     cd <dir> && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1
 //! i.e. sha256( for each regular file, in bytewise-sorted "./path" order:
 //!              <lowercase-hex sha256 of file content> + "  " + "./path" + "\n" ).
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
 const skill_scan = @import("scan.zig");
@@ -27,7 +28,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 /// backslashes are dropped to mirror default `xargs` word-splitting; the rarer
 /// single-quote case (which makes the shell drop all later-sorted files too) is
 /// not byte-replicated — acceptable since skills never use such names.
-pub fn aggHashHex(allocator: std.mem.Allocator, dir: std.fs.Dir) ![64]u8 {
+pub fn aggHashHex(allocator: std.mem.Allocator, dir: std.Io.Dir) ![64]u8 {
     const Item = struct { path: []u8, hex: [64]u8 };
     var items: std.ArrayListUnmanaged(Item) = .empty;
     defer {
@@ -37,7 +38,7 @@ pub fn aggHashHex(allocator: std.mem.Allocator, dir: std.fs.Dir) ![64]u8 {
 
     var walker = try dir.walk(allocator);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(app_io.io())) |entry| {
         if (entry.kind != .file) continue; // `find -type f`: regular files only
         // The shell recipe pipes `find` through default `xargs`, which word-splits
         // on whitespace and mangles quotes/backslashes — so a file whose path
@@ -84,13 +85,13 @@ fn findStylePath(allocator: std.mem.Allocator, rel: []const u8) ![]u8 {
     return out;
 }
 
-fn sha256FileHex(dir: std.fs.Dir, sub_path: []const u8) ![64]u8 {
-    var file = try dir.openFile(sub_path, .{});
-    defer file.close();
+fn sha256FileHex(dir: std.Io.Dir, sub_path: []const u8) ![64]u8 {
+    var file = try dir.openFile(app_io.io(), sub_path, .{});
+    defer file.close(app_io.io());
     var h = Sha256.init(.{});
     var buf: [8192]u8 = undefined;
     while (true) {
-        const n = try file.read(&buf);
+        const n = try app_io.read(file, &buf);
         if (n == 0) break;
         h.update(buf[0..n]);
     }
@@ -107,11 +108,11 @@ fn sha256FileHex(dir: std.fs.Dir, sub_path: []const u8) ![64]u8 {
 /// empty slice (not an error), matching the shell's "missing root prints
 /// nothing".
 pub fn scanRows(allocator: std.mem.Allocator, root_abs: []const u8) ![]skill_scan.SkillRow {
-    var root = std.fs.openDirAbsolute(root_abs, .{ .iterate = true }) catch |e| switch (e) {
+    var root = std.Io.Dir.openDirAbsolute(app_io.io(), root_abs, .{ .iterate = true }) catch |e| switch (e) {
         error.FileNotFound, error.NotDir => return allocator.alloc(skill_scan.SkillRow, 0),
         else => return e,
     };
-    defer root.close();
+    defer root.close(app_io.io());
 
     var rows: std.ArrayListUnmanaged(skill_scan.SkillRow) = .empty;
     errdefer {
@@ -120,17 +121,17 @@ pub fn scanRows(allocator: std.mem.Allocator, root_abs: []const u8) ![]skill_sca
     }
 
     var it = root.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .directory) continue;
         if (entry.name.len == 0 or entry.name[0] == '.') continue;
 
-        var sd = root.openDir(entry.name, .{ .iterate = true }) catch continue;
-        defer sd.close();
-        sd.access("SKILL.md", .{}) catch continue; // no SKILL.md → not a skill
+        var sd = root.openDir(app_io.io(), entry.name, .{ .iterate = true }) catch continue;
+        defer sd.close(app_io.io());
+        sd.access(app_io.io(), "SKILL.md", .{}) catch continue; // no SKILL.md → not a skill
         const hex = aggHashHex(allocator, sd) catch continue;
 
         const name = try allocator.dupe(u8, entry.name);
-        const rel = std.fmt.allocPrint(allocator, "{s}/SKILL.md", .{entry.name}) catch |e| {
+        const rel = allocator.print("{s}/SKILL.md", .{entry.name}) catch |e| {
             allocator.free(name);
             return e;
         };
@@ -167,12 +168,12 @@ pub fn scanOutcome(allocator: std.mem.Allocator, root_abs: []const u8) skill_sca
 
 /// `mkdir -p` for an absolute path (std.fs.makeDirAbsolute is single-level).
 pub fn ensureDirAbsolute(path: []const u8) !void {
-    std.fs.makeDirAbsolute(path) catch |e| switch (e) {
+    std.Io.Dir.createDirAbsolute(app_io.io(), path, .default_dir) catch |e| switch (e) {
         error.PathAlreadyExists => {},
         error.FileNotFound => {
             const parent = std.fs.path.dirname(path) orelse return e;
             try ensureDirAbsolute(parent);
-            std.fs.makeDirAbsolute(path) catch |e2| switch (e2) {
+            std.Io.Dir.createDirAbsolute(app_io.io(), path, .default_dir) catch |e2| switch (e2) {
                 error.PathAlreadyExists => {},
                 else => return e2,
             };
@@ -183,14 +184,14 @@ pub fn ensureDirAbsolute(path: []const u8) !void {
 
 /// Copy every entry of `src` into `dst` (recursive). Symlinks are skipped (the
 /// scan/transfer only deals with regular skill files).
-fn copyTree(allocator: std.mem.Allocator, src: std.fs.Dir, dst: std.fs.Dir) !void {
+fn copyTree(allocator: std.mem.Allocator, src: std.Io.Dir, dst: std.Io.Dir) !void {
     var walker = try src.walk(allocator);
     defer walker.deinit();
-    while (try walker.next()) |entry| switch (entry.kind) {
-        .directory => try dst.makePath(entry.path),
+    while (try walker.next(app_io.io())) |entry| switch (entry.kind) {
+        .directory => try dst.createDirPath(app_io.io(), entry.path),
         .file => {
-            if (std.fs.path.dirname(entry.path)) |d| try dst.makePath(d);
-            try entry.dir.copyFile(entry.basename, dst, entry.path, .{});
+            if (std.fs.path.dirname(entry.path)) |d| try dst.createDirPath(app_io.io(), d);
+            try entry.dir.copyFile(entry.basename, dst, entry.path, app_io.io(), .{});
         },
         else => {},
     };
@@ -211,8 +212,8 @@ pub fn transferLocalToLocal(
 
     const staging = try std.fs.path.join(allocator, &.{ dst_root_abs, ".wispterm-xfer" });
     defer allocator.free(staging);
-    std.fs.deleteTreeAbsolute(staging) catch {};
-    defer std.fs.deleteTreeAbsolute(staging) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), staging) catch {};
+    defer std.Io.Dir.cwd().deleteTree(app_io.io(), staging) catch {};
 
     const staged_skill = try std.fs.path.join(allocator, &.{ staging, name });
     defer allocator.free(staged_skill);
@@ -221,16 +222,16 @@ pub fn transferLocalToLocal(
     const src_skill = try std.fs.path.join(allocator, &.{ src_root_abs, name });
     defer allocator.free(src_skill);
     {
-        var src = try std.fs.openDirAbsolute(src_skill, .{ .iterate = true });
-        defer src.close();
-        var dst = try std.fs.openDirAbsolute(staged_skill, .{});
-        defer dst.close();
+        var src = try std.Io.Dir.openDirAbsolute(app_io.io(), src_skill, .{ .iterate = true });
+        defer src.close(app_io.io());
+        var dst = try std.Io.Dir.openDirAbsolute(app_io.io(), staged_skill, .{});
+        defer dst.close(app_io.io());
         try copyTree(allocator, src, dst);
     } // handles closed before the swap (Windows can't rename an open dir)
 
     const final = try std.fs.path.join(allocator, &.{ dst_root_abs, name });
     defer allocator.free(final);
-    std.fs.deleteTreeAbsolute(final) catch {};
+    std.Io.Dir.cwd().deleteTree(app_io.io(), final) catch {};
     try platform_atomic_file.renameAbsoluteRetryingAccessDenied(staged_skill, final);
 }
 
@@ -238,9 +239,9 @@ pub fn transferLocalToLocal(
 /// Used to preview a local skill's SKILL.md without a shell — `cat` via
 /// localPosixExec is unavailable on native Windows. Works on every platform.
 pub fn readFileAllocAbsolute(allocator: std.mem.Allocator, abs_path: []const u8, max_bytes: usize) ![]u8 {
-    var file = try std.fs.openFileAbsolute(abs_path, .{});
-    defer file.close();
-    return file.readToEndAlloc(allocator, max_bytes);
+    var file = try std.Io.Dir.openFileAbsolute(app_io.io(), abs_path, .{});
+    defer file.close(app_io.io());
+    return app_io.readToEndAlloc(file, allocator, max_bytes);
 }
 
 // --- Tests ---
@@ -257,24 +258,24 @@ test "skill_local_fs: aggHashHex is content-sensitive and order-independent" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("s1/refs");
-    try tmp.dir.writeFile(.{ .sub_path = "s1/SKILL.md", .data = "hello" });
-    try tmp.dir.writeFile(.{ .sub_path = "s1/refs/a.md", .data = "AAA" });
-    var s1 = try tmp.dir.openDir("s1", .{ .iterate = true });
-    defer s1.close();
+    try tmp.dir.createDirPath(app_io.io(), "s1/refs");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "s1/SKILL.md", .data = "hello" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "s1/refs/a.md", .data = "AAA" });
+    var s1 = try tmp.dir.openDir(app_io.io(), "s1", .{ .iterate = true });
+    defer s1.close(app_io.io());
     const h1 = try aggHashHex(a, s1);
 
     // Identical content, files created in a different order → identical hash.
-    try tmp.dir.makePath("s2/refs");
-    try tmp.dir.writeFile(.{ .sub_path = "s2/refs/a.md", .data = "AAA" });
-    try tmp.dir.writeFile(.{ .sub_path = "s2/SKILL.md", .data = "hello" });
-    var s2 = try tmp.dir.openDir("s2", .{ .iterate = true });
-    defer s2.close();
+    try tmp.dir.createDirPath(app_io.io(), "s2/refs");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "s2/refs/a.md", .data = "AAA" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "s2/SKILL.md", .data = "hello" });
+    var s2 = try tmp.dir.openDir(app_io.io(), "s2", .{ .iterate = true });
+    defer s2.close(app_io.io());
     const h2 = try aggHashHex(a, s2);
     try testing.expectEqualSlices(u8, &h1, &h2);
 
     // Changed content → different hash.
-    try tmp.dir.writeFile(.{ .sub_path = "s2/SKILL.md", .data = "hello!" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "s2/SKILL.md", .data = "hello!" });
     const h3 = try aggHashHex(a, s2);
     try testing.expect(!std.mem.eql(u8, &h1, &h3));
 }
@@ -284,16 +285,16 @@ test "skill_local_fs: scanRows lists skill dirs, skips hidden and non-skill dirs
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("alpha");
-    try tmp.dir.writeFile(.{ .sub_path = "alpha/SKILL.md", .data = "a" });
-    try tmp.dir.makePath("beta");
-    try tmp.dir.writeFile(.{ .sub_path = "beta/SKILL.md", .data = "b" });
-    try tmp.dir.makePath("noskill");
-    try tmp.dir.writeFile(.{ .sub_path = "noskill/readme.md", .data = "x" });
-    try tmp.dir.makePath(".hidden");
-    try tmp.dir.writeFile(.{ .sub_path = ".hidden/SKILL.md", .data = "h" });
+    try tmp.dir.createDirPath(app_io.io(), "alpha");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "alpha/SKILL.md", .data = "a" });
+    try tmp.dir.createDirPath(app_io.io(), "beta");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "beta/SKILL.md", .data = "b" });
+    try tmp.dir.createDirPath(app_io.io(), "noskill");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "noskill/readme.md", .data = "x" });
+    try tmp.dir.createDirPath(app_io.io(), ".hidden");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = ".hidden/SKILL.md", .data = "h" });
 
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(root);
     const rows = try scanRows(a, root);
     defer skill_scan.freeRows(a, rows);
@@ -304,7 +305,7 @@ test "skill_local_fs: scanRows lists skill dirs, skips hidden and non-skill dirs
     for (rows) |r| {
         try testing.expect(r.agg_hash != null);
         var buf: [64]u8 = undefined;
-        const want = try std.fmt.bufPrint(&buf, "{s}/SKILL.md", .{r.name});
+        const want = try std.mem.print(&buf, "{s}/SKILL.md", .{r.name});
         try testing.expectEqualStrings(want, r.rel_path);
     }
 }
@@ -313,7 +314,7 @@ test "skill_local_fs: scanOutcome on a missing root is reachable-but-empty" {
     const a = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const base = try tmp.dir.realpathAlloc(a, ".");
+    const base = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(base);
     const missing = try std.fs.path.join(a, &.{ base, "does-not-exist" });
     defer a.free(missing);
@@ -328,8 +329,8 @@ test "skill_local_fs: readFileAllocAbsolute reads a file by absolute path" {
     const a = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "SKILL.md", .data = "# hi\nbody\n" });
-    const abs = try tmp.dir.realpathAlloc(a, "SKILL.md");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "SKILL.md", .data = "# hi\nbody\n" });
+    const abs = try tmp.dir.realPathFileAlloc(app_io.io(), "SKILL.md", a);
     defer a.free(abs);
     const text = try readFileAllocAbsolute(a, abs, 1024);
     defer a.free(text);
@@ -341,13 +342,13 @@ test "skill_local_fs: transferLocalToLocal copies and overwrites a skill dir" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("lib/pdf/refs");
-    try tmp.dir.writeFile(.{ .sub_path = "lib/pdf/SKILL.md", .data = "v1" });
-    try tmp.dir.writeFile(.{ .sub_path = "lib/pdf/refs/x.md", .data = "ref" });
+    try tmp.dir.createDirPath(app_io.io(), "lib/pdf/refs");
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "lib/pdf/SKILL.md", .data = "v1" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "lib/pdf/refs/x.md", .data = "ref" });
 
-    const src_root = try tmp.dir.realpathAlloc(a, "lib");
+    const src_root = try tmp.dir.realPathFileAlloc(app_io.io(), "lib", a);
     defer a.free(src_root);
-    const base = try tmp.dir.realpathAlloc(a, ".");
+    const base = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
     defer a.free(base);
     const dst_root = try std.fs.path.join(a, &.{ base, "dst" }); // created by transfer
     defer a.free(dst_root);
@@ -355,27 +356,27 @@ test "skill_local_fs: transferLocalToLocal copies and overwrites a skill dir" {
     try transferLocalToLocal(a, src_root, dst_root, "pdf");
 
     {
-        var f = try tmp.dir.openFile("dst/pdf/SKILL.md", .{});
-        defer f.close();
-        const md = try f.readToEndAlloc(a, 100);
+        var f = try tmp.dir.openFile(app_io.io(), "dst/pdf/SKILL.md", .{});
+        defer f.close(app_io.io());
+        const md = try app_io.readToEndAlloc(f, a, 100);
         defer a.free(md);
         try testing.expectEqualStrings("v1", md);
     }
     {
-        var f = try tmp.dir.openFile("dst/pdf/refs/x.md", .{});
-        defer f.close();
-        const rx = try f.readToEndAlloc(a, 100);
+        var f = try tmp.dir.openFile(app_io.io(), "dst/pdf/refs/x.md", .{});
+        defer f.close(app_io.io());
+        const rx = try app_io.readToEndAlloc(f, a, 100);
         defer a.free(rx);
         try testing.expectEqualStrings("ref", rx);
     }
 
     // Overwrite with new content.
-    try tmp.dir.writeFile(.{ .sub_path = "lib/pdf/SKILL.md", .data = "v2" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "lib/pdf/SKILL.md", .data = "v2" });
     try transferLocalToLocal(a, src_root, dst_root, "pdf");
     {
-        var f = try tmp.dir.openFile("dst/pdf/SKILL.md", .{});
-        defer f.close();
-        const md2 = try f.readToEndAlloc(a, 100);
+        var f = try tmp.dir.openFile(app_io.io(), "dst/pdf/SKILL.md", .{});
+        defer f.close(app_io.io());
+        const md2 = try app_io.readToEndAlloc(f, a, 100);
         defer a.free(md2);
         try testing.expectEqualStrings("v2", md2);
     }

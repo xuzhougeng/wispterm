@@ -8,6 +8,7 @@
 //!   - Flow editor: https://github.com/neurocyte/flow/tree/master/src/win32
 //!   - direct2d-zig: https://github.com/marler8997/direct2d-zig
 
+const winapi = @import("../platform/winapi.zig");
 const std = @import("std");
 const update_pill_state = @import("../update_pill_state.zig");
 const builtin = @import("builtin");
@@ -39,10 +40,10 @@ pub const HBRUSH = *opaque {};
 pub const HMENU = *opaque {};
 pub const HIMC = *opaque {};
 pub const ATOM = u16;
-pub const WPARAM = windows.WPARAM;
+pub const WPARAM = usize;
 pub const LPARAM = windows.LPARAM;
-pub const LRESULT = windows.LRESULT;
-pub const BOOL = windows.BOOL;
+pub const LRESULT = isize;
+pub const BOOL = i32;
 pub const DWORD = windows.DWORD;
 pub const UINT = u32;
 pub const BYTE = u8;
@@ -619,7 +620,7 @@ extern "kernel32" fn CreateProcessW(
     lpEnvironment: ?*anyopaque,
     lpCurrentDirectory: ?[*:0]const u16,
     lpStartupInfo: *STARTUPINFOEXW,
-    lpProcessInformation: *windows.PROCESS_INFORMATION,
+    lpProcessInformation: *winapi.PROCESS_INFORMATION,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn PeekNamedPipe(
@@ -633,7 +634,7 @@ extern "kernel32" fn PeekNamedPipe(
 
 extern "kernel32" fn CancelIoEx(
     hFile: windows.HANDLE,
-    lpOverlapped: ?*windows.OVERLAPPED,
+    lpOverlapped: ?*winapi.OVERLAPPED,
 ) callconv(.winapi) BOOL;
 
 extern "kernel32" fn WaitForSingleObject(hHandle: windows.HANDLE, dwMilliseconds: DWORD) callconv(.winapi) DWORD;
@@ -656,7 +657,7 @@ extern "user32" fn SetWindowLongW(hWnd: HWND, nIndex: INT, dwNewLong: LONG) call
 extern "user32" fn MonitorFromWindow(hWnd: HWND, dwFlags: DWORD) callconv(.winapi) ?HMONITOR;
 extern "user32" fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *MONITORINFO) callconv(.winapi) BOOL;
 extern "user32" fn EnumDisplayMonitors(hdc: ?HDC, lprcClip: ?*const RECT, lpfnEnum: MonitorEnumProc, dwData: LPARAM) callconv(.winapi) BOOL;
-extern "shcore" fn GetDpiForMonitor(hmonitor: HMONITOR, dpiType: c_int, dpiX: *UINT, dpiY: *UINT) callconv(.winapi) windows.HRESULT;
+extern "shcore" fn GetDpiForMonitor(hmonitor: HMONITOR, dpiType: c_int, dpiX: *UINT, dpiY: *UINT) callconv(.winapi) i32;
 
 const MonitorEnumProc = *const fn (HMONITOR, ?HDC, *RECT, LPARAM) callconv(.winapi) BOOL;
 const MONITOR_DEFAULTTONEAREST: DWORD = 2;
@@ -724,8 +725,8 @@ fn setSwapInterval(interval: c_int) void {
 }
 
 // DWM (Desktop Window Manager)
-extern "dwmapi" fn DwmSetWindowAttribute(hWnd: HWND, dwAttribute: DWORD, pvAttribute: *const anyopaque, cbAttribute: DWORD) callconv(.winapi) windows.HRESULT;
-extern "dwmapi" fn DwmExtendFrameIntoClientArea(hWnd: HWND, pMarInset: *const MARGINS) callconv(.winapi) windows.HRESULT;
+extern "dwmapi" fn DwmSetWindowAttribute(hWnd: HWND, dwAttribute: DWORD, pvAttribute: *const anyopaque, cbAttribute: DWORD) callconv(.winapi) i32;
+extern "dwmapi" fn DwmExtendFrameIntoClientArea(hWnd: HWND, pMarInset: *const MARGINS) callconv(.winapi) i32;
 extern "dwmapi" fn DwmDefWindowProc(hWnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM, plResult: *LRESULT) callconv(.winapi) BOOL;
 
 pub const MARGINS = extern struct {

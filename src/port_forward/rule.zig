@@ -91,12 +91,12 @@ pub const Rule = struct {
     pub fn forwardSpec(self: *const Rule, buf: []u8) ?[]const u8 {
         if (!self.validate()) return null;
         return switch (self.direction) {
-            .local => std.fmt.bufPrint(
+            .local => std.mem.print(
                 buf,
                 "{s}:{d}:{s}:{d}",
                 .{ self.localHost(), self.local_port, self.remoteHost(), self.remote_port },
             ) catch null,
-            .reverse => std.fmt.bufPrint(
+            .reverse => std.mem.print(
                 buf,
                 "{s}:{d}:{s}:{d}",
                 .{ self.remoteHost(), self.remote_port, self.localHost(), self.local_port },
@@ -144,12 +144,12 @@ pub fn encodeRules(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8
         try appendHexField(allocator, out, rule.localHost());
         try out.append(allocator, '\t');
         var local_port_buf: [8]u8 = undefined;
-        try appendHexField(allocator, out, std.fmt.bufPrint(&local_port_buf, "{d}", .{rule.local_port}) catch unreachable);
+        try appendHexField(allocator, out, std.mem.print(&local_port_buf, "{d}", .{rule.local_port}) catch unreachable);
         try out.append(allocator, '\t');
         try appendHexField(allocator, out, rule.remoteHost());
         try out.append(allocator, '\t');
         var remote_port_buf: [8]u8 = undefined;
-        try appendHexField(allocator, out, std.fmt.bufPrint(&remote_port_buf, "{d}", .{rule.remote_port}) catch unreachable);
+        try appendHexField(allocator, out, std.mem.print(&remote_port_buf, "{d}", .{rule.remote_port}) catch unreachable);
         try out.append(allocator, '\t');
         try appendHexField(allocator, out, if (rule.enabled) "true" else "false");
         try out.append(allocator, '\t');

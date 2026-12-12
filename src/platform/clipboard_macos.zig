@@ -18,7 +18,7 @@ pub fn writeText(allocator: std.mem.Allocator, owner: Owner, text: []const u8) b
     _ = owner;
     const normalized = normalizeText(allocator, text) catch return false;
     defer allocator.free(normalized);
-    const text_z = allocator.dupeZ(u8, normalized) catch return false;
+    const text_z = allocator.dupeSentinel(u8, normalized, 0) catch return false;
     defer allocator.free(text_z);
     return wispterm_macos_clipboard_write_text(text_z.ptr);
 }
@@ -34,7 +34,7 @@ pub fn readImageAsPngTemp(allocator: std.mem.Allocator, owner: Owner) ?[]u8 {
     _ = owner;
     const dir = platform_dirs.tempDir(allocator) catch return null;
     defer allocator.free(dir);
-    const dir_z = allocator.dupeZ(u8, dir) catch return null;
+    const dir_z = allocator.dupeSentinel(u8, dir, 0) catch return null;
     defer allocator.free(dir_z);
 
     const raw = wispterm_macos_clipboard_image_png_path(dir_z.ptr) orelse return null;

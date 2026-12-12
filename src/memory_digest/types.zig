@@ -39,7 +39,7 @@ pub const UNASSIGNED_SLUG = "unassigned";
 /// ponytail: two different paths with the same dirname share a slug; hash
 /// suffix disambiguation lands with project.json in M2 (spec §10).
 pub fn projectSlug(path: []const u8, buf: []u8) []const u8 {
-    const trimmed = std.mem.trimRight(u8, path, "/\\");
+    const trimmed = std.mem.trimEnd(u8, path, "/\\");
     if (trimmed.len == 0) return UNASSIGNED_SLUG;
     const base = if (std.mem.lastIndexOfAny(u8, trimmed, "/\\")) |i|
         trimmed[i + 1 ..]

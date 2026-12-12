@@ -4,6 +4,7 @@
 //! the UI thread. AppWindow supplies the actual operations through Host so this
 //! module owns only the callback/request boundary.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 
 const Surface = @import("../Surface.zig");
@@ -76,8 +77,8 @@ pub const AgentUiScreenshotRequest = struct {
     working_dir: ?[]u8,
     result: ?ai_chat_types.UiScreenshotResult = null,
     err: ?anyerror = null,
-    mutex: std.Thread.Mutex = .{},
-    cond: std.Thread.Condition = .{},
+    mutex: app_io.Mutex = .{},
+    cond: app_io.Condition = .{},
     done: bool = false,
     abandoned: bool = false,
     next: ?*AgentUiScreenshotRequest = null,
@@ -512,7 +513,7 @@ fn findTabIndexByTitle(title_text: []const u8) ?usize {
     var partial_count: usize = 0;
     for (0..tab.g_tab_count) |tab_index| {
         const tab_state = tab.g_tabs[tab_index] orelse continue;
-        if (std.ascii.indexOfIgnoreCase(tab_state.getTitle(), title_trimmed) != null) {
+        if (std.ascii.findIgnoreCase(tab_state.getTitle(), title_trimmed) != null) {
             partial = tab_index;
             partial_count += 1;
         }

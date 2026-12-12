@@ -5,6 +5,7 @@
 //! `%APPDATA%\wispterm\render-diagnostic.log` on Windows, matching the config
 //! directory convention used elsewhere in the app.
 
+const app_io = @import("runtime.zig");
 const std = @import("std");
 const platform_dirs = @import("platform/dirs.zig");
 
@@ -14,7 +15,7 @@ const LOG_BASENAME = "render-diagnostic.log";
 threadlocal var g_checked: bool = false;
 threadlocal var g_enabled: bool = false;
 threadlocal var g_file_open: bool = false;
-threadlocal var g_file: std.fs.File = undefined;
+threadlocal var g_file: std.Io.File = undefined;
 threadlocal var g_start_ms: i64 = 0;
 
 /// Process-global override flipped on by the `wispterm-debug-render` config key.
@@ -34,7 +35,7 @@ pub fn enabled() bool {
     if (g_checked) return g_enabled;
     g_checked = true;
 
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, ENV_NAME) catch {
+    const value = app_io.environ().getAlloc(std.heap.page_allocator, ENV_NAME) catch {
         g_enabled = false;
         return g_enabled;
     };
@@ -53,10 +54,10 @@ pub fn log(comptime fmt: []const u8, args: anytype) void {
         return;
     };
 
-    const now = std.time.milliTimestamp();
+    const now = app_io.milliTimestamp();
     const elapsed = if (g_start_ms == 0) 0 else now - g_start_ms;
     var write_buf: [4096]u8 = undefined;
-    var writer = file.writerStreaming(&write_buf);
+    var writer = file.writerStreaming(app_io.io(), &write_buf);
     writer.interface.print("[+{d}ms] ", .{elapsed}) catch return;
     writer.interface.print(fmt, args) catch return;
     writer.interface.writeAll("\n") catch return;
@@ -65,26 +66,26 @@ pub fn log(comptime fmt: []const u8, args: anytype) void {
 
 pub fn close() void {
     if (!g_file_open) return;
-    g_file.close();
+    g_file.close(app_io.io());
     g_file_open = false;
 }
 
-fn ensureFile() !*std.fs.File {
+fn ensureFile() !*std.Io.File {
     if (g_file_open) return &g_file;
 
     const allocator = std.heap.page_allocator;
     const dir = try platform_dirs.configDir(allocator);
     defer allocator.free(dir);
-    try std.fs.cwd().makePath(dir);
+    try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
 
     const path = try std.fs.path.join(allocator, &.{ dir, LOG_BASENAME });
     defer allocator.free(path);
 
-    g_file = try std.fs.createFileAbsolute(path, .{ .truncate = true });
+    g_file = try std.Io.Dir.createFileAbsolute(app_io.io(), path, .{ .truncate = true });
     g_file_open = true;
-    g_start_ms = std.time.milliTimestamp();
+    g_start_ms = app_io.milliTimestamp();
     var write_buf: [1024]u8 = undefined;
-    var writer = g_file.writerStreaming(&write_buf);
+    var writer = g_file.writerStreaming(app_io.io(), &write_buf);
     writer.interface.print(
         "WispTerm render diagnostics started timestamp_ms={d} env={s}\n",
         .{ g_start_ms, ENV_NAME },

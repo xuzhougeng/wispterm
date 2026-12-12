@@ -2,6 +2,7 @@
 //! file) recording FileStamp(size+mtime_ns) plus how many transcript
 //! messages have been processed. The on-disk file only advances after
 //! artifacts were written — run.zig saves at the end of a successful run.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const atomic_file = @import("../platform/atomic_file.zig");
 const types = @import("types.zig");
@@ -73,7 +74,7 @@ pub const Set = struct {
     pub fn loadFromPath(gpa: std.mem.Allocator, path: []const u8) !Set {
         var set = Set.init(gpa);
         errdefer set.deinit();
-        const bytes = std.fs.cwd().readFileAlloc(gpa, path, MAX_CURSOR_BYTES) catch |err| switch (err) {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, gpa, .limited(MAX_CURSOR_BYTES)) catch |err| switch (err) {
             error.FileNotFound => return set,
             else => return err,
         };
@@ -117,7 +118,7 @@ test "memory_digest_cursors: keys distinguish provider and file" {
 test "memory_digest_cursors: save and load roundtrip" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(path);
     const file = try std.fs.path.join(std.testing.allocator, &.{ path, "cursors.json" });
     defer std.testing.allocator.free(file);
@@ -142,12 +143,12 @@ test "memory_digest_cursors: missing or corrupt file loads empty" {
     // Test corrupt JSON
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(path);
     const file = try std.fs.path.join(std.testing.allocator, &.{ path, "cursors.json" });
     defer std.testing.allocator.free(file);
 
-    try tmp.dir.writeFile(.{ .sub_path = "cursors.json", .data = "{\"schema_version\":1,\"entries\":[{brok" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "cursors.json", .data = "{\"schema_version\":1,\"entries\":[{brok" });
     var corrupt = try Set.loadFromPath(std.testing.allocator, file);
     defer corrupt.deinit();
     try std.testing.expectEqual(@as(usize, 0), corrupt.entries.items.len);

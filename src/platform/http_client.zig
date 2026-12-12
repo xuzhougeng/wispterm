@@ -1,3 +1,4 @@
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -74,9 +75,8 @@ pub fn methodName(method: Method) []const u8 {
 pub fn buildHeaderBlock(allocator: std.mem.Allocator, headers: []const Header) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    var w = out.writer(allocator);
     for (headers) |header| {
-        try w.print("{s}: {s}\r\n", .{ header.name, header.value });
+        try out.print(allocator, "{s}: {s}\r\n", .{ header.name, header.value });
     }
     return out.toOwnedSlice(allocator);
 }
@@ -117,6 +117,7 @@ fn fetchDirect(allocator: std.mem.Allocator, request: Request) !Response {
         .MKCOL => return error.UnsupportedHttpMethod,
     };
     var client: std.http.Client = .{
+        .io = app_io.io(),
         .allocator = allocator,
         .write_buffer_size = 16 * 1024,
     };
@@ -136,7 +137,7 @@ fn fetchDirect(allocator: std.mem.Allocator, request: Request) !Response {
     var list = response_body.toArrayList();
     errdefer list.deinit(allocator);
     return .{
-        .status = @intFromEnum(response.status),
+        .status = @backingInt(response.status),
         .body = try list.toOwnedSlice(allocator),
     };
 }
@@ -180,7 +181,7 @@ fn fetchUsingProxy(allocator: std.mem.Allocator, request: Request, proxy_text: [
 fn proxyFromEnv(allocator: std.mem.Allocator) ?ProxyEndpoint {
     const names = [_][]const u8{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY" };
     for (names) |name| {
-        const value = std.process.getEnvVarOwned(allocator, name) catch continue;
+        const value = app_io.environ().getAlloc(allocator, name) catch continue;
         defer allocator.free(value);
         const parsed = parseProxy(value) orelse continue;
         const host = allocator.dupe(u8, parsed.host) catch continue;
@@ -197,44 +198,49 @@ fn fetchViaHttpProxy(allocator: std.mem.Allocator, proxy: ProxyEndpoint, request
     const object_name = try objectNameFromUri(allocator, uri);
     defer allocator.free(object_name);
 
-    const stream = try std.net.tcpConnectToHost(allocator, proxy.host, proxy.port);
-    defer stream.close();
+    const stream = try app_io.connectTcp(proxy.host, proxy.port);
+    defer stream.close(app_io.io());
     const socket_read = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(socket_read);
     const socket_write = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(socket_write);
-    var socket_reader = stream.reader(socket_read);
-    var socket_writer = stream.writer(socket_write);
+    var socket_reader = stream.reader(app_io.io(), socket_read);
+    var socket_writer = stream.writer(app_io.io(), socket_write);
 
-    const connect_req = try std.fmt.allocPrint(allocator, "CONNECT {s}:{d} HTTP/1.1\r\nHost: {s}:{d}\r\n\r\n", .{ host, port, host, port });
+    const connect_req = try allocator.print("CONNECT {s}:{d} HTTP/1.1\r\nHost: {s}:{d}\r\n\r\n", .{ host, port, host, port });
     defer allocator.free(connect_req);
     try socket_writer.interface.writeAll(connect_req);
     try socket_writer.interface.flush();
     var connect_head: [512]u8 = undefined;
-    const connect_len = try readUntilHeaderEnd(socket_reader.interface(), &connect_head);
+    const connect_len = try readUntilHeaderEnd(&socket_reader.interface, &connect_head);
     if (std.mem.indexOf(u8, connect_head[0..connect_len], " 200 ") == null) return error.ProxyConnectFailed;
 
-    var bundle: std.crypto.Certificate.Bundle = .{};
+    var bundle: std.crypto.Certificate.Bundle = .empty;
     defer bundle.deinit(allocator);
-    try bundle.rescan(allocator);
+    try bundle.rescan(allocator, app_io.io(), .now(app_io.io(), .real));
     const tls_read = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(tls_read);
     const tls_write = try allocator.alloc(u8, std.crypto.tls.Client.min_buffer_len);
     defer allocator.free(tls_write);
-    var tls = try std.crypto.tls.Client.init(socket_reader.interface(), &socket_writer.interface, .{
+    var ca_lock: std.Io.RwLock = .init;
+    var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
+    app_io.io().random(&entropy);
+    var tls = try std.crypto.tls.Client.init(&socket_reader.interface, &socket_writer.interface, .{
         .host = .{ .explicit = host },
-        .ca = .{ .bundle = bundle },
+        .ca = .{ .bundle = .{ .bundle = &bundle, .io = app_io.io(), .gpa = allocator, .lock = &ca_lock } },
+        .entropy = &entropy,
+        .realtime_now = .now(app_io.io(), .real),
         .read_buffer = tls_read,
         .write_buffer = tls_write,
     });
 
     var head: std.ArrayListUnmanaged(u8) = .empty;
     defer head.deinit(allocator);
-    try head.writer(allocator).print("{s} {s} HTTP/1.1\r\nHost: {s}\r\n", .{ methodName(request.method), object_name, host });
+    try head.print(allocator, "{s} {s} HTTP/1.1\r\nHost: {s}\r\n", .{ methodName(request.method), object_name, host });
     for (request.headers) |header| {
-        try head.writer(allocator).print("{s}: {s}\r\n", .{ header.name, header.value });
+        try head.print(allocator, "{s}: {s}\r\n", .{ header.name, header.value });
     }
-    try head.writer(allocator).print("Content-Length: {d}\r\nConnection: close\r\n\r\n", .{request.body.len});
+    try head.print(allocator, "Content-Length: {d}\r\nConnection: close\r\n\r\n", .{request.body.len});
     try tls.writer.writeAll(head.items);
     if (request.body.len > 0) try tls.writer.writeAll(request.body);
     try tls.writer.flush();
@@ -306,7 +312,7 @@ fn transferEncodingIsChunked(header: []const u8) bool {
     while (lines.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
         if (!std.ascii.eqlIgnoreCase(line[0..colon], "transfer-encoding")) continue;
-        if (std.ascii.indexOfIgnoreCase(line[colon + 1 ..], "chunked") != null) return true;
+        if (std.ascii.findIgnoreCase(line[colon + 1 ..], "chunked") != null) return true;
     }
     return false;
 }

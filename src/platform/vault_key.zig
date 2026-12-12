@@ -3,6 +3,7 @@
 //! DPAPI-sealed file on Windows. Because only WispTerm (not a shell the agent
 //! drives) can unseal it without a prompt, `cat passwords` shows ciphertext and
 //! every agent use has to go through the approved `password_input` path.
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -17,7 +18,7 @@ const impl = switch (builtin.os.tag) {
 
 /// Serializes first-use creation: the UI thread and an agent worker must never
 /// each mint a different key.
-var mutex: std.Thread.Mutex = .{};
+var mutex: app_io.Mutex = .{};
 
 /// Fetch the key, creating it on first use.
 pub fn loadOrCreate(allocator: std.mem.Allocator) !Key {

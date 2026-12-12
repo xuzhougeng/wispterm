@@ -9,6 +9,7 @@
 //! itself legitimately imports AppWindow and is intentionally excluded.
 //! See docs/decoupling-guide.md.
 
+const app_io = @import("../runtime.zig");
 const std = @import("std");
 const scan = @import("scan.zig");
 
@@ -75,12 +76,12 @@ test "extracted pure overlay modules do not import AppWindow" {
 }
 
 test "pure overlay boundary guard covers conventionally pure overlay files" {
-    var dir = try std.fs.cwd().openDir("src/renderer/overlays", .{ .iterate = true });
-    defer dir.close();
+    var dir = try std.Io.Dir.cwd().openDir(app_io.io(), "src/renderer/overlays", .{ .iterate = true });
+    defer dir.close(app_io.io());
 
     var missing = false;
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(app_io.io())) |entry| {
         if (entry.kind != .file or !isConventionallyPureOverlayModule(entry.name)) continue;
         if (!pureOverlayModuleListed(entry.name)) {
             std.debug.print(
