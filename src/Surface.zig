@@ -306,6 +306,8 @@ respawn_cwd: ?platform_pty_command.OwnedCwd = null,
 /// Size information for this surface (screen size, cell size, padding).
 /// Used by the renderer to position content correctly.
 size: renderer.size.Size = .{},
+// A split may already have a layout size before its first frame.
+cell_metrics_initialized: bool = false,
 
 // ============================================================================
 // IO threads (Ghostty two-thread architecture: writer + reader)
@@ -1136,7 +1138,7 @@ pub fn respawn(self: *Surface) void {
     {
         self.render_state.mutex.lock();
         defer self.render_state.mutex.unlock();
-        self.terminal.resize(self.allocator, .{ .cols = cols, .rows = rows }) catch {};
+        self.resizeTerminalLocked(.{ .cols = cols, .rows = rows }) catch {};
         self.vt_stream.nextSlice("\x1b[2J\x1b[H");
         self.terminal.printString("[WispTerm] Reconnecting...\r\n") catch {};
         self.clearSynchronizedOutputLocked();
@@ -1190,6 +1192,19 @@ pub const ResizePolicy = enum {
     immediate,
 };
 
+/// Both the IO thread and reconnect can change the retained VT grid.
+/// Caller holds render_state.mutex.
+pub fn resizeTerminalLocked(self: *Surface, grid: renderer.size.GridSize) !void {
+    try self.terminal.resize(self.allocator, .{ .cols = grid.cols, .rows = grid.rows });
+    self.syncPixelSizeLocked();
+}
+
+/// Use the active grid even while a new layout is pending on the IO thread.
+fn syncPixelSizeLocked(self: *Surface) void {
+    self.terminal.width_px = @intFromFloat(@as(f32, @floatFromInt(self.terminal.cols)) * self.size.cell.width);
+    self.terminal.height_px = @intFromFloat(@as(f32, @floatFromInt(self.terminal.rows)) * self.size.cell.height);
+}
+
 /// Update the surface size and queue a resize to the IO thread if needed.
 /// This is called by the split layout computation to set each surface
 /// to its correct dimensions based on the split geometry.
@@ -1211,8 +1226,18 @@ pub fn setScreenSizeWithPolicy(
     // Update screen size
     self.size.screen.width = screen_width;
     self.size.screen.height = screen_height;
-    self.size.cell.width = cell_width;
-    self.size.cell.height = cell_height;
+    // A matching startup grid deliberately avoids a PTY resize. Kitty
+    // placements and CSI 16 t still need the first measured cell size.
+    if (cell_width > 0 and cell_height > 0 and
+        (!self.cell_metrics_initialized or self.size.cell.width != cell_width or self.size.cell.height != cell_height))
+    {
+        self.render_state.mutex.lock();
+        defer self.render_state.mutex.unlock();
+        self.size.cell.width = cell_width;
+        self.size.cell.height = cell_height;
+        self.syncPixelSizeLocked();
+        self.cell_metrics_initialized = true;
+    }
 
     // Store explicit padding (used for rendering offset)
     self.size.padding = explicit_padding;
@@ -2110,10 +2135,29 @@ test "image client cell-size query reports the active grid metrics" {
     defer vtResponseHarnessDeinit(&surface);
     surface.vt_stream.nextSlice("\x1b[16t");
     try std.testing.expect(surface.mailbox.popWrite() == null);
-    surface.terminal.width_px = 80 * 9;
-    surface.terminal.height_px = 24 * 19;
+    // A first layout, including a pre-sized split, must work even when
+    // the grid never changes and no IO-thread resize is queued.
+    surface.render_state = renderer.State.init(&surface.terminal);
+    surface.size = .{ .cell = .{ .width = 9, .height = 19 } };
+    surface.cell_metrics_initialized = false;
+    try std.testing.expect(!surface.setScreenSizeWithPolicy(80 * 9, 24 * 19, 9, 19, .{}, .immediate));
     surface.vt_stream.nextSlice("\x1b[16t");
     try expectPtyResponse(&surface, "\x1b[6;19;9t");
+    try std.testing.expect(!surface.setScreenSizeWithPolicy(80 * 12, 24 * 21, 12, 21, .{}, .coalesced));
+    surface.vt_stream.nextSlice("\x1b[16t");
+    try expectPtyResponse(&surface, "\x1b[6;21;12t");
+    try std.testing.expect(surface.mailbox.takePendingResize() == null);
+    try std.testing.expect(surface.mailbox.takePendingImmediateResize() == null);
+
+    // The retained grid can also change without a new font measurement,
+    // e.g. reconnecting a terminal whose pane was resized after exit.
+    {
+        surface.render_state.mutex.lock();
+        defer surface.render_state.mutex.unlock();
+        try surface.resizeTerminalLocked(.{ .cols = 40, .rows = 18 });
+    }
+    surface.vt_stream.nextSlice("\x1b[16t");
+    try expectPtyResponse(&surface, "\x1b[6;21;12t");
 }
 
 // queuePtyWrite needs surface.allocator, surface.mailbox, and the IO lifecycle

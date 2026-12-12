@@ -181,6 +181,7 @@ test "app source guards" {
     if (std.mem.indexOf(u8, termio_thread_source, "self.loop.run(.until_done) catch {};") != null or
         std.mem.indexOf(u8, termio_thread_source, "surface.pty.writeInput(data) catch {};") != null or
         std.mem.indexOf(u8, termio_thread_source, "surface.pty.setSize(.{ .ws_col = grid.cols, .ws_row = grid.rows }) catch {};") != null or
+        std.mem.indexOf(u8, termio_thread_source, "surface.resizeTerminalLocked(grid) catch {};") != null or
         std.mem.indexOf(u8, termio_thread_source, "surface.terminal.resize(surface.allocator, .{ .cols = grid.cols, .rows = grid.rows }) catch {};") != null)
     {
         return guardFailed("termio Thread IO errors must route through Surface.failIo instead of catch {}");

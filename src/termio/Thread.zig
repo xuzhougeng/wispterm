@@ -210,14 +210,12 @@ fn applyResize(surface: *Surface, grid: geometry.GridSize) void {
 
     surface.render_state.mutex.lock();
 
-    surface.terminal.resize(surface.allocator, .{ .cols = grid.cols, .rows = grid.rows }) catch |err| {
+    surface.resizeTerminalLocked(grid) catch |err| {
         surface.render_state.mutex.unlock();
         surface.failIo(.terminal_resize, err);
         return;
     };
     defer surface.render_state.mutex.unlock();
-    surface.terminal.width_px = @intFromFloat(@as(f32, @floatFromInt(grid.cols)) * surface.size.cell.width);
-    surface.terminal.height_px = @intFromFloat(@as(f32, @floatFromInt(grid.rows)) * surface.size.cell.height);
 
     // Match Ghostty's Termio.resize behavior: a resize is allowed to break
     // synchronized output mode so TUI redraws become visible immediately.
