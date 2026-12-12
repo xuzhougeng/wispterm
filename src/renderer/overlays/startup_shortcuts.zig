@@ -62,6 +62,7 @@ const STARTUP_SHORTCUT_ENTRIES = [_]StartupShortcut{
     .{ .keys = "Ctrl+Shift+Z", .kind = .action, .first = .equalize_splits, .action = "Equalize panels", .action_zh = "均分面板" },
     .{ .keys = "Ctrl+Shift+L", .kind = .action, .first = .transpose_split, .action = "Toggle split layout", .action_zh = "切换分屏方向" },
     .{ .keys = "Ctrl+Shift+W", .kind = .action, .first = .close_panel_or_tab, .action = "Close panel / tab; confirm last", .action_zh = "关闭面板 / 标签页；最后一个需确认" },
+    .{ .keys = "Ctrl+Shift+U", .kind = .action, .first = .undo_close, .action = "Undo close", .action_zh = "撤销关闭" },
     .{ .keys = "Ctrl+Shift+C / Ctrl+V", .kind = .pair, .first = .copy, .second = .paste, .action = "Copy / paste text", .action_zh = "复制 / 粘贴文本" },
     .{ .keys = "Shift-click text", .action = "Select from anchor", .action_zh = "从锚点开始选择" },
     .{ .keys = "Drag in AI / Ctrl+C", .keys_macos = "Drag in AI / Cmd+C", .action = "Copy answer selection", .action_zh = "复制回答选区" },

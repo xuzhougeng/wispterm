@@ -6,7 +6,7 @@
 const std = @import("std");
 const ev = @import("../platform/input_events.zig");
 
-pub const Mods = struct { ctrl: bool, shift: bool, alt: bool, super: bool };
+pub const Mods = ev.Modifiers;
 
 /// SDL3 stable scancode values → neutral KeyCode. Returns null for keys whose
 /// text should arrive via SDL_EVENT_TEXT_INPUT (printable characters).

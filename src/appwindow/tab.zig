@@ -39,9 +39,9 @@ const Selection = Surface.Selection;
 /// Map an in-app AI session's live flags onto the terminal-agent badge
 /// vocabulary: pending approval/question beats an inflight turn; the sticky
 /// `attention_done` badge (set by AppWindow on an unseen turn end) shows last.
-fn sessionAgentState(session: *ai_chat.Session) agent_detector.State {
-    if (session.approvalView() != null or session.questionView() != null)
-        return .waiting_approval;
+pub fn sessionAgentState(session: *ai_chat.Session) agent_detector.State {
+    if (session.approvalView() != null) return .waiting_approval;
+    if (session.questionView() != null) return .needs_input;
     if (session.requestState().inflight) return .running;
     if (session.attention_done) return .done;
     return .none;
@@ -72,6 +72,7 @@ pub threadlocal var g_ssh_terminal_capabilities: bool = false;
 /// field-by-field assignment skips these defaults, leaving any forgotten field
 /// garbage. Enforced by `source_guards/tab_state_init_guard.zig`.
 pub const TabState = struct {
+    undo_id: u64 = 0,
     kind: Kind = .terminal,
     tree: SplitTree,
     focused: SplitTree.Node.Handle = .root,
@@ -1845,13 +1846,13 @@ pub fn snapshotTab(arena: std.mem.Allocator, t: *const TabState) !session_persis
     };
 }
 
-fn snapshotFocusedTitleOverride(arena: std.mem.Allocator, t: *const TabState) !?[]const u8 {
+pub fn snapshotFocusedTitleOverride(arena: std.mem.Allocator, t: *const TabState) !?[]const u8 {
     const surface = t.focusedSurface() orelse return null;
     if (surface.title_override_len == 0) return null;
     return try arena.dupe(u8, surface.title_override[0..surface.title_override_len]);
 }
 
-fn snapshotNode(
+pub fn snapshotNode(
     arena: std.mem.Allocator,
     tree: *const SplitTree,
     handle: SplitTree.Node.Handle,
@@ -2144,6 +2145,21 @@ fn buildSshRestoreCommand(
     return buf[0..final_len];
 }
 
+pub fn restoreTree(
+    allocator: std.mem.Allocator,
+    snap: *const session_persist.TabSnap,
+    cols: u16,
+    rows: u16,
+    cursor_style: CursorStyle,
+    cursor_blink: bool,
+) !SplitTree {
+    g_restore_cols = cols;
+    g_restore_rows = rows;
+    g_restore_cursor_style = cursor_style;
+    g_restore_cursor_blink = cursor_blink;
+    return SplitTree.fromSnapshot(allocator, &snap.tree, &surfaceFromSnap, &previewSourceFromSnap);
+}
+
 /// Materialize one TabSnap into a new live tab. Returns true on success.
 /// On any leaf failure, the SplitTree is rolled back, no tab is appended,
 /// and false is returned — the caller (Task 18 wrapper) skips the failed tab.
@@ -2174,14 +2190,7 @@ pub fn restoreTab(
         return hook(sid);
     }
 
-    // Populate the thread-local restore context so surfaceFromSnap can read
-    // these values without changing the SplitTree.fromSnapshot factory ABI.
-    g_restore_cols = cols;
-    g_restore_rows = rows;
-    g_restore_cursor_style = cursor_style;
-    g_restore_cursor_blink = cursor_blink;
-
-    var tree = SplitTree.fromSnapshot(allocator, &snap.tree, &surfaceFromSnap, &previewSourceFromSnap) catch |err| {
+    var tree = restoreTree(allocator, snap, cols, rows, cursor_style, cursor_blink) catch |err| {
         std.debug.print("restoreTab: fromSnapshot failed: {}\n", .{err});
         return false;
     };
@@ -2194,6 +2203,7 @@ pub fn restoreTab(
 
     // Resolve focused_leaf from pre-order index back to a Handle.
     t.focused = handleOfNthLeaf(&t.tree, snap.focused_leaf) orelse .root;
+    if (snap.zoomed_leaf) |leaf| t.tree.zoom(handleOfNthLeaf(&t.tree, leaf));
 
     // Restore the Copilot sidebar conversation in place, if any. Missing record
     // (deleted / corrupt store) → silent fallback to an empty sidebar.

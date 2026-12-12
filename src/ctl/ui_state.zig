@@ -6,7 +6,7 @@
 //! layer (which modal is up, selection, filter) that panes does not cover.
 const std = @import("std");
 
-pub const Mode = enum { commands, history };
+pub const Mode = enum { commands, history, agent_sessions };
 pub const HistorySource = enum { all, sidebar, tab };
 
 pub const Fields = struct {
@@ -47,6 +47,7 @@ fn modeStr(m: Mode) []const u8 {
     return switch (m) {
         .commands => "commands",
         .history => "history",
+        .agent_sessions => "agent_sessions",
     };
 }
 

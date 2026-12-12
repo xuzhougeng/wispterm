@@ -27,6 +27,7 @@ pub const Layout = struct {
     row_top_px: f32,
     row_h: f32,
     rendered_rows: usize,
+    session_footer: bool = false,
 };
 
 /// Vertical padding around the row list (between the divider and the first
@@ -246,6 +247,27 @@ pub fn historyToolbar(box_x: f32, box_w: f32, pad_x: f32, open_w: f32, source_w:
         .source_w = columns.right_w,
         .filter_w = filter_w,
     };
+}
+
+pub fn sessionsLayout(window_width: f32, window_height: f32, top_offset: f32, cell_height: f32, count: usize, scale: f32) Layout {
+    var layout = compute(window_width, window_height, top_offset, cell_height, count + 1, scale);
+    if (layout.rendered_rows >= 3) {
+        layout.rendered_rows -= 1;
+        layout.session_footer = true;
+    } else {
+        layout.rendered_rows = @min(count, layout.rendered_rows);
+    }
+    return layout;
+}
+
+test "agent sessions reserve a hint row only when group and selection both fit" {
+    const full = sessionsLayout(900, 700, 0, 16, 2, 1);
+    try std.testing.expect(full.session_footer);
+    try std.testing.expectEqual(2, full.rendered_rows);
+    const short = sessionsLayout(320, 130, 0, 16, 10, 1);
+    try std.testing.expect(!short.session_footer);
+    try std.testing.expectEqual(1, short.rendered_rows);
+    try std.testing.expectEqual(1, firstVisibleIndex(short.rendered_rows, 10, 1));
 }
 
 test "row capacity is capped at MAX_VISIBLE_ROWS" {

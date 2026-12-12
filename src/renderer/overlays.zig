@@ -358,7 +358,6 @@ threadlocal var g_palette_scratch: [PALETTE_SCRATCH_CAP]PaletteItem = undefined;
 threadlocal var g_palette_scratch_len: usize = 0;
 threadlocal var g_command_palette_history_rows: []agent_history.Row = &.{};
 threadlocal var g_command_palette_history_rows_owned: bool = false;
-threadlocal var g_command_palette_history_revision: u64 = 0;
 
 // Palette animations: open fade/slide-in, close fade-out, and a highlight bar
 // that slides between rows. Same time-based pattern as startup_shortcuts /
@@ -624,19 +623,40 @@ pub fn commandPaletteLeaveAgentHistory() void {
     commandCenterStateCommit(state);
 }
 
+fn sessionsMode() bool {
+    return commandPaletteState().mode == .agent_sessions;
+}
+
+const session_palette = @import("overlays/session_palette.zig");
+
+pub fn refreshAgentSessions(reset: bool) AppWindow.UiEffect {
+    const state = overlayState();
+    return session_palette.refresh(&state.agent_sessions, &state.command_palette, state.command_host.collect_sessions, reset);
+}
+
 pub fn commandPaletteBackspace() void {
     commandPaletteState().backspaceFilter(commandPaletteVisibleCount());
+    _ = refreshAgentSessions(true);
 }
 
 pub fn commandPaletteClearFilter() void {
     commandPaletteState().clearFilter(commandPaletteVisibleCount());
+    _ = refreshAgentSessions(true);
 }
 
 pub fn commandPaletteInsertChar(codepoint: u21) void {
     commandPaletteState().insertChar(codepoint, commandPaletteVisibleCount());
+    _ = refreshAgentSessions(true);
 }
 
 pub fn commandPaletteExecuteSelected() void {
+    if (sessionsMode()) {
+        const target = overlayState().agent_sessions.selected(commandPaletteState().selected) orelse return;
+        const focus = overlayState().command_host.focus_session orelse return;
+        commandPaletteClose();
+        if (!focus(target)) showStatusToast(i18n.s().sessions_gone);
+        return;
+    }
     if (commandPaletteIsHistoryMode()) {
         _ = commandPaletteActivateSelectedAgentHistory();
         return;
@@ -662,7 +682,18 @@ pub fn commandPaletteExecuteAt(xpos: f64, ypos: f64, window_width: f32, window_h
         _ = commandPaletteActivateAgentHistoryRow(row_idx);
         return true;
     }
-    const item = commandPaletteHitTest(xpos, ypos, window_width, window_height, top_offset) orelse return false;
+    const index = commandPaletteHitTest(xpos, ypos, window_width, window_height, top_offset) orelse return false;
+    if (sessionsMode()) {
+        const hit = overlayState().agent_sessions.item(index) orelse return true;
+        if (hit == .session) {
+            commandPaletteState().selected = hit.session.index;
+            commandPaletteExecuteSelected();
+        }
+        return true;
+    }
+    rebuildPaletteScratch();
+    if (index >= g_palette_scratch_len) return false;
+    const item = g_palette_scratch[index];
     commandPaletteClose();
     executePaletteItem(item);
     return true;
@@ -939,6 +970,11 @@ fn executeCommand(action: CommandAction) void {
         .manage_ai_profiles => openAiListFromCommandPalette(),
         .manage_mcp_servers => openMcpServersFromCommandPalette(),
         .select_agent_history => commandPaletteOpenAgentHistory(),
+        .agent_sessions => {
+            commandPaletteOpenWithMode(.agent_sessions);
+            _ = refreshAgentSessions(true);
+        },
+        .undo_close => if (overlayState().command_host.undo_close) |undo| undo(),
         .fork_session => AppWindow.forkActiveAiChatSession(null),
         .split_right => AppWindow.splitFocused(.right),
         .split_down => AppWindow.splitFocused(.down),
@@ -1418,6 +1454,7 @@ fn commandEntryKeybindAction(action: CommandAction) ?keybind.Action {
         .equalize_splits => .equalize_splits,
         .transpose_split => .transpose_split,
         .close_split_or_tab => .close_panel_or_tab,
+        .undo_close => .undo_close,
         .toggle_sidebar => .toggle_sidebar,
         .toggle_file_explorer => .toggle_file_explorer,
         .toggle_quake => .toggle_quake,
@@ -1617,19 +1654,19 @@ fn openRecipeFromPalette(recipe_idx: usize) void {
 fn commandPaletteClearAgentHistoryRows() void {
     if (!g_command_palette_history_rows_owned) {
         g_command_palette_history_rows = &.{};
-        g_command_palette_history_revision = 0;
+        commandPaletteState().history_revision = 0;
         return;
     }
     const allocator = AppWindow.g_allocator orelse {
         g_command_palette_history_rows = &.{};
         g_command_palette_history_rows_owned = false;
-        g_command_palette_history_revision = 0;
+        commandPaletteState().history_revision = 0;
         return;
     };
     agent_history.freeRows(allocator, g_command_palette_history_rows);
     g_command_palette_history_rows = &.{};
     g_command_palette_history_rows_owned = false;
-    g_command_palette_history_revision = 0;
+    commandPaletteState().history_revision = 0;
 }
 
 fn commandPaletteRefreshAgentHistoryRows() void {
@@ -1638,13 +1675,13 @@ fn commandPaletteRefreshAgentHistoryRows() void {
     const snapshot = AppWindow.snapshotAgentHistoryRowsForCommandPalette(allocator) catch return;
     g_command_palette_history_rows = snapshot.rows;
     g_command_palette_history_rows_owned = true;
-    g_command_palette_history_revision = snapshot.revision;
+    commandPaletteState().history_revision = snapshot.revision;
 }
 
 fn commandPaletteSyncAgentHistoryRows() void {
     const state = commandCenterStateSnapshot();
     if (!state.commandPaletteShouldRefreshAgentHistory(
-        g_command_palette_history_revision,
+        commandPaletteState().history_revision,
         AppWindow.agentHistoryRevision(),
     )) return;
     commandPaletteRefreshAgentHistoryRows();
@@ -1675,11 +1712,13 @@ fn applyEmbeddedThemeFromPalette(theme_index: usize) void {
 }
 
 fn commandPaletteVisibleCount() usize {
+    if (sessionsMode()) return overlayState().agent_sessions.len;
     rebuildPaletteScratch();
     return g_palette_scratch_len;
 }
 
 fn commandPaletteResultCount() usize {
+    if (sessionsMode()) return overlayState().agent_sessions.item_count;
     if (commandPaletteIsHistoryMode()) return commandPaletteState().history_item_count;
     return commandPaletteVisibleCount();
 }
@@ -1754,7 +1793,9 @@ fn rowTextY(row_y: f32, row_h: f32) f32 {
 
 fn commandPaletteFirstVisibleIndex(rendered_rows: usize) usize {
     const count = commandPaletteResultCount();
-    const selected = if (commandPaletteIsHistoryMode())
+    const selected = if (sessionsMode())
+        overlayState().agent_sessions.position(commandPaletteState().selected)
+    else if (commandPaletteIsHistoryMode())
         commandPaletteState().history_selected
     else
         commandPaletteState().selected;
@@ -1762,6 +1803,14 @@ fn commandPaletteFirstVisibleIndex(rendered_rows: usize) usize {
 }
 
 fn commandPaletteLayout(window_width: f32, window_height: f32, top_offset: f32) CommandPaletteLayout {
+    if (sessionsMode()) return command_palette_layout.sessionsLayout(
+        window_width,
+        window_height,
+        top_offset,
+        font.g_titlebar_cell_height,
+        commandPaletteResultCount(),
+        paletteDpiScale(),
+    );
     return command_palette_layout.compute(
         window_width,
         window_height,
@@ -1802,7 +1851,7 @@ pub fn commandPaletteImeCaret(window_width: f32, window_height: f32, top_offset:
     };
 }
 
-fn commandPaletteHitTest(xpos: f64, ypos: f64, window_width: f32, window_height: f32, top_offset: f32) ?PaletteItem {
+fn commandPaletteHitTest(xpos: f64, ypos: f64, window_width: f32, window_height: f32, top_offset: f32) ?usize {
     const layout = commandPaletteLayout(window_width, window_height, top_offset);
     const x: f32 = @floatCast(xpos);
     const y: f32 = @floatCast(ypos);
@@ -1812,11 +1861,8 @@ fn commandPaletteHitTest(xpos: f64, ypos: f64, window_width: f32, window_height:
     const row_f = (y - layout.row_top_px) / layout.row_h;
     if (row_f < 0) return null;
     const row: usize = @intFromFloat(@floor(row_f));
-    rebuildPaletteScratch();
     if (row >= layout.rendered_rows) return null;
-    const item_idx = commandPaletteFirstVisibleIndex(layout.rendered_rows) + row;
-    if (item_idx >= g_palette_scratch_len) return null;
-    return g_palette_scratch[item_idx];
+    return commandPaletteFirstVisibleIndex(layout.rendered_rows) + row;
 }
 
 fn commandPaletteHistoryOpenCenterHit(xpos: f64, ypos: f64, window_width: f32, window_height: f32, top_offset: f32) bool {
@@ -2523,7 +2569,14 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
     const filter_chrome = command_palette_layout.fieldChrome(layout, window_height, pad_x, text_h);
     const filter_text_y = filter_chrome.text_y;
     var filter_text_w = filter_chrome.field.w;
-    if (commandPaletteIsHistoryMode()) {
+    if (sessionsMode()) {
+        var label_buf: [160]u8 = undefined;
+        const name = i18n.commandTitle(.agent_sessions) orelse "Agent Sessions";
+        const label = std.mem.print(&label_buf, "{s}  {d}", .{ name, overlayState().agent_sessions.len }) catch name;
+        const width = @min(filter_text_w * 0.6, measureTitlebarText(label));
+        renderTitlebarTextLimited(label, filter_chrome.field.x + filter_text_w - width, filter_text_y, muted, width);
+        filter_text_w = @max(0, filter_text_w - width - pad_x);
+    } else if (commandPaletteIsHistoryMode()) {
         const chip = historySourceLabel(commandPaletteState().history_source);
         const chip_w = measureTitlebarText(chip);
         const open_label = i18n.s().cmd_palette_open_conversation_center;
@@ -2537,12 +2590,29 @@ pub fn renderCommandPalette(window_width: f32, window_height: f32, top_offset: f
     if (filter.len > 0) {
         renderTitlebarTextLimited(filter, filter_chrome.field.x, filter_text_y, fg, filter_text_w);
     } else {
-        const placeholder = if (commandPaletteIsHistoryMode()) i18n.s().cmd_palette_history_search_placeholder else i18n.s().cmd_palette_filter_placeholder;
+        const placeholder = if (sessionsMode()) i18n.s().sessions_search else if (commandPaletteIsHistoryMode()) i18n.s().cmd_palette_history_search_placeholder else i18n.s().cmd_palette_filter_placeholder;
         renderTitlebarTextLimited(placeholder, filter_chrome.field.x, filter_text_y, dim, filter_text_w);
     }
     ui_pipeline.fillQuadAlpha(chrome.panel.x, filter_chrome.field.y, chrome.panel.w, 1, mixColor(bg, fg, 0.22), 0.60 * fade);
 
-    if (commandPaletteIsHistoryMode()) {
+    if (sessionsMode()) {
+        const first = commandPaletteFirstVisibleIndex(layout.rendered_rows);
+        session_palette.render(&overlayState().agent_sessions, commandPaletteState(), layout, first, .{
+            .text = renderTitlebarTextLimited,
+            .columns = renderTextColumns,
+            .quad = ui_pipeline.fillQuadAlpha,
+            .highlight = drawPaletteHighlight,
+            .fg = fg,
+            .muted = muted,
+            .accent = accent,
+            .scale = paletteDpiScale(),
+            .fade = fade,
+            .now_ms = now_ms,
+            .pad_x = pad_x,
+            .text_h = text_h,
+            .window_height = window_height,
+        });
+    } else if (commandPaletteIsHistoryMode()) {
         const selectable = if (history_view) |v| v.rowCount() else 0;
         if (history_view == null or selectable == 0) {
             const empty_text = i18n.s().cmd_palette_no_sessions;
@@ -2858,7 +2928,7 @@ pub fn buildUiStateJson(allocator: std.mem.Allocator, out: *std.ArrayListUnmanag
         0;
     try ctl_ui_state.writeJson(allocator, out, .{
         .command_palette_visible = st.command_palette_visible,
-        .command_palette_mode = if (history_mode) .history else .commands,
+        .command_palette_mode = if (history_mode) .history else if (sessionsMode()) .agent_sessions else .commands,
         .command_palette_selected = st.command_palette_selected,
         .command_palette_visible_count = visible_count,
         .command_palette_filter = commandPaletteFilter(),
@@ -8184,6 +8254,49 @@ test "overlays: settings page caps visible rows and scrolls to keep focus visibl
     try std.testing.expectEqual(rows.len - short_rows, scroll);
     try std.testing.expect(settingsState().focusIndex() >= scroll);
     try std.testing.expect(settingsState().focusIndex() < scroll + short_rows);
+}
+
+test "Agent Sessions filters, skips group headers and jumps by ID after a status change" {
+    const Fake = struct {
+        const sessions = @import("../command/agent_sessions.zig");
+        var done = false;
+        var jumped = false;
+
+        fn collect(list: *sessions.List, filter: []const u8) void {
+            list.add(filter, sessions.Target.init(.pane, "a").?, .{ .app = .codex, .state = .running }, 0, 0, "backend", "");
+            list.add(filter, sessions.Target.init(.pane, "b").?, .{ .app = .claude_code, .state = if (done) .done else .needs_input }, 0, 1, "docs", "");
+        }
+
+        fn focus(target: sessions.Target) bool {
+            jumped = std.mem.eql(u8, target.id(), "a");
+            return true;
+        }
+    };
+    const previous_host = overlayState().command_host;
+    const previous_palette = commandPaletteState().*;
+    defer {
+        bindCommandHost(previous_host);
+        commandPaletteState().* = previous_palette;
+        overlayState().agent_sessions.deinit();
+    }
+    bindCommandHost(.{ .collect_sessions = Fake.collect, .focus_session = Fake.focus });
+    executeCommand(.agent_sessions);
+    try std.testing.expectEqual(2, commandPaletteVisibleCount());
+    try std.testing.expectEqual(4, commandPaletteResultCount());
+    try std.testing.expect(!refreshAgentSessions(false).needs_rebuild);
+    const layout = commandPaletteLayout(800, 600, 0);
+    try std.testing.expect(commandPaletteExecuteAt(layout.box_x + 10, layout.row_top_px + 2, 800, 600, 0));
+    try std.testing.expect(commandPaletteVisible());
+    for ("back") |byte| commandPaletteInsertChar(byte);
+    try std.testing.expectEqual(1, commandPaletteVisibleCount());
+    commandPaletteClearFilter();
+    commandPaletteMove(1);
+    Fake.done = true;
+    try std.testing.expect(refreshAgentSessions(false).needs_rebuild);
+    try std.testing.expectEqual(0, commandPaletteState().selected);
+    commandPaletteExecuteSelected();
+    try std.testing.expect(Fake.jumped);
+    try std.testing.expect(!commandPaletteVisible());
 }
 
 test "overlays: command center mouse wheel moves selection without wrapping" {

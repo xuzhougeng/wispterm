@@ -193,6 +193,17 @@ sessions hide the readout.
 
 > **macOS modifier mapping:** most shortcuts use **Cmd** in place of Ctrl and **Opt** in place of Alt. Two exceptions keep Ctrl to avoid colliding with system shortcuts: **Ctrl+`** (Quake — `Cmd+`` is the system window cycler) and **Ctrl+Tab** / **Ctrl+Shift+Tab** (tab switching — `Cmd+Tab` is the system app switcher).
 
+In Command Center, choose **Agent Sessions** to search this window's live agents.
+Sessions that need attention appear first. Use ↑/↓ to select a session, Enter to
+focus its pane, or Esc to dismiss the list. Hold **Alt** (**Option** on macOS)
+to see the tab shortcuts in the sidebar. The hints follow custom digit bindings.
+
+**Undo Close** (`undo_close`) reopens up to 16 recently closed tabs or splits in
+this window, newest first. It uses the saved layout and working directories and
+starts fresh shells. Running processes and terminal output are lost on close.
+If the original split no longer fits its layout, it reopens in a new tab.
+The history excludes tmux-managed tabs and clears when the window closes.
+
 | Action | Windows / Linux | macOS |
 | ------ | --------------- | ----- |
 | Show/hide Quake drop-down | **Ctrl+`** | **Ctrl+`** |
@@ -210,6 +221,7 @@ sessions hide the readout.
 | Previous / next PDF page (PDF preview focused) | PageUp / PageDown | PageUp / PageDown |
 | Download SSH remote file | Ctrl+Shift-click path in SSH output | Cmd+Shift-click path in SSH output |
 | Close focused panel, tab, or window | **Ctrl+Shift+W** | **Cmd+W** |
+| Reopen the last closed tab or split | **Ctrl+Shift+U** | **Cmd+Shift+U** |
 | Maximize or restore window | **Alt+Enter** | **Opt+Enter** |
 | Increase / decrease font size | **Ctrl++** / **Ctrl+-** | **Cmd++** / **Cmd+-** |
 | Copy terminal selection or AI Chat selection/transcript | **Ctrl+Shift+C** | **Cmd+C** |

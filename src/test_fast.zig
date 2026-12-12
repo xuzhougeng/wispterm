@@ -335,6 +335,8 @@ test {
     _ = @import("close_confirm.zig");
     _ = @import("command/palette_model.zig");
     _ = @import("command/center_state.zig");
+    _ = @import("command/agent_sessions.zig");
+    _ = @import("renderer/overlays/session_palette.zig");
     _ = @import("command/palette_history_view.zig");
     _ = @import("font/fallback_cache.zig");
     _ = @import("recipe/store.zig");
@@ -378,6 +380,8 @@ test {
     _ = @import("appwindow/window_state.zig");
     _ = @import("appwindow/remote_state.zig");
     _ = @import("appwindow/state.zig");
+    _ = @import("appwindow/undo_close.zig");
+    _ = @import("appwindow/tab_keycaps.zig");
     _ = @import("appwindow/state_guard.zig");
     _ = @import("appwindow/p3_1_guard.zig");
     _ = @import("appwindow/frame_dirty_guard.zig");

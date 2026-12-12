@@ -168,6 +168,14 @@ keybind = global:ctrl+backquote=toggle_quake
 > 保留 Ctrl 以避免与系统快捷键冲突：**Ctrl+`**（Quake —— `Cmd+`` 是系统窗口切换器）以及
 > **Ctrl+Tab** / **Ctrl+Shift+Tab**（标签切换 —— `Cmd+Tab` 是系统应用切换器）。
 
+在命令中心选择 **智能体会话（Agent Sessions）**，即可搜索当前窗口的活跃会话。
+需要处理的会话排在最前面。用 ↑/↓ 选择，Enter 跳转到对应分屏，Esc 关闭列表。
+按住 **Alt**（macOS 上为 **Option**）可在侧边栏显示标签页数字键帽，提示会跟随自定义数字快捷键。
+
+**撤销关闭**（`undo_close`）可按从新到旧的顺序恢复当前窗口最近关闭的 16 个标签页或分屏。
+恢复时会沿用保存的布局和工作目录并启动新的 Shell。关闭前的进程和终端输出无法恢复。
+如果原分屏位置已不可用，将在新标签页中打开。由 tmux 管理的标签页不计入记录，关闭窗口会清空记录。
+
 | 操作 | Windows / Linux | macOS |
 | ---- | --------------- | ----- |
 | 显示/隐藏 Quake 下拉窗口 | **Ctrl+`** | **Ctrl+`** |
@@ -185,6 +193,7 @@ keybind = global:ctrl+backquote=toggle_quake
 | PDF 预览上一页 / 下一页（PDF 预览面板聚焦时） | PageUp / PageDown | PageUp / PageDown |
 | 下载 SSH 远程文件 | 在 SSH 输出中 Ctrl+Shift 单击路径 | 在 SSH 输出中 Cmd+Shift 单击路径 |
 | 关闭聚焦的面板、标签页或窗口 | **Ctrl+Shift+W** | **Cmd+W** |
+| 恢复最近关闭的标签页或分屏 | **Ctrl+Shift+U** | **Cmd+Shift+U** |
 | 最大化或还原窗口 | **Alt+Enter** | **Opt+Enter** |
 | 增大 / 减小字号 | **Ctrl++** / **Ctrl+-** | **Cmd++** / **Cmd+-** |
 | 复制终端选区或 AI 聊天选区/记录 | **Ctrl+Shift+C** | **Cmd+C** |

@@ -45,7 +45,12 @@ pub const IntegrationPromptState = struct {
     scroll: i64 = 0,
 };
 
+const sessions = @import("../../command/agent_sessions.zig");
+
 pub const CommandHost = struct {
+    collect_sessions: ?@import("session_palette.zig").Collect = null,
+    focus_session: ?*const fn (sessions.Target) bool = null,
+    undo_close: ?*const fn () void = null,
     toggle_ssh_latency: ?*const fn () void = null,
     ssh_latency_label: ?*const fn ([]u8) []const u8 = null,
 };
@@ -65,12 +70,14 @@ pub const OverlayState = struct {
     whats_new: WhatsNewState = .{},
     integration_prompt: IntegrationPromptState = .{},
     command_host: CommandHost = .{},
+    agent_sessions: sessions.List = .{},
     snippets: SnippetState = .{},
     // Dismiss the floating key overlay only for the key the user copied.
     remote_key_dismissed_digest: ?[32]u8 = null,
 
     pub fn deinit(self: *OverlayState, allocator: std.mem.Allocator) void {
         self.btw.close();
+        self.agent_sessions.deinit();
         self.settings.deinit(allocator);
         command_registry.freeCommandList(allocator, self.snippets.items);
         self.snippets = .{};

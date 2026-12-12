@@ -89,6 +89,7 @@ pub const Action = enum {
     toggle_ai_copilot,
     copilot_conversation_picker,
     close_panel_or_tab,
+    undo_close,
     toggle_maximize,
     font_size_increase,
     font_size_decrease,
@@ -505,6 +506,7 @@ pub const default_bindings = [_]Binding{
     .{ .trigger = .{ .mods = .{ .ctrl = true, .shift = true }, .key_code = Key.minus }, .action = .split_down },
     .{ .trigger = .{ .mods = .{ .ctrl = true, .shift = true, .alt = true }, .key_code = 'E' }, .action = .toggle_file_explorer },
     .{ .trigger = .{ .mods = .{ .ctrl = true, .shift = true }, .key_code = 'W' }, .action = .close_panel_or_tab },
+    .{ .trigger = .{ .mods = .{ .ctrl = true, .shift = true }, .key_code = 'U' }, .action = .undo_close },
     .{ .trigger = .{ .mods = .{ .alt = true }, .key_code = Key.enter }, .action = .toggle_maximize },
     // Font size lives on the unshifted chord (press Ctrl and the "=/+" key
     // without Shift). The shifted Ctrl+Shift++ chord is now split_right above.
@@ -631,6 +633,17 @@ test "keybind defaults include global quake and command palette" {
         .mods = if (is_macos) .{ .win = true, .shift = true } else .{ .ctrl = true, .shift = true },
         .key_code = 'P',
     }).?);
+}
+
+test "undo close preserves new session and can be rebound" {
+    var bindings = Set.defaults();
+    const mods: Mods = if (builtin.os.tag == .macos) .{ .win = true, .shift = true } else .{ .ctrl = true, .shift = true };
+    try std.testing.expectEqual(Action.new_session, bindings.lookupApp(.{ .mods = mods, .key_code = 'T' }).?);
+    const trigger = Trigger{ .mods = mods, .key_code = 'U' };
+    try std.testing.expectEqual(Action.undo_close, bindings.lookupApp(trigger).?);
+    try bindings.apply("alt+shift+u=undo_close");
+    try std.testing.expectEqual(null, bindings.lookupApp(trigger));
+    try std.testing.expectEqual(Action.undo_close, bindings.lookupApp(.{ .mods = .{ .alt = true, .shift = true }, .key_code = 'U' }).?);
 }
 
 test "keybind defaults open the visual settings page with ctrl comma" {

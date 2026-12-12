@@ -962,6 +962,11 @@ static void wispterm_macos_set_preedit(WispTermMacWindowState *state, id string_
     wispterm_macos_worker_wakeup_signal();
 }
 
+- (void)flagsChanged:(NSEvent *)event {
+    [super flagsChanged:event];
+    wispterm_macos_worker_wakeup_signal();
+}
+
 - (void)keyDown:(NSEvent *)event {
     // While an IME composition is active, every keystroke belongs to the input
     // method, not the app: Return commits the highlighted candidate, space and
@@ -1366,6 +1371,12 @@ bool wispterm_macos_window_is_key(void *handle) {
     if (state == NULL || state->window == NULL) return true;
     @autoreleasepool {
         return [state->window isKeyWindow] ? true : false;
+    }
+}
+
+WispTermMacKeyEvent wispterm_macos_held_modifiers(void) {
+    @autoreleasepool {
+        return wispterm_macos_key_event(0, [NSEvent modifierFlags]);
     }
 }
 

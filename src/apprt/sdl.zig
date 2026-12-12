@@ -87,6 +87,10 @@ var g_global_window: ?*Window = null;
 // Window
 // ---------------------------------------------------------------------------
 
+pub fn heldModifiers() platform_input.Modifiers {
+    return keymap.modifiers(@intCast(c.SDL_GetModState()));
+}
+
 pub const Window = struct {
     pub const FramebufferSize = struct {
         width: i32,
