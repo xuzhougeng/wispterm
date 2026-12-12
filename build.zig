@@ -1275,7 +1275,8 @@ pub fn build(b: *std.Build) void {
             "behavior",
         };
         for (app_test_shards) |app_test_shard| {
-            const test_mod = if (std.mem.eql(u8, app_test_shard, "guards"))
+            const reads_source_at_runtime = std.mem.eql(u8, app_test_shard, "guards");
+            const test_mod = if (reads_source_at_runtime)
                 createAppGuardTestModule(b, target, optimize)
             else
                 createAppModuleWithRootAndTestShard(
@@ -1300,6 +1301,7 @@ pub fn build(b: *std.Build) void {
             }
 
             const run_tests = b.addRunArtifact(tests);
+            if (reads_source_at_runtime) run_tests.has_side_effects = true;
             run_tests.skip_foreign_checks = shouldSkipForeignTestRun(
                 b.graph.host.result.os.tag,
                 target.result.os.tag,

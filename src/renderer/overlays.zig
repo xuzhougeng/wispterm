@@ -357,7 +357,6 @@ const PALETTE_SCRATCH_CAP: usize = 512;
 threadlocal var g_palette_scratch: [PALETTE_SCRATCH_CAP]PaletteItem = undefined;
 threadlocal var g_palette_scratch_len: usize = 0;
 threadlocal var g_command_palette_history_rows: []agent_history.Row = &.{};
-threadlocal var g_command_palette_history_rows_owned: bool = false;
 
 // Palette animations: open fade/slide-in, close fade-out, and a highlight bar
 // that slides between rows. Same time-based pattern as startup_shortcuts /
@@ -1652,20 +1651,10 @@ fn openRecipeFromPalette(recipe_idx: usize) void {
 }
 
 fn commandPaletteClearAgentHistoryRows() void {
-    if (!g_command_palette_history_rows_owned) {
-        g_command_palette_history_rows = &.{};
-        commandPaletteState().history_revision = 0;
-        return;
+    if (AppWindow.g_allocator) |allocator| {
+        agent_history.freeRows(allocator, g_command_palette_history_rows);
     }
-    const allocator = AppWindow.g_allocator orelse {
-        g_command_palette_history_rows = &.{};
-        g_command_palette_history_rows_owned = false;
-        commandPaletteState().history_revision = 0;
-        return;
-    };
-    agent_history.freeRows(allocator, g_command_palette_history_rows);
     g_command_palette_history_rows = &.{};
-    g_command_palette_history_rows_owned = false;
     commandPaletteState().history_revision = 0;
 }
 
@@ -1674,7 +1663,6 @@ fn commandPaletteRefreshAgentHistoryRows() void {
     const allocator = AppWindow.g_allocator orelse return;
     const snapshot = AppWindow.snapshotAgentHistoryRowsForCommandPalette(allocator) catch return;
     g_command_palette_history_rows = snapshot.rows;
-    g_command_palette_history_rows_owned = true;
     commandPaletteState().history_revision = snapshot.revision;
 }
 
@@ -8263,8 +8251,8 @@ test "Agent Sessions filters, skips group headers and jumps by ID after a status
         var jumped = false;
 
         fn collect(list: *sessions.List, filter: []const u8) void {
-            list.add(filter, sessions.Target.init(.pane, "a").?, .{ .app = .codex, .state = .running }, 0, 0, "backend", "");
-            list.add(filter, sessions.Target.init(.pane, "b").?, .{ .app = .claude_code, .state = if (done) .done else .needs_input }, 0, 1, "docs", "");
+            list.add(filter, sessions.Target.init(.pane, "a").?, .{ .state = .running }, 0, 0, "backend", "");
+            list.add(filter, sessions.Target.init(.pane, "b").?, .{ .state = if (done) .done else .needs_input }, 0, 1, "docs", "");
         }
 
         fn focus(target: sessions.Target) bool {
