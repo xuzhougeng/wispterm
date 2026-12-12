@@ -11,6 +11,8 @@ fn minimalAgentSurface(surface: *Surface) void {
     surface.agent_detection = .{};
     surface.agent_detection_shared = std.atomic.Value(u32).init(0);
     surface.agent_osc_active = false;
+    surface.program_statuses = .{};
+    surface.ctl_tracked = false;
     surface.wispterm_image_osc_state = .ground;
     surface.wispterm_image_osc_buf = .empty;
     surface.wispterm_agent_osc_buf_len = 0;

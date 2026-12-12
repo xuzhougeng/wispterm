@@ -31,6 +31,8 @@ pub const App = enum {
     letta,
     maki,
     muse,
+    /// A program reporting via OSC 7501 with no recognized agent identity.
+    program,
 
     pub fn label(self: App) []const u8 {
         return switch (self) {
@@ -58,6 +60,7 @@ pub const App = enum {
             .letta => "letta",
             .maki => "maki",
             .muse => "muse",
+            .program => "program",
         };
     }
 
@@ -88,13 +91,14 @@ pub const App = enum {
             .letta => "Letta Code",
             .maki => "Maki",
             .muse => "Muse Code",
+            .program => "Program",
         };
     }
 
     /// True for agents that run in a PTY and have a screen-detection manifest.
     pub fn isTerminalAgent(self: App) bool {
         return switch (self) {
-            .none, .assistant => false,
+            .none, .assistant, .program => false,
             else => true,
         };
     }
@@ -103,7 +107,7 @@ pub const App = enum {
     /// `wisptermctl spawn --kind` runs). Mirrors herdr's kind → command table.
     pub fn executable(self: App) []const u8 {
         return switch (self) {
-            .none, .assistant => "",
+            .none, .assistant, .program => "",
             .claude_code => "claude",
             .cursor => "cursor-agent",
             .kiro => "kiro-cli",
@@ -521,7 +525,7 @@ pub fn aggregate(states: []const State) State {
     return best;
 }
 
-fn rank(s: State) u8 {
+pub fn rank(s: State) u8 {
     return switch (s) {
         .none => 0,
         .idle => 1,

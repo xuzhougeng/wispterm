@@ -10,6 +10,7 @@ pub const SpawnOptions = struct {
     /// Agent kind label ("" = plain command); seeds the new surface's identity.
     kind: []const u8 = "",
     split: protocol.SpawnSplit = .none,
+    label: protocol.Label = .{},
 };
 
 /// Outcome of `send_keys`.
@@ -22,6 +23,7 @@ pub const SendKeysResult = enum {
 };
 
 pub const Control = struct {
+    activity: ?*@import("activity.zig").Activity = null,
     ctx: *anyopaque,
     vtable: *const VTable,
 

@@ -54,7 +54,10 @@ test "ctl server answers a real loopback request and stops cleanly" {
         }
     };
 
-    const srv = try ctl_server.Server.create(std.testing.allocator, C.iface(), "tok", 0);
+    var activity: @import("activity.zig").Activity = .{};
+    var control = C.iface();
+    control.activity = &activity;
+    const srv = try ctl_server.Server.create(std.testing.allocator, control, "tok", 0);
     defer srv.destroy(); // exercises stop()+join even on the success path
     try srv.start();
     try std.testing.expect(srv.port != 0);
@@ -117,6 +120,36 @@ test "ctl server answers a real loopback request and stops cleanly" {
     defer bad.deinit(alloc);
     try roundtrip(alloc, addr, .{ .token = "nope", .cmd = .panes }, &bad);
     try std.testing.expect(std.mem.indexOf(u8, bad.items, "unauthorized") != null);
+    bad.clearRetainingCapacity();
+    try roundtrip(alloc, addr, .{ .token = "nope", .cmd = .events }, &bad);
+    try std.testing.expect(std.mem.indexOf(u8, bad.items, "unauthorized") != null);
+
+    // A subscription must not monopolize the accept thread. Exercise the
+    // actual TCP stream, including stop while waiting for the next event.
+    const subscriber = try addr.connect(app_io.io(), .{ .mode = .stream });
+    defer subscriber.close(app_io.io());
+    try transport.sendAll(subscriber.socket.handle, "{\"token\":\"tok\",\"cmd\":\"events\"}\n");
+    const readEvent = struct {
+        fn line(stream: std.Io.net.Stream, buf: []u8) ![]const u8 {
+            var filled: usize = 0;
+            while (filled < buf.len) {
+                const n = try @import("../platform/socket_io.zig").read(stream.socket.handle, buf[filled..], 3000);
+                if (n == 0) return error.EndOfStream;
+                filled += n;
+                if (std.mem.indexOfScalar(u8, buf[0..filled], '\n')) |i| return buf[0..i];
+            }
+            return error.LineTooLong;
+        }
+    }.line;
+    var event_buf: [2048]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, try readEvent(subscriber, &event_buf), "\"ready\"") != null);
+    try std.testing.expect(activity.open("0000000000000001".*));
+    try std.testing.expect(std.mem.indexOf(u8, try readEvent(subscriber, &event_buf), "\"pane_opened\"") != null);
+    panes.clearRetainingCapacity();
+    try roundtrip(alloc, addr, .{ .token = "tok", .cmd = .panes }, &panes);
+    try std.testing.expect(std.mem.indexOf(u8, panes.items, "activeTab") != null);
+    srv.stop();
+    try std.testing.expectEqual(0, srv.subscribers.load(.acquire));
 }
 
 test "ctl server shutdown does not hang on a stalled (newline-less) connection" {

@@ -7,6 +7,7 @@ const remote = @import("../remote_hub.zig");
 const remote_snapshot = @import("../remote_snapshot.zig");
 const ctl_control = @import("../ctl/control.zig");
 const ctl_protocol = @import("../ctl/protocol.zig");
+const activity = &@import("../ctl/activity.zig").shared;
 const ctl_key_encode = @import("ctl_key_encode.zig");
 const surface_registry = @import("../surface_registry.zig");
 const window_backend = @import("../platform/window_backend.zig");
@@ -56,7 +57,7 @@ pub const SpawnRequest = struct {
 pub const SpawnFn = *const fn (req: SpawnRequest) ?*Surface;
 var g_spawn_handler: ?SpawnFn = null;
 var g_spawn_mutex: app_io.Mutex = .{};
-const SpawnItem = struct { ticket: u32, cwd: []u8, command: []u8, kind: []u8, split: ctl_protocol.SpawnSplit }; // page_allocator-owned
+const SpawnItem = struct { ticket: u32, cwd: []u8, command: []u8, kind: []u8, split: ctl_protocol.SpawnSplit, label: ctl_protocol.Label }; // page_allocator-owned
 var g_spawn_queue: std.ArrayListUnmanaged(SpawnItem) = .empty;
 // The UI thread owns this batch while it creates terminals without the
 // mutex. Keep the tickets visible to spawn-result until outcomes are ready.
@@ -185,7 +186,7 @@ fn enqueueSpawn(cwd: []const u8, command: []const u8, opts: ctl_control.SpawnOpt
         return null;
     };
     const ticket = g_spawn_next_ticket;
-    g_spawn_queue.append(a, .{ .ticket = ticket, .cwd = cwd_owned, .command = cmd_owned, .kind = kind_owned, .split = opts.split }) catch {
+    g_spawn_queue.append(a, .{ .ticket = ticket, .cwd = cwd_owned, .command = cmd_owned, .kind = kind_owned, .split = opts.split, .label = opts.label }) catch {
         a.free(kind_owned);
         a.free(cmd_owned);
         a.free(cwd_owned);
@@ -256,7 +257,13 @@ pub fn drainSpawnQueue() void {
         items.deinit(a);
     }
     for (items.items) |item| {
-        const surface = handler(.{ .cwd = item.cwd, .command = item.command, .kind = item.kind, .split = item.split });
+        const surface = @import("../ctl/activity.zig").withSpawnLabel(item.label, handler, SpawnRequest{
+            .cwd = item.cwd,
+            .command = item.command,
+            .kind = item.kind,
+            .split = item.split,
+        });
+        activity.finishSpawn(item.label, if (surface) |s| s.remote_id else null);
         recordSpawnOutcome(item.ticket, surface);
         a.free(item.cwd);
         a.free(item.command);
@@ -269,6 +276,7 @@ pub fn clearSpawnQueue() void {
     g_spawn_mutex.lock();
     defer g_spawn_mutex.unlock();
     for (g_spawn_queue.items) |item| {
+        activity.finishSpawn(item.label, null);
         a.free(item.cwd);
         a.free(item.command);
         a.free(item.kind);
@@ -284,6 +292,8 @@ fn ctlAgentState(ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) 
     const ptr = surface_registry.acquireById(id) orelse return null;
     defer surface_registry.release();
     const surface: *Surface = @ptrCast(@alignCast(ptr));
+    surface.render_state.mutex.lock();
+    defer surface.render_state.mutex.unlock();
     const det = surface.agentDetectionShared();
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -291,6 +301,11 @@ fn ctlAgentState(ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) 
     try remote.appendJsonString(&out, allocator, id);
     try out.append(allocator, '"');
     try surface_snapshots.appendAgentDetectionValuesJson(allocator, &out, det);
+    if (try surface.program_statuses.primaryJson(allocator)) |json| {
+        defer allocator.free(json);
+        try out.appendSlice(allocator, ",\"programStatus\":");
+        try out.appendSlice(allocator, json);
+    }
     try out.append(allocator, '}');
     return try out.toOwnedSlice(allocator);
 }
@@ -309,7 +324,7 @@ const ctl_vtable = ctl_control.Control.VTable{
 /// The Control the agent-control server drives. Backed by process-global state,
 /// so the dummy ctx is unused.
 pub fn control() ctl_control.Control {
-    return .{ .ctx = &g_ctl_ctx, .vtable = &ctl_vtable };
+    return .{ .ctx = &g_ctl_ctx, .vtable = &ctl_vtable, .activity = activity };
 }
 
 pub fn clearPanesCache() void {
@@ -412,6 +427,12 @@ fn appendPanesJson(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8
 
             try out.appendSlice(allocator, "{\"id\":\"");
             try remote.appendJsonString(out, allocator, entry.surface.remote_id[0..]);
+            if (activity.lookup(&entry.surface.remote_id, false)) |job| {
+                if (job.label.len != 0) {
+                    try out.appendSlice(allocator, "\",\"label\":\"");
+                    try remote.appendJsonString(out, allocator, job.label.slice());
+                }
+            }
             try out.appendSlice(allocator, "\",\"title\":\"");
             try remote.appendJsonString(out, allocator, entry.surface.getTitle());
             try out.appendSlice(allocator, "\",\"focused\":");

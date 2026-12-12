@@ -385,6 +385,7 @@ test {
     _ = @import("ssh/scp.zig");
     _ = @import("surface_registry.zig");
     _ = @import("ctl/protocol.zig");
+    _ = @import("ctl/activity.zig");
     _ = @import("ctl/discovery.zig");
     _ = @import("ctl/control.zig");
     _ = @import("ctl/server.zig");

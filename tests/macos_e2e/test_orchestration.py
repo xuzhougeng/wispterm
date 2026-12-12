@@ -1,0 +1,130 @@
+"""Exercise the real CLI, control server and child PTYs without key injection."""
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from .conftest import APP_BUNDLE, CTL_BINARY, LINUX_BINARY, require_linux_gui
+from .driver.panes import primary_pane_id
+from .driver.wait import wait_until
+
+pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture
+def isolated_ctl():
+    if sys.platform == "darwin":
+        pytest.importorskip("Quartz")
+        if not Path(APP_BUNDLE).is_dir() or not Path(CTL_BINARY).is_file():
+            pytest.skip("build macos-app and wisptermctl first")
+        from .driver.macos import MacDriver
+        driver = MacDriver(APP_BUNDLE, CTL_BINARY)
+        with driver.visual_window():
+            yield driver.ctl
+    elif sys.platform == "linux":
+        require_linux_gui()
+        from .driver.linux import LinuxDriver
+        driver = LinuxDriver(binary=LINUX_BINARY, ctl_binary=CTL_BINARY)
+        try:
+            driver.launch()
+            yield driver.ctl
+        finally:
+            driver.quit()
+    else:
+        pytest.skip("requires a POSIX PTY")
+
+
+def event_lines(proc):
+    pending = b""
+    while True:
+        if b"\n" not in pending:
+            assert select.select([proc.stdout], [], [], 8)[0], "event stream stalled"
+            block = os.read(proc.stdout.fileno(), 4096)
+            assert block, "event stream closed"
+            pending += block
+            continue
+        line, pending = pending.split(b"\n", 1)
+        yield json.loads(line)
+
+
+def test_labeled_child_status_events_submit_and_wait(isolated_ctl):
+    ctl = isolated_ctl
+
+    def invoke(*args, expected=0):
+        result = subprocess.run([ctl.binary, *args], env=ctl._env(), capture_output=True,
+                                text=True, timeout=10)
+        assert result.returncode == expected, (args, result.returncode, result.stderr)
+        return result.stdout
+
+    sub = subprocess.Popen([ctl.binary, "events", "--json"], env=ctl._env(), stdout=subprocess.PIPE)
+    try:
+        events = event_lines(sub)
+        assert next(events)["type"] == "ready"
+        first = primary_pane_id(ctl.panes())
+        invoke("label", "-t", first, "initial")
+        invoke("send-text", "-t", "initial", "--submit", "echo ready-$((20+22))")
+        invoke("wait-for", "-t", "initial", "ready-42", "--timeout", "5")
+        invoke("send-text", "-t", "initial", "echo keys-$((7*7))")
+        invoke("send-keys", "-t", "initial", "enter")
+        invoke("wait-for", "-t", "initial", "keys-49", "--timeout", "5")
+        assert "keys-49" in invoke("get-text", "-t", first)
+
+        script = (
+            r"printf '\033]7501;state=working:app=codex\007'; "
+            r"printf '\033]7501;state=blocked:id=build:kind=permission:msg=QWNjZXB0Pw==\033\\'; "
+            'IFS= read -r answer; [ "$answer" = "yes" ] || exit 9; '
+            r"printf '\033]7501;state=clear\007\033]7501;state=done:app=codex\007'; exit 37"
+        )
+        result = invoke("run", "--label", "tests", "--split=below", "--", "/bin/sh", "-c", script)
+        pane = json.loads(result)["surfaceId"]
+        snapshot = json.loads(invoke("wait-agent", "-t", "tests", "--until", "blocked", "--timeout", "5"))
+        assert snapshot["id"] == pane
+        assert snapshot["agentApp"] == "codex"
+        assert snapshot["agentState"] == "waiting_approval"
+        assert snapshot["programStatus"]["msg"] == "Accept?"
+        assert snapshot["programStatus"]["kind"] == "permission"
+        invoke("prompt", "-t", "tests", "no", expected=3)
+        invoke("run", "--label", "tests", "--", "false", expected=1)
+        invoke("wait", "tests", "--timeout", "0", expected=2)
+        invoke("send-text", "-t", "tests", "yes", "--submit")
+        invoke("wait", "tests", "--timeout", "5", expected=37)
+        assert json.loads(invoke("agent-state", "-t", pane))["agentState"] == "done"
+
+        def listed():
+            return next((s for t in ctl.panes()["tabs"] for s in t["surfaces"]
+                         if s.get("label") == "tests" and s["id"] == pane), None)
+
+        assert wait_until(listed, timeout=5)["y"] > 0
+        child = 'IFS= read -r msg; [ "${#msg}" = 700 ] || exit 8; exit 0'
+        second = json.loads(invoke("run", "--label", "other", "--", "/bin/sh", "-c", child))["surfaceId"]
+        invoke("prompt", "-t", "other", "a" * 700, "--submit")
+        invoke("wait", second, "--timeout", "5")
+        seen = []
+        deadline = time.monotonic() + 8
+        for event in events:
+            assert time.monotonic() < deadline
+            seen.append(event)
+            if event["type"] == "process_exited" and event["payload"].get("id") == second:
+                break
+        assert any(e["type"] == "tab_opened" and e["payload"].get("id") == second for e in seen)
+        assert any(e["type"] == "process_exited" and e["payload"].get("exitCode") == 37 for e in seen)
+        states = [e["payload"]["agentState"] for e in seen
+                  if e["type"] == "agent_state_changed" and e["payload"]["id"] == pane]
+        assert "running" in states and "waiting_approval" in states and "done" in states
+        assert all(e["payload"].get("label") == "tests" for e in seen if e["payload"].get("id") == pane)
+        assert [e["seq"] for e in seen] == list(range(seen[0]["seq"], seen[-1]["seq"] + 1))
+
+        # The job can exit before the UI even returns its spawn ticket.
+        quick = json.loads(invoke("run", "--label=quick", "--", "/bin/sh", "-c", "exit 23"))
+        invoke("wait", "quick", "--timeout", "5", expected=23)
+        early = next(e for e in events if e["type"] == "process_exited" and
+                     e["payload"].get("id") == quick["surfaceId"])
+        assert early["payload"]["label"] == "quick"
+    finally:
+        sub.terminate()
+        sub.wait(timeout=5)

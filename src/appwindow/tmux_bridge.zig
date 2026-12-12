@@ -389,9 +389,7 @@ pub const TmuxBridge = struct {
         if (tab.g_tab_count >= tab.MAX_TABS) return null;
         const t = self.alloc.create(TabState) catch return null;
         t.* = .{ .kind = .terminal, .tree = .empty, .tmux_window_id = window_id, .tmux_owner = self };
-        tab.g_tabs[tab.g_tab_count] = t;
-        active_tab_state.g_active_tab = tab.g_tab_count;
-        tab.g_tab_count += 1;
+        tab.appendActiveTab(t);
         return t;
     }
 };

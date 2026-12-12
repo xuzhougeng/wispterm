@@ -832,6 +832,8 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/wisptermctl.zig"),
             .target = target,
             .optimize = optimize,
+            // Match test-ctl. POSIX transport uses libc send/recv.
+            .link_libc = target.result.os.tag != .windows,
         });
         const ctl_exe = b.addExecutable(.{
             .name = "wisptermctl",

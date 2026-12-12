@@ -39,6 +39,86 @@ app bundle). Build it with:
 zig build wisptermctl        # → zig-out/bin/wisptermctl
 ```
 
+### Run a job and collect its exit code
+
+```sh
+wisptermctl run --label tests --split=below -- zig build test
+wisptermctl wait tests
+echo "$?"
+```
+
+`run` starts the executable directly, with the remaining arguments preserved.
+Use an explicit shell for redirection or pipelines. For example,
+`wisptermctl run --label demo -- /bin/sh -c 'exit 37'` followed by
+`wisptermctl wait demo` returns 37. The wait tracks the pane's child process.
+A command typed inside a long-lived shell does not end that shell.
+
+All `-t` flags take either a surface id or a case-sensitive label. Assign a
+label to a new job with `run` or `spawn`, or name an existing pane with
+`wisptermctl label -t "$id" tests`. Labels start with a letter or digit and
+use 1–64 ASCII letters, digits, dots, underscores or hyphens. The 16-digit
+hexadecimal surface-id namespace is reserved. Duplicates fail before launch.
+Labels belong to this WispTerm process. Closing a pane frees its label, and
+the last 64 closed panes retain their results for late waiters. A reused label
+selects the current pane. Keep the returned `surfaceId` to target an older job.
+
+### Watch activity
+
+Start `wisptermctl events --json` in a separate terminal before starting a job.
+It opens one authenticated subscription. The initial `ready` line means that
+the stream is live. Later lines carry `seq`, `type` and `payload`. For example,
+
+```json
+{"seq":42,"type":"process_exited","payload":{"id":"0000000000000003","label":"tests","exitCode":37}}
+```
+
+Events include `tab_opened`, `tab_closed`, `pane_opened`, `pane_closed`,
+`pane_labeled`, `process_started` (reconnect), `process_exited` and
+`agent_state_changed`. Each reader has its own cursor over the latest 256
+events. An `overflow` event gives the number dropped. Refresh `panes` to
+resynchronize after a gap. Up to 16 clients can subscribe at once. The stream
+omits terminal contents, command lines, program messages and authentication
+tokens.
+
+### Program status over OSC 7501
+
+WispTerm uses libghostty-vt's parser for the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
+Try these in a POSIX shell inside WispTerm.
+
+```sh
+printf '\033]7501;state=working:app=build:progress=40\007'
+printf '\033]7501;state=blocked:id=test:kind=permission:msg=QWNjZXB0Pw==\033\\'
+printf '\033]7501;state=clear\007'
+```
+
+Shell integration can clear transient reports at the very next prompt. For
+a lasting example, send the reports from a program that stays running.
+The terminal accepts BEL or ST and answers a capability query with the same
+terminator. It never echoes report text. Each pane keeps up to 64 records,
+evicting the least recently updated. Updating an id replaces its record.
+Children inherit the nearest ancestor's `app`. Clearing an id removes its
+subtree, and clearing the root removes all records. A new shell prompt
+(OSC 133 A) or PTY exit removes transient records. Done and error survive.
+A full reset (RIS) clears the records. Alternate-screen switches and soft
+resets leave them intact.
+
+| Report | WispTerm state |
+| --- | --- |
+| `blocked` with `kind=permission` | `waiting_approval` |
+| Other `blocked`, including question or auth | `needs_input` |
+| `error` | `failed` |
+| `working` | `running` |
+| `done` | `done` |
+| `idle` | `idle` |
+
+The table is ordered by badge priority. Ties favor the most recent update.
+`agent-state` includes the selected record as `programStatus`, with its
+`id`, inherited `app`, original `state`, `kind`, `progress` and decoded
+`title` and `msg`. Unrecognized programs use the generic `program` badge.
+These fields are untrusted program output. Never treat them as authorization
+to perform an action or as a command to execute.
+
 ### Commands
 
 ```
@@ -46,15 +126,16 @@ wisptermctl panes
     List tabs/panes as JSON: surface id, title, cwd, cols/rows, cursor,
     focus, agent detection, and split geometry.
 
-wisptermctl get-text -t <surface-id> [--recent N]
+wisptermctl get-text -t <target> [--recent N]
     Print a surface's terminal text. Without --recent you get a recent window
     (~1000 rows); --recent N prepends up to N scrollback rows.
 
-wisptermctl send-text -t <surface-id> "<text>"
+wisptermctl send-text -t <target> [--submit] "<text>"
+    --submit appends Enter to the same queued write.
     Send input to a surface. C-style escapes are decoded: \n \r \t \0 \\ \xNN.
     To run a command, include a trailing newline, e.g. "cargo test\n".
 
-wisptermctl send-keys -t <surface-id> <key>...
+wisptermctl send-keys -t <target> <key>...
     Press named keys in order. Each key is encoded the way a keypress in that
     pane would be — honoring the Kitty keyboard protocol and application
     cursor-key mode the foreground program enabled — so `shift+enter` reaches
@@ -68,13 +149,27 @@ wisptermctl send-keys -t <surface-id> <key>...
     are accepted. All keys go out as one write. An unknown name exits 2
     before anything is sent.
 
-wisptermctl wait-for -t <surface-id> "<pattern>" [--regex] [--lines N] [--timeout SECONDS]
+wisptermctl wait-for -t <target> "<pattern>" [--regex] [--lines N] [--timeout SECONDS]
     Poll get-text until the output contains <pattern> (default 60s). With
     --regex the pattern is matched against each line (the same regex dialect
     the agent detection manifests use); --lines N searches only the last N
     lines so old output cannot satisfy the wait. Exit 0 on match, 2 on timeout.
 
-wisptermctl spawn [--cwd DIR] [--kind AGENT] [--split right|down] [--wait-ready]
+wisptermctl label -t <target> NAME
+    Assign or change a pane label.
+
+wisptermctl run [--label NAME] [--cwd DIR] [--split right|below] -- program args...
+    Start a child in a new tab or split and print its surfaceId as JSON.
+
+wisptermctl wait TARGET [--timeout SECONDS]
+    Return the child exit code. No timeout by default. Exit 2 on timeout
+    without stopping the job. A missing or unknown status exits 1 with a
+    diagnostic. Check stderr to distinguish errors from child exits 1 or 2.
+
+wisptermctl events --json
+    Stream activity until disconnected.
+
+wisptermctl spawn [--label NAME] [--cwd DIR] [--kind AGENT] [--split right|down] [--wait-ready]
                   [--timeout SECONDS] [-- program args...]
     Open a NEW tab (no separate window), or with --split a new pane next to
     the active tab's focused one, and print {"surfaceId":"..."} once the UI
@@ -88,22 +183,21 @@ wisptermctl spawn [--cwd DIR] [--kind AGENT] [--split right|down] [--wait-ready]
     or permission dialog) the id is still printed and the exit code is 5
     (agent_not_ready). Default --timeout for --wait-ready is 30s.
 
-wisptermctl agent-state -t <surface-id>
+wisptermctl agent-state -t <target>
     Print the surface's agent and lifecycle state as JSON: agentApp,
     agentState (idle | running | waiting_approval | needs_input | done |
-    halted | failed | none), agentBadge, agentConfidence. The state comes from
-    the agent's hook marker when one is installed, else from screen detection
-    (`agent-screen-detection`).
+    halted | failed | none), agentBadge, agentConfidence. OSC 7501 takes
+    priority, followed by the OSC 7748 hook and finally screen detection.
 
-wisptermctl wait-agent -t <surface-id> [--until STATE]... [--timeout SECONDS]
+wisptermctl wait-agent -t <target> [--until STATE]... [--timeout SECONDS]
     Wait until the agent's state is one of the --until values and print it.
     Default: ready (idle, done, waiting_approval, needs_input). STATE accepts
     the state names plus ready, blocked (waiting_approval + needs_input) and
     run. Returns at once when the state already matches. Exit 0, or 2 on
     timeout (default 60s).
 
-wisptermctl prompt -t <surface-id> "<text>" [--wait] [--until STATE]... [--timeout SECONDS]
-    Type <text> into the agent and press Enter after a short delay. If the
+wisptermctl prompt -t <target> "<text>" [--submit] [--wait] [--until STATE]... [--timeout SECONDS]
+    Submit text and Enter in one queued write (--submit is implicit). If the
     agent is already waiting for a decision nothing is sent and the exit code
     is 3 (agent_blocked): read the screen and answer it with send-text first.
     With --wait, the command then waits like wait-agent (default: ready). If
@@ -113,7 +207,8 @@ wisptermctl prompt -t <surface-id> "<text>" [--wait] [--until STATE]... [--timeo
     send-text; keep the prompt to one line.
 ```
 
-Surface ids come from `wisptermctl panes` (the `id` field). Exit codes: 0 ok,
+Surface ids come from `wisptermctl panes` (the `id` field). Except for
+`wait`, commands use 0 for success,
 1 request failed / surface gone, 2 timeout, 3 agent_blocked, 4 prompt_stalled,
 5 agent_not_ready.
 
@@ -168,15 +263,19 @@ Linux/SDL).
 
 ## Limitations
 
-- No per-command exit-status / "last activity" metadata.
+- Job status and labels expire when WispTerm exits.
+- Each request must fit in 64 KiB after JSON encoding, including the token
+  and final newline. The CLI rejects oversized input before sending any text.
+- On macOS and Linux, `run` and `spawn` accept up to 64 arguments including
+  the executable. They share 1,024 bytes including one NUL per argument.
 - `send-keys` covers the keys listed above; anything else (e.g. `f13`, a
   super/cmd chord) still needs raw `\xNN` escapes in `send-text`.
 - No remote (off-machine) mode — local loopback only.
-- One request per connection; `wait-for`, `wait-agent` and `prompt --wait`
-  reconnect each poll (every 500 ms for text, 100 ms for agent state).
+- Except for `events`, each connection handles one request. Text waits poll
+  every 500 ms. Exit and agent waits poll every 100 ms.
 - `prompt` sends the text as typed input without bracketed-paste markers, so
   a multi-line prompt would submit at its first newline.
-- Agent state is only as good as its source: with no hook marker it follows
+- Without a live OSC 7501 record or hook marker, agent state follows
   screen detection, so an agent WispTerm cannot identify (see
   [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)) reports `none` and `wait-agent`
   times out. `spawn --kind` tags the pane itself, so agents started that way

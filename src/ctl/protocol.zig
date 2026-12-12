@@ -4,7 +4,33 @@
 //! '\n'-terminated.
 const std = @import("std");
 
-pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result };
+pub const max_request_bytes = 64 * 1024;
+
+pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, job_status, label, events };
+
+/// Keep the namespace disjoint from WispTerm's 16-digit hexadecimal ids.
+pub const Label = struct {
+    bytes: [64]u8 = @splat(0),
+    len: u8 = 0,
+
+    pub fn parse(s: []const u8) ?Label {
+        var result: Label = .{};
+        if (s.len == 0 or s.len > result.bytes.len or !std.ascii.isAlphanumeric(s[0])) return null;
+        var hex = s.len == 16;
+        for (s) |b| {
+            if (!std.ascii.isAlphanumeric(b) and b != '_' and b != '-' and b != '.') return null;
+            if (!std.ascii.isHex(b)) hex = false;
+        }
+        if (hex) return null;
+        result.len = @intCast(s.len);
+        @memcpy(result.bytes[0..s.len], s);
+        return result;
+    }
+
+    pub fn slice(self: *const Label) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
 
 pub fn cmdToStr(c: Cmd) []const u8 {
     return switch (c) {
@@ -14,6 +40,10 @@ pub fn cmdToStr(c: Cmd) []const u8 {
         .send_keys => "send-keys",
         .ui_state => "ui-state",
         .spawn => "spawn",
+        .run => "run",
+        .job_status => "job-status",
+        .label => "label",
+        .events => "events",
         .agent_state => "agent-state",
         .spawn_result => "spawn-result",
     };
@@ -45,7 +75,7 @@ pub const SpawnSplit = enum {
     pub fn parse(s: []const u8) ?SpawnSplit {
         if (s.len == 0 or std.mem.eql(u8, s, "none")) return .none;
         if (std.mem.eql(u8, s, "right")) return .right;
-        if (std.mem.eql(u8, s, "down")) return .down;
+        if (std.mem.eql(u8, s, "down") or std.mem.eql(u8, s, "below")) return .down;
         return null;
     }
 };
@@ -54,6 +84,7 @@ pub const Request = struct {
     token: []const u8 = "",
     cmd: Cmd,
     id: []const u8 = "",
+    label: Label = .{},
     recent: ?u32 = null,
     data: []const u8 = "", // send-text input, or spawn's command line
     /// send-keys: key names in press order (`key_names.zig` grammar). The
@@ -84,7 +115,11 @@ pub fn encodeRequest(allocator: std.mem.Allocator, req: Request) ![]u8 {
         try out.appendSlice(allocator, ",\"recent\":");
         try out.print(allocator, "{d}", .{n});
     }
-    if (req.cmd == .send_text or req.cmd == .spawn) {
+    if (req.label.len > 0) {
+        try out.appendSlice(allocator, ",\"label\":");
+        try writeJsonString(allocator, &out, req.label.slice());
+    }
+    if (req.cmd == .send_text or req.cmd == .spawn or req.cmd == .run) {
         try out.appendSlice(allocator, ",\"data\":");
         try writeJsonString(allocator, &out, req.data);
     }
@@ -142,6 +177,10 @@ pub fn parseRequest(allocator: std.mem.Allocator, line: []const u8) !ParsedReque
     req.data = stringField(obj, "data") orelse "";
     req.cwd = stringField(obj, "cwd") orelse "";
     req.kind = stringField(obj, "kind") orelse "";
+    if (obj.get("label")) |value| {
+        if (value != .string) return error.InvalidRequest;
+        req.label = Label.parse(value.string) orelse return error.InvalidRequest;
+    }
     if (stringField(obj, "split")) |s| req.split = SpawnSplit.parse(s) orelse return error.InvalidRequest;
     if (obj.get("keys")) |v| {
         if (v != .array) return error.InvalidRequest;

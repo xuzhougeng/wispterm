@@ -47,7 +47,10 @@ pub const UntilSet = struct {
 pub const Action = union(enum) {
     panes,
     get_text: struct { id: []const u8, recent: ?u32 },
-    send_text: struct { id: []const u8, data: []const u8 }, // data still escaped
+    send_text: struct { id: []const u8, data: []const u8, submit: bool }, // data still escaped
+    label: struct { id: []const u8, label: protocol.Label },
+    wait: struct { id: []const u8, timeout_ms: ?u32 },
+    events,
     /// Key names in press order; every one already validated with
     /// `key_names.parse` so a typo fails before any request is sent.
     send_keys: struct { id: []const u8, keys: []const []const u8 },
@@ -61,9 +64,11 @@ pub const Action = union(enum) {
         lines: ?u32,
     },
     ui_state,
-    // command is the argv tail after `--` (joined with spaces by the caller);
+    // command is the argv tail after `--`, without shell expansion;
     // empty = open a plain shell tab (or `kind`'s executable when set).
     spawn: struct {
+        run: bool,
+        label: protocol.Label,
         cwd: []const u8,
         command: []const []const u8,
         /// Agent kind label (`--kind codex`); "" = plain command.
@@ -174,6 +179,55 @@ pub fn waitMatch(haystack: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, haystack, needle) != null;
 }
 
+/// The PTY launcher receives one command line. Preserve argument boundaries
+/// (including empty args) for its POSIX parser and for Windows CreateProcess.
+pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8, windows: bool) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(a);
+    var raw_len: usize = 0;
+    for (argv, 0..) |arg, i| {
+        raw_len += arg.len + 1;
+        if (i > 0) try out.append(a, ' ');
+        if (arg.len > 0 and std.mem.indexOfAny(u8, arg, if (windows) " \t\n\r\"" else " \t\n\r\x0b\x0c\"'\\") == null) {
+            try out.appendSlice(a, arg);
+            continue;
+        }
+        try out.append(a, '"');
+        if (windows) {
+            var slashes: usize = 0;
+            for (arg) |b| {
+                if (b == '\\') {
+                    slashes += 1;
+                    continue;
+                }
+                const count = if (b == '"') 2 * slashes + 1 else slashes;
+                for (0..count) |_| try out.append(a, '\\');
+                slashes = 0;
+                try out.append(a, b);
+            }
+            for (0..slashes * 2) |_| try out.append(a, '\\');
+        } else {
+            for (arg) |b| {
+                if (b == '"' or b == '\\') try out.append(a, '\\');
+                try out.append(a, b);
+            }
+        }
+        try out.append(a, '"');
+    }
+    // The POSIX launcher's fixed argv storage rejects larger commands.
+    if (!windows and (argv.len > 64 or raw_len > 1024)) return error.CommandTooLong;
+    return out.toOwnedSlice(a);
+}
+
+test "command lines preserve scripts, empty args, backslashes and literal quotes" {
+    const posix = try commandLine(t.allocator, &.{ "/bin/sh", "-c", "echo \"ok\"; exit 37", "" }, false);
+    defer t.allocator.free(posix);
+    try t.expectEqualStrings("/bin/sh -c \"echo \\\"ok\\\"; exit 37\" \"\"", posix);
+    const windows = try commandLine(t.allocator, &.{ "echo.exe", "C:\\dir name\\", "he\"llo" }, true);
+    defer t.allocator.free(windows);
+    try t.expectEqualStrings("echo.exe \"C:\\dir name\\\\\" \"he\\\"llo\"", windows);
+}
+
 /// Parse argv[1..] into an Action. A missing or unknown command is an error
 /// (so the CLI exits non-zero), distinct from an explicit help request
 /// (`help`/`-h`/`--help`), which prints usage to stdout and exits 0.
@@ -183,6 +237,19 @@ pub fn parseArgs(args: []const []const u8) !Action {
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "--help")) return .help;
     if (std.mem.eql(u8, cmd, "panes")) return .panes;
     if (std.mem.eql(u8, cmd, "ui-state")) return .ui_state;
+    if (std.mem.eql(u8, cmd, "events")) {
+        if (args.len != 2 or !std.mem.eql(u8, args[1], "--json")) return error.ExpectedJson;
+        return .events;
+    }
+    if (std.mem.eql(u8, cmd, "label")) {
+        const id = (try flagValue(args, "-t")) orelse return error.MissingTarget;
+        const name = positionalAfterFlags(args) orelse return error.MissingLabel;
+        return .{ .label = .{ .id = id, .label = protocol.Label.parse(name) orelse return error.InvalidLabel } };
+    }
+    if (std.mem.eql(u8, cmd, "wait")) {
+        const id = (try flagValue(args, "-t")) orelse positionalAfterFlags(args) orelse return error.MissingTarget;
+        return .{ .wait = .{ .id = id, .timeout_ms = try timeoutFlag(args) } };
+    }
     if (std.mem.eql(u8, cmd, "get-text")) {
         const id = (try flagValue(args, "-t")) orelse return error.MissingTarget;
         const recent = if (try flagValue(args, "--recent")) |r| try std.fmt.parseInt(u32, r, 10) else null;
@@ -191,7 +258,7 @@ pub fn parseArgs(args: []const []const u8) !Action {
     if (std.mem.eql(u8, cmd, "send-text")) {
         const id = (try flagValue(args, "-t")) orelse return error.MissingTarget;
         const text = positionalAfterFlags(args) orelse return error.MissingText;
-        return .{ .send_text = .{ .id = id, .data = text } };
+        return .{ .send_text = .{ .id = id, .data = text, .submit = hasFlag(args, "--submit") } };
     }
     if (std.mem.eql(u8, cmd, "send-keys")) {
         const id = (try flagValue(args, "-t")) orelse return error.MissingTarget;
@@ -200,7 +267,14 @@ pub fn parseArgs(args: []const []const u8) !Action {
         for (keys) |k| if (key_names.parse(k) == null) return error.UnknownKey;
         return .{ .send_keys = .{ .id = id, .keys = keys } };
     }
-    if (std.mem.eql(u8, cmd, "spawn")) {
+    const run = std.mem.eql(u8, cmd, "run");
+    if (run or std.mem.eql(u8, cmd, "spawn")) {
+        const label = if (try flagValue(args, "--label")) |value|
+            protocol.Label.parse(value) orelse return error.InvalidLabel
+        else
+            protocol.Label{};
+        const command = argsAfterDoubleDash(args);
+        if (run and (command.len == 0 or command[0].len == 0)) return error.MissingCommand;
         const cwd = (try flagValue(args, "--cwd")) orelse "";
         const kind = (try flagValue(args, "--kind")) orelse "";
         if (kind.len != 0 and resolveKind(kind) == null) return error.UnknownKind;
@@ -210,7 +284,9 @@ pub fn parseArgs(args: []const []const u8) !Action {
         const timeout = (try timeoutFlag(args)) orelse default_ready_timeout_ms;
         return .{ .spawn = .{
             .cwd = cwd,
-            .command = argsAfterDoubleDash(args),
+            .command = command,
+            .run = run,
+            .label = label,
             .kind = kind,
             .split = split,
             .wait_ready = wait_ready,
@@ -246,8 +322,8 @@ pub fn parseArgs(args: []const []const u8) !Action {
     return error.UnknownCommand;
 }
 
-const known_flags = [_][]const u8{ "-t", "--recent", "--timeout", "--cwd", "--kind", "--split", "--lines", "--until" };
-const known_switches = [_][]const u8{ "--regex", "--wait", "--wait-ready" };
+const known_flags = [_][]const u8{ "-t", "--recent", "--timeout", "--cwd", "--kind", "--split", "--lines", "--until", "--label" };
+const known_switches = [_][]const u8{ "--regex", "--wait", "--wait-ready", "--submit" };
 
 /// `--timeout SECONDS` → milliseconds, clamped so a large value cannot
 /// overflow u32 (panic). Null when absent.
@@ -283,6 +359,8 @@ fn flagValue(args: []const []const u8, flag: []const u8) !?[]const u8 {
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--")) return null; // end-of-options; rest is positional
+        if (args[i].len > flag.len and args[i][flag.len] == '=' and std.mem.startsWith(u8, args[i], flag))
+            return args[i][flag.len + 1 ..];
         if (std.mem.eql(u8, args[i], flag)) {
             if (i + 1 >= args.len) return error.MissingFlagValue;
             return args[i + 1];
@@ -303,7 +381,7 @@ fn positionalTailAfterFlags(args: []const []const u8) []const []const u8 {
             i += 1;
             continue;
         }
-        if (isKnownSwitch(args[i])) continue;
+        if (isKnownSwitch(args[i]) or isInlineFlag(args[i])) continue;
         return args[i..];
     }
     return args[args.len..];
@@ -322,10 +400,15 @@ fn positionalAfterFlags(args: []const []const u8) ?[]const u8 {
             i += 1; // skip its value
             continue;
         }
-        if (isKnownSwitch(args[i])) continue;
+        if (isKnownSwitch(args[i]) or isInlineFlag(args[i])) continue;
         return args[i];
     }
     return null;
+}
+
+fn isInlineFlag(a: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, a, '=') orelse return false;
+    return isKnownFlag(a[0..eq]);
 }
 
 fn isKnownSwitch(a: []const u8) bool {
@@ -403,6 +486,22 @@ test "parseArgs covers every command and required-flag errors" {
 
 test "parseArgs maps ui-state to its no-arg action" {
     try t.expectEqual(Action.ui_state, try parseArgs(&.{"ui-state"}));
+}
+
+test "run targets, submit switch, label rejection and waits" {
+    const run = (try parseArgs(&.{ "run", "--label", "tests", "--split=below", "--", "make", "test" })).spawn;
+    try t.expect(run.run);
+    try t.expectEqualStrings("tests", run.label.slice());
+    try t.expectEqual(.down, run.split);
+    try t.expectEqualStrings("test", run.command[1]);
+    try t.expectError(error.InvalidLabel, parseArgs(&.{ "run", "--label=00000000000000ff", "--", "true" }));
+    try t.expectError(error.InvalidLabel, parseArgs(&.{ "label", "-t", "foo", "bad/name" }));
+    try t.expectError(error.MissingCommand, parseArgs(&.{ "run", "--label", "x" }));
+    try t.expectEqualStrings("tests", (try parseArgs(&.{ "wait", "tests" })).wait.id);
+    try t.expectEqual(3000, (try parseArgs(&.{ "wait", "-t", "tests", "--timeout", "3" })).wait.timeout_ms.?);
+    try t.expect((try parseArgs(&.{ "send-text", "--submit", "-t", "tests", "hello" })).send_text.submit);
+    try t.expect(!(try parseArgs(&.{ "send-text", "-t", "tests", "--", "--submit" })).send_text.submit);
+    try t.expectEqual(Action.events, try parseArgs(&.{ "events", "--json" }));
 }
 
 test "parseArgs spawn: cwd + command tail after --" {

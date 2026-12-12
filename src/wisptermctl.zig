@@ -4,6 +4,10 @@
 //!
 //! Commands:
 //!   wisptermctl panes
+//!   wisptermctl label -t <target> NAME
+//!   wisptermctl run [--label NAME] [--split right|below] -- program args...
+//!   wisptermctl wait TARGET [--timeout SECONDS]
+//!   wisptermctl events --json
 //!   wisptermctl get-text    -t <surface-id> [--recent N]
 //!   wisptermctl send-text   -t <surface-id> "<text with \n \t \xNN escapes>"
 //!   wisptermctl send-keys   -t <surface-id> <key>... (esc, enter, ctrl+c, shift+tab, up, f5, …)
@@ -18,6 +22,7 @@
 //! dependencies.
 const app_io = @import("runtime.zig");
 const std = @import("std");
+const builtin = @import("builtin");
 const protocol = @import("ctl/protocol.zig");
 const discovery = @import("ctl/discovery.zig");
 const client = @import("ctl/client.zig");
@@ -29,8 +34,6 @@ const WAIT_POLL_MS: u64 = 500;
 /// Agent-state waits poll faster: the server answers from a published mirror,
 /// so a round trip is cheap and the wait returns within ~100 ms of the edge.
 const AGENT_POLL_MS: u64 = 100;
-/// Delay between a prompt's text and its Enter, like herdr's `agent prompt`.
-const PROMPT_ENTER_DELAY_MS: u64 = 60;
 /// After submitting a prompt, how long to wait for the agent to visibly react
 /// (working or blocked) before reporting `prompt_stalled`.
 const PROMPT_ACTIVITY_WINDOW_MS: i64 = 5000;
@@ -73,11 +76,10 @@ pub fn main(context: std.process.Init) !void {
         .panes => try runOnce(allocator, info, .{ .token = info.token, .cmd = .panes }, .raw),
         .ui_state => try runOnce(allocator, info, .{ .token = info.token, .cmd = .ui_state }, .raw),
         .get_text => |g| try runOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = g.id, .recent = g.recent }, .text),
-        .send_text => |s| {
-            const data = try client.decodeEscapes(allocator, s.data);
-            defer allocator.free(data);
-            try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_text, .id = s.id, .data = data }, .ok_only);
-        },
+        .send_text => |s| try sendText(allocator, info, s.id, s.data, s.submit),
+        .label => |l| try runOnce(allocator, info, .{ .token = info.token, .cmd = .label, .id = l.id, .label = l.label }, .ok_only),
+        .wait => |w| try waitForExit(allocator, info, w.id, w.timeout_ms),
+        .events => try streamEvents(allocator, info),
         .send_keys => |k| try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_keys, .id = k.id, .keys = k.keys }, .ok_only),
         .spawn => |sp| try runSpawn(allocator, info, sp),
         .wait_for => |w| try runWaitFor(allocator, info, w),
@@ -93,6 +95,7 @@ pub fn main(context: std.process.Init) !void {
 
 /// A surface's agent state as the server reports it.
 const AgentSnapshot = struct {
+    id: [16]u8,
     app: client.AgentApp,
     state: client.AgentState,
     confidence: u8,
@@ -114,6 +117,8 @@ fn fetchAgentState(allocator: std.mem.Allocator, info: discovery.Info, id: []con
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
     defer parsed.deinit();
     const obj = if (parsed.value == .object) parsed.value.object else return error.MalformedResponse;
+    const key = jsonString(obj, "id") orelse return error.MalformedResponse;
+    if (key.len != 16) return error.MalformedResponse;
     const app_label = jsonString(obj, "agentApp") orelse "none";
     const state_label = jsonString(obj, "agentState") orelse "none";
     var confidence: u8 = 0;
@@ -121,6 +126,7 @@ fn fetchAgentState(allocator: std.mem.Allocator, info: discovery.Info, id: []con
         confidence = @intCast(@min(v.integer, 255));
     };
     return .{
+        .id = key[0..16].*,
         .app = @import("terminal_agents/detector.zig").appFromLabel(app_label) orelse .none,
         .state = @import("terminal_agents/detector.zig").stateFromLabel(state_label) orelse .none,
         .confidence = confidence,
@@ -177,12 +183,16 @@ fn runSpawn(allocator: std.mem.Allocator, info: discovery.Info, sp: anytype) !vo
         want_app = kind.app;
     }
     try parts.appendSlice(allocator, sp.command);
-    const command = try std.mem.join(allocator, " ", parts.items);
+    const command = client.commandLine(allocator, parts.items, builtin.os.tag == .windows) catch |err| {
+        try stderrPrint(allocator, "wisptermctl: {s}\n", .{@errorName(err)});
+        std.process.exit(2);
+    };
     defer allocator.free(command);
 
     var resp = try requestChecked(allocator, info, .{
         .token = info.token,
-        .cmd = .spawn,
+        .cmd = if (sp.run) .run else .spawn,
+        .label = sp.label,
         .data = command,
         .cwd = sp.cwd,
         .kind = kind_label,
@@ -247,6 +257,96 @@ fn resolveSpawnTicket(allocator: std.mem.Allocator, info: discovery.Info, ticket
     }
 }
 
+/// One authenticated request and one mailbox item, even for a long prompt.
+fn sendText(a: std.mem.Allocator, info: discovery.Info, id: []const u8, escaped: []const u8, submit: bool) !void {
+    const data = try client.decodeEscapes(a, escaped);
+    defer a.free(data);
+    const payload = if (submit) try std.mem.concat(a, u8, &.{ data, "\r" }) else data;
+    defer if (submit) a.free(payload);
+    try runOnce(a, info, .{ .token = info.token, .cmd = .send_text, .id = id, .data = payload }, .ok_only);
+}
+
+fn waitForExit(a: std.mem.Allocator, info: discovery.Info, target: []const u8, timeout: ?u32) !void {
+    const start = app_io.milliTimestamp();
+    // Resolve a label exactly once. Reassigning it must not retarget a wait.
+    var fixed_id: [16]u8 = undefined;
+    var id = target;
+    while (true) {
+        var response = try requestChecked(a, info, .{ .token = info.token, .cmd = .job_status, .id = id });
+        defer response.deinit();
+        const job = response.parsed.value.object.get("result") orelse return error.MalformedResponse;
+        if (job != .object) return error.MalformedResponse;
+        const key = jsonString(job.object, "id") orelse return error.MalformedResponse;
+        if (key.len != fixed_id.len) return error.MalformedResponse;
+        @memcpy(&fixed_id, key);
+        id = &fixed_id;
+        const state = jsonString(job.object, "state") orelse return error.MalformedResponse;
+        if (std.mem.eql(u8, state, "exited")) {
+            const value = job.object.get("exitCode") orelse return error.MalformedResponse;
+            if (value != .integer) return error.MalformedResponse;
+            const code = std.math.cast(u32, value.integer) orelse return error.MalformedResponse;
+            if (builtin.os.tag == .windows) std.os.windows.ntdll.RtlExitUserProcess(code);
+            std.process.exit(@truncate(code));
+        }
+        if (!std.mem.eql(u8, state, "running")) {
+            try stderrAll("wisptermctl: no child exit status available\n");
+            std.process.exit(1);
+        }
+        if (timeout) |ms| {
+            if (app_io.milliTimestamp() - start >= ms) {
+                try stderrAll("wisptermctl: wait timed out\n");
+                std.process.exit(EXIT_TIMEOUT);
+            }
+        }
+        app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+    }
+}
+
+/// One long-lived connection. Preserve JSON lines across arbitrary TCP
+/// chunk boundaries and swallow idle keepalives.
+fn streamEvents(a: std.mem.Allocator, info: discovery.Info) !void {
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", info.port);
+    const stream = try addr.connect(app_io.io(), .{ .mode = .stream });
+    defer stream.close(app_io.io());
+    const req = try protocol.encodeRequest(a, .{ .token = info.token, .cmd = .events });
+    defer a.free(req);
+    try transport.sendAll(stream.socket.handle, req);
+    var input: [4096]u8 = undefined;
+    var line: std.ArrayListUnmanaged(u8) = .empty;
+    defer line.deinit(a);
+    var ready = false;
+    while (true) {
+        const n = try transport.recv(stream.socket.handle, &input);
+        if (n == 0) {
+            try stderrAll("wisptermctl: event stream closed\n");
+            std.process.exit(1);
+        }
+        var remaining = input[0..n];
+        while (remaining.len != 0) {
+            const end = std.mem.indexOfScalar(u8, remaining, '\n');
+            const size = end orelse remaining.len;
+            if (line.items.len + size > 65536) return error.MalformedResponse;
+            try line.appendSlice(a, remaining[0..size]);
+            if (end == null) break;
+            remaining = remaining[size + 1 ..];
+            if (line.items.len == 0) continue;
+            if (!ready) {
+                const parsed = try std.json.parseFromSlice(std.json.Value, a, line.items, .{});
+                defer parsed.deinit();
+                if (parsed.value != .object) return error.MalformedResponse;
+                if (!std.mem.eql(u8, jsonString(parsed.value.object, "type") orelse "", "ready")) {
+                    try stderrPrint(a, "wisptermctl: {s}\n", .{jsonString(parsed.value.object, "error") orelse "subscription failed"});
+                    std.process.exit(1);
+                }
+                ready = true;
+            }
+            try line.append(a, '\n');
+            try stdoutAll(line.items);
+            line.clearRetainingCapacity();
+        }
+    }
+}
+
 fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !void {
     // A blocked agent gets no input: the dialog must be answered first
     // (herdr's agent_blocked).
@@ -257,11 +357,9 @@ fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !vo
         std.process.exit(EXIT_AGENT_BLOCKED);
     }
 
-    const text = try client.decodeEscapes(allocator, p.text);
-    defer allocator.free(text);
-    try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_text, .id = p.id, .data = text }, .ok_only);
-    app_io.sleep(PROMPT_ENTER_DELAY_MS * std.time.ns_per_ms);
-    try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_text, .id = p.id, .data = "\r" }, .ok_only);
+    // A concurrent rename must never redirect the input after checking
+    // a different pane for an outstanding approval.
+    try sendText(allocator, info, &before.id, p.text, true);
     if (!p.wait) return;
 
     // Unless the agent was already working, it must visibly react within a
@@ -271,7 +369,7 @@ fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !vo
     if (before.state != .running) {
         var reacted = false;
         while (app_io.milliTimestamp() - started < PROMPT_ACTIVITY_WINDOW_MS) {
-            const snap = try fetchAgentState(allocator, info, p.id);
+            const snap = try fetchAgentState(allocator, info, &before.id);
             defer snap.deinit(allocator);
             if (snap.state == .running or client.UntilSet.blocked.contains(snap.state)) {
                 reacted = true;
@@ -285,7 +383,7 @@ fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !vo
         }
     }
     const elapsed: u32 = @intCast(@min(app_io.milliTimestamp() - started, p.timeout_ms));
-    const final = try waitAgentState(allocator, info, p.id, p.until, p.timeout_ms - elapsed, null);
+    const final = try waitAgentState(allocator, info, &before.id, p.until, p.timeout_ms - elapsed, null);
     try printAgentState(allocator, final);
 }
 
@@ -318,6 +416,10 @@ fn requestOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol
 
     const line = try protocol.encodeRequest(allocator, req);
     defer allocator.free(line);
+    if (line.len > protocol.max_request_bytes) {
+        try stderrAll("wisptermctl: encoded request exceeds 64 KiB, nothing sent\n");
+        std.process.exit(2);
+    }
     try transport.sendAll(stream.socket.handle, line);
 
     var buf: std.ArrayListUnmanaged(u8) = .empty;
@@ -427,7 +529,16 @@ const USAGE =
     \\      selection/filter/mode, session launcher, settings visibility).
     \\  wisptermctl get-text -t <surface-id> [--recent N]
     \\      Print a surface's terminal text. --recent N prepends N scrollback rows.
-    \\  wisptermctl send-text -t <surface-id> "<text>"
+    \\  wisptermctl label -t TARGET NAME
+    \\      Assign a unique label. All -t targets accept a surface id or label.
+    \\  wisptermctl run [--label NAME] [--cwd DIR] [--split right|below] -- program args...
+    \\      Run a child in a new terminal and print its surfaceId.
+    \\  wisptermctl wait TARGET [--timeout SECONDS]
+    \\      Return the child's exit code. Timeout exits 2 and leaves it running.
+    \\  wisptermctl events --json
+    \\      Stream one JSON object per line until disconnected.
+    \\  wisptermctl send-text -t TARGET [--submit] "<text>"
+    \\      --submit appends Enter to the same PTY write.
     \\      Send input to a surface. Escapes: \n \r \t \0 \\ \xNN (e.g. "ls\n").
     \\  wisptermctl send-keys -t <surface-id> <key>...
     \\      Press named keys in order, encoded exactly as a keypress in that pane
@@ -440,7 +551,7 @@ const USAGE =
     \\      Poll get-text until the output contains <pattern> (default 60s).
     \\      --regex matches the pattern against each line; --lines N searches
     \\      only the last N lines. Exit 0 on match, 2 on timeout.
-    \\  wisptermctl spawn [--cwd DIR] [--kind AGENT] [--split right|down] [--wait-ready]
+    \\  wisptermctl spawn [--label NAME] [--cwd DIR] [--kind AGENT] [--split right|down] [--wait-ready]
     \\                    [--timeout SECONDS] [-- program args...]
     \\      Open a new tab (or split the focused pane) in the running instance and
     \\      print {"surfaceId":...}. --cwd sets the working directory (default:
@@ -457,7 +568,7 @@ const USAGE =
     \\      Wait until the agent's state is one of the --until values (default:
     \\      ready = idle, done, waiting_approval, needs_input). STATE also accepts
     \\      ready, blocked, run. Exit 0 and print the state, 2 on timeout.
-    \\  wisptermctl prompt -t <surface-id> "<text>" [--wait] [--until STATE]... [--timeout SECONDS]
+    \\  wisptermctl prompt -t TARGET "<text>" [--submit] [--wait] [--until STATE]... [--timeout SECONDS]
     \\      Type <text> into the agent and press Enter. Exit 3 (agent_blocked)
     \\      without sending when the agent is waiting for a decision. --wait then
     \\      waits like wait-agent; exit 4 (prompt_stalled) if the agent never
