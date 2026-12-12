@@ -1,6 +1,12 @@
 name: Publish Windows Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release missing Windows packages after a diagnostic build failure (vX.Y.Z)
+        type: string
+        required: true
   push:
     tags:
       - '[0-9]*'
@@ -14,6 +20,7 @@ jobs:
     name: Build Windows Artifacts
     runs-on: windows-latest
     env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}\.zig-global-cache
 
     steps:
@@ -23,10 +30,33 @@ jobs:
       - name: Validate release tag
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^(v\d+\.\d+\.\d+|\d+\.\d+(\.\d+)?)$') {
             throw "Release tag must match vX.Y.Z, X.Y, or X.Y.Z. Received: $tag"
           }
+
+      # A diagnostic-only change can unblock a release after the tag has
+      # shipped on other platforms. Never move the tag or replace packages.
+      - name: Check diagnostic recovery and select the original release sources
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $release = gh release view $tag --json assets,isDraft,isPrerelease | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$release -or $release.isDraft -or $release.isPrerelease) {
+            throw 'Expected an existing stable release.'
+          }
+          if ($release.assets.name -like 'wispterm-windows-*') {
+            throw 'This release already contains Windows assets.'
+          }
+          git fetch --no-tags --depth=1 origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch release tag.' }
+          git diff --exit-code FETCH_HEAD HEAD -- . ':(exclude)src/diag_log.zig' ':(exclude).github/workflows/windows-release.yml'
+          if ($LASTEXITCODE -ne 0) { throw 'Only a diagnostic logging and workflow fix is allowed.' }
+          git switch --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out release tag.' }
 
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
@@ -98,7 +128,7 @@ jobs:
           }
 
           Invoke-WithRetry -Name "zig dependency fetch" -Command { zig build -Doptimize=fast --fetch }
-          Invoke-WithRetry -Name "windows packaging" -Command { powershell -ExecutionPolicy Bypass -File .\packaging\windows\package.ps1 -Version "${{ github.ref_name }}" }
+          Invoke-WithRetry -Name "windows packaging" -Command { powershell -ExecutionPolicy Bypass -File .\packaging\windows\package.ps1 -Version "$env:RELEASE_TAG" }
 
       - name: Validate packaged outputs
         shell: pwsh
@@ -207,9 +237,26 @@ jobs:
         run: |
           # Dependencies were already fetched by the release build step above, so
           # package.ps1's -DebugConsole branch does the (single) debug build itself.
-          powershell -ExecutionPolicy Bypass -File .\packaging\windows\package.ps1 -DebugConsole -Optimize safe
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # The three portable trees and installer payload already came from the tag.
+            git restore "--source=$env:GITHUB_SHA" -- src/diag_log.zig
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot apply the diagnostic logging fix.' }
+          }
+          powershell -ExecutionPolicy Bypass -File .\packaging\windows\package.ps1 -DebugConsole -Optimize safe -Version "$env:RELEASE_TAG"
           if (!(Test-Path "zig-out\dist\portable-debug\wispterm.exe")) {
             throw "Debug bundle not found: zig-out\dist\portable-debug\wispterm.exe"
+          }
+
+      - name: Verify desktop and package versions
+        shell: pwsh
+        run: |
+          $expected = "WispTerm " + $env:RELEASE_TAG.TrimStart('v')
+          foreach ($bundle in 'portable', 'portable-compat', 'portable-opengl', 'portable-debug') {
+            $dir = "zig-out\dist\$bundle"
+            $version = (Get-Content "$dir\version.txt" -Raw).Trim()
+            if ($version -ne $env:RELEASE_TAG) { throw "$bundle version.txt reports $version" }
+            $reported = (& "$dir\wispterm.exe" --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or $reported -ne $expected) { throw "$bundle reports $reported, expected $expected" }
           }
 
       # Formal tag release. Missing secrets or a CodeSignTool failure fails the
@@ -237,8 +284,8 @@ jobs:
       - name: Build Windows installer
         shell: pwsh
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\build-installer.ps1 -PayloadDir .\zig-out\dist\portable -OutputDir .\zig-out\dist\installer -Version "${{ github.ref_name }}"
-          $setup = "zig-out\dist\installer\wispterm-windows-setup-${{ github.ref_name }}.exe"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\build-installer.ps1 -PayloadDir .\zig-out\dist\portable -OutputDir .\zig-out\dist\installer -Version "$env:RELEASE_TAG"
+          $setup = "zig-out\dist\installer\wispterm-windows-setup-$env:RELEASE_TAG.exe"
           if (!(Test-Path $setup)) { throw "Installer not found: $setup" }
 
       - name: Sign Windows installer with SSL.com eSigner
@@ -251,12 +298,12 @@ jobs:
           ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
           ESIGNER_PIN: ${{ secrets.ESIGNER_PIN }}
         run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\sign-esigner.ps1 -File ".\zig-out\dist\installer\wispterm-windows-setup-${{ github.ref_name }}.exe" -Require
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\sign-esigner.ps1 -File ".\zig-out\dist\installer\wispterm-windows-setup-$env:RELEASE_TAG.exe" -Require
 
       - name: Create release assets
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $portableAsset = "wispterm-windows-portable-$tag.zip"
           $portableCompatAsset = "wispterm-windows-portable-compat-$tag.zip"
           $portableOpenGLAsset = "wispterm-windows-portable-opengl-$tag.zip"
@@ -287,42 +334,42 @@ jobs:
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wispterm-windows-portable-${{ github.ref_name }}
-          path: wispterm-windows-portable-${{ github.ref_name }}.zip
+          name: wispterm-windows-portable-${{ env.RELEASE_TAG }}
+          path: wispterm-windows-portable-${{ env.RELEASE_TAG }}.zip
           if-no-files-found: error
 
       - name: Upload portable compat artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wispterm-windows-portable-compat-${{ github.ref_name }}
-          path: wispterm-windows-portable-compat-${{ github.ref_name }}.zip
+          name: wispterm-windows-portable-compat-${{ env.RELEASE_TAG }}
+          path: wispterm-windows-portable-compat-${{ env.RELEASE_TAG }}.zip
           if-no-files-found: error
 
       - name: Upload portable OpenGL fallback artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wispterm-windows-portable-opengl-${{ github.ref_name }}
-          path: wispterm-windows-portable-opengl-${{ github.ref_name }}.zip
+          name: wispterm-windows-portable-opengl-${{ env.RELEASE_TAG }}
+          path: wispterm-windows-portable-opengl-${{ env.RELEASE_TAG }}.zip
           if-no-files-found: error
 
       - name: Upload diagnostic artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wispterm-windows-debug-${{ github.ref_name }}
-          path: wispterm-windows-debug-${{ github.ref_name }}.zip
+          name: wispterm-windows-debug-${{ env.RELEASE_TAG }}
+          path: wispterm-windows-debug-${{ env.RELEASE_TAG }}.zip
           if-no-files-found: error
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wispterm-windows-setup-${{ github.ref_name }}
-          path: wispterm-windows-setup-${{ github.ref_name }}.exe
+          name: wispterm-windows-setup-${{ env.RELEASE_TAG }}
+          path: wispterm-windows-setup-${{ env.RELEASE_TAG }}.exe
           if-no-files-found: error
 
       - name: Verify release assets
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $portableAsset = "wispterm-windows-portable-$tag.zip"
           $portableCompatAsset = "wispterm-windows-portable-compat-$tag.zip"
           $portableOpenGLAsset = "wispterm-windows-portable-opengl-$tag.zip"
@@ -352,7 +399,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}"
+          tag="${RELEASE_TAG}"
           # Quoted heredoc: the text is literal (%LOCALAPPDATA% and backslashes included).
           cat > "${RUNNER_TEMP}/asset-notes.md" <<'ASSET_NOTES'
           Windows assets included in this release:

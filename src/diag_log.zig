@@ -172,13 +172,19 @@ pub fn writeCrashReport(msg: []const u8, first_trace_addr: ?usize) void {
 
     const file = std.Io.Dir.createFileAbsolute(app_io.io(), path, .{}) catch return;
     defer file.close(app_io.io());
+    writeCrashDetails(file, msg, first_trace_addr);
+}
+
+fn writeCrashDetails(file: std.Io.File, msg: []const u8, first_trace_addr: ?usize) void {
     var wbuf: [4096]u8 = undefined;
-    var w = file.writerStreaming(&wbuf);
+    var w = file.writerStreaming(app_io.io(), &wbuf);
     w.interface.print(
         "WispTerm crash\nversion: {s}\nmessage: {s}\n\nstack trace:\n",
         .{ build_options.app_version, msg },
     ) catch {};
-    std.debug.dumpCurrentStackTraceToWriter(first_trace_addr, &w.interface) catch {};
+    std.debug.writeCurrentStackTrace(.{
+        .first_address = first_trace_addr,
+    }, .{ .writer = &w.interface, .mode = .no_color }) catch {};
     w.interface.flush() catch {};
 }
 
@@ -225,4 +231,20 @@ test "diag_log: shouldRollover never fires on the first write" {
 test "diag_log: shouldRollover fires once the cap would be exceeded" {
     try std.testing.expect(!shouldRollover(10, 5, 100));
     try std.testing.expect(shouldRollover(98, 5, 100));
+}
+
+test "diag_log: crash report includes the version, message and a plain text trace" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const file = try tmp.dir.createFile(std.testing.io, "report.txt", .{});
+        defer file.close(std.testing.io);
+        writeCrashDetails(file, "diagnostic test", null);
+    }
+    const report = try tmp.dir.readFileAlloc(std.testing.io, "report.txt", std.testing.allocator, .limited(1024 * 1024));
+    defer std.testing.allocator.free(report);
+    const header = "WispTerm crash\nversion: " ++ build_options.app_version ++ "\nmessage: diagnostic test\n\nstack trace:\n";
+    try std.testing.expect(std.mem.startsWith(u8, report, header));
+    try std.testing.expect(report.len > header.len);
+    try std.testing.expect(std.mem.indexOfScalar(u8, report, 0x1b) == null);
 }
