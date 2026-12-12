@@ -80,13 +80,30 @@ pub const Event = struct {
     }
 };
 
+const Live = struct {
+    job: Job,
+    session_cwd: []const u8 = "",
+
+    fn clearBinding(self: *Live) void {
+        self.job.session = null;
+        self.job.ambiguous = false;
+        std.heap.page_allocator.free(self.session_cwd);
+        self.session_cwd = "";
+    }
+};
+
+pub const ResumeBinding = struct {
+    session: protocol.Session,
+    cwd: []const u8,
+};
+
 const event_capacity = 256;
 pub const Activity = struct {
     mutex: runtime.Mutex = .{},
     changed: std.Io.Condition = .init,
     // Match surface_registry's maximum. Pending labels cannot collide with
     // live jobs or another spawn while the UI is still servicing a ticket.
-    live: [1024]Job = undefined,
+    live: [1024]Live = undefined,
     count: usize = 0,
     pending: [64]Label = @splat(.{}),
     closed: [64]?Job = @splat(null),
@@ -95,14 +112,18 @@ pub const Activity = struct {
     seq: u64 = 0,
 
     fn byId(self: *Activity, id: []const u8) ?*Job {
-        for (self.live[0..self.count]) |*job| {
-            if (std.mem.eql(u8, &job.id, id)) return job;
+        return &(self.liveById(id) orelse return null).job;
+    }
+
+    fn liveById(self: *Activity, id: []const u8) ?*Live {
+        for (self.live[0..self.count]) |*entry| {
+            if (std.mem.eql(u8, &entry.job.id, id)) return entry;
         }
         return null;
     }
 
     fn labelTaken(self: *Activity, label: []const u8) bool {
-        for (self.live[0..self.count]) |*job| if (std.mem.eql(u8, job.label.slice(), label)) return true;
+        for (self.live[0..self.count]) |*entry| if (std.mem.eql(u8, entry.job.label.slice(), label)) return true;
         for (&self.pending) |*p| if (std.mem.eql(u8, p.slice(), label)) return true;
         return false;
     }
@@ -154,7 +175,8 @@ pub const Activity = struct {
         if (target.len == 0) return null;
         self.mutex.lock();
         defer self.mutex.unlock();
-        for (self.live[0..self.count]) |*job| {
+        for (self.live[0..self.count]) |*entry| {
+            const job = &entry.job;
             if (std.mem.eql(u8, target, &job.id) or std.mem.eql(u8, target, job.label.slice())) return job.*;
         }
         if (include_closed) {
@@ -167,31 +189,57 @@ pub const Activity = struct {
         return null;
     }
 
-    pub fn updateSession(self: *Activity, id: []const u8, launch: []const u8, session: protocol.Session, starting: bool) bool {
+    pub fn updateSession(self: *Activity, id: []const u8, launch: []const u8, session: protocol.Session, starting: bool, cwd: []const u8) bool {
         self.mutex.lock();
         defer self.mutex.unlock();
-        const job = self.byId(id) orelse return false;
+        const entry = self.liveById(id) orelse return false;
+        const job = &entry.job;
         const current = job.launch_id orelse return false;
         if (job.state != .running or !std.mem.eql(u8, &current, launch)) return false;
+        if (job.ambiguous) return true;
         if (job.session) |active| {
-            if (!std.meta.eql(active, session)) {
+            if (!std.meta.eql(active, session) or (starting and !std.mem.eql(u8, entry.session_cwd, cwd))) {
                 if (starting) {
-                    job.session = null;
+                    entry.clearBinding();
                     job.ambiguous = true;
                 }
                 return true;
             }
+            if (!starting) entry.clearBinding();
+            return true;
         }
-        if (!job.ambiguous) job.session = if (starting) session else null;
+        if (starting) {
+            job.session = session;
+            if (cwd.len > 0 and cwd.len <= 4096) entry.session_cwd = std.heap.page_allocator.dupe(u8, cwd) catch "";
+        }
         return true;
+    }
+
+    /// A session can outlive its job or appear in multiple simultaneous
+    /// panes. Only export an unambiguous match for this exact PTY launch.
+    /// The returned cwd belongs to the caller, independent of future events.
+    pub fn resumeBinding(self: *Activity, arena: Allocator, id: Id, launch: [32]u8) ?ResumeBinding {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        const entry = self.liveById(&id) orelse return null;
+        const job = &entry.job;
+        const current = job.launch_id orelse return null;
+        const session = job.session orelse return null;
+        if (job.state != .running or job.ambiguous or entry.session_cwd.len == 0 or
+            !std.mem.eql(u8, &current, &launch)) return null;
+        for (self.live[0..self.count]) |*other| {
+            if (other == entry) continue;
+            const bound = other.job.session orelse continue;
+            if (session.provider == bound.provider and std.ascii.eqlIgnoreCase(session.idSlice(), bound.idSlice())) return null;
+        }
+        return .{ .session = session, .cwd = arena.dupe(u8, entry.session_cwd) catch return null };
     }
 
     pub fn clearSession(self: *Activity, id: Id) void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        const job = self.byId(&id) orelse return;
-        job.session = null;
-        job.ambiguous = false;
+        const entry = self.liveById(&id) orelse return;
+        entry.clearBinding();
     }
 
     pub fn open(self: *Activity, id: Id, launch_id: ?[32]u8) bool {
@@ -200,7 +248,7 @@ pub const Activity = struct {
         if (self.count == self.live.len) return false;
         const label = opening_label;
         opening_label = .{};
-        self.live[self.count] = .{ .id = id, .label = label, .launch_id = launch_id };
+        self.live[self.count] = .{ .job = .{ .id = id, .label = label, .launch_id = launch_id } };
         self.count += 1;
         self.emit(.{ .kind = .pane_opened, .id = id, .label = label });
         return true;
@@ -209,25 +257,26 @@ pub const Activity = struct {
     pub fn close(self: *Activity, id: Id) void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        const job = self.byId(&id) orelse return;
+        const entry = self.liveById(&id) orelse return;
+        entry.clearBinding();
+        const job = &entry.job;
         if (job.state == .running) job.state = .unknown;
-        job.session = null;
         job.launch_id = null;
         self.closed[self.next_closed] = job.*;
         self.next_closed = (self.next_closed + 1) % self.closed.len;
         self.emit(.{ .kind = .pane_closed, .id = id, .label = job.label, .code = job.code });
         self.count -= 1;
-        job.* = self.live[self.count];
+        entry.* = self.live[self.count];
     }
 
     pub fn restarted(self: *Activity, id: Id, launch_id: ?[32]u8) void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        const job = self.byId(&id) orelse return;
+        const entry = self.liveById(&id) orelse return;
+        entry.clearBinding();
+        const job = &entry.job;
         job.state = .running;
         job.launch_id = launch_id;
-        job.session = null;
-        job.ambiguous = false;
         job.code = null;
         self.emit(.{ .kind = .process_started, .id = id, .label = job.label });
     }
@@ -235,11 +284,12 @@ pub const Activity = struct {
     pub fn exited(self: *Activity, id: Id, code: ?u32) void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        const job = self.byId(&id) orelse return;
+        const entry = self.liveById(&id) orelse return;
+        const job = &entry.job;
         if (job.state != .running) return;
+        entry.clearBinding();
         job.code = code;
         job.state = if (code == null) .unknown else .exited;
-        job.session = null;
         job.launch_id = null;
         self.emit(.{ .kind = .process_exited, .id = id, .label = job.label, .code = code });
     }
@@ -342,22 +392,52 @@ test "session identity follows only the current pane launch and an unambiguous s
     const codex = protocol.Session.parse("codex", "abc-123").?;
     const claude = protocol.Session.parse("claude_code", "abc-123").?;
     try std.testing.expect(activity.open(id, launch));
-    try std.testing.expect(!activity.updateSession(&id, &next, codex, true));
-    try std.testing.expect(activity.updateSession(&id, &launch, codex, true));
-    try std.testing.expect(activity.updateSession(&id, &launch, codex, true));
-    try std.testing.expect(activity.updateSession(&id, &launch, claude, false));
+    try std.testing.expect(!activity.updateSession(&id, &next, codex, true, "/project"));
+    try std.testing.expect(activity.updateSession(&id, &launch, codex, true, "/project"));
+    try std.testing.expect(activity.updateSession(&id, &launch, codex, true, "/project"));
+    try std.testing.expect(activity.updateSession(&id, &launch, claude, false, "/project"));
     try std.testing.expectEqual(codex, activity.lookup(&id, false).?.session.?);
-    try std.testing.expect(activity.updateSession(&id, &launch, claude, true));
-    try std.testing.expect(activity.updateSession(&id, &launch, codex, true));
+    try std.testing.expect(activity.updateSession(&id, &launch, claude, true, "/project"));
+    try std.testing.expect(activity.updateSession(&id, &launch, codex, true, "/project"));
     try std.testing.expect(activity.lookup(&id, false).?.session == null);
     activity.clearSession(id);
-    try std.testing.expect(activity.updateSession(&id, &launch, claude, true));
+    try std.testing.expect(activity.updateSession(&id, &launch, claude, true, "/project"));
     try std.testing.expectEqual(claude, activity.lookup(&id, false).?.session.?);
     activity.exited(id, 0);
     try std.testing.expect(activity.lookup(&id, false).?.session == null);
     activity.restarted(id, next);
-    try std.testing.expect(!activity.updateSession(&id, &launch, codex, true));
-    try std.testing.expect(activity.updateSession(&id, &next, codex, true));
+    try std.testing.expect(!activity.updateSession(&id, &launch, codex, true, "/project"));
+    try std.testing.expect(activity.updateSession(&id, &next, codex, true, "/project"));
     activity.close(id);
     try std.testing.expect(activity.lookup(&id, true).?.session == null);
+}
+
+test "resume requires a unique live binding with a consistent start directory" {
+    var act: Activity = .{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const left = "0000000000000001".*;
+    const right = "0000000000000002".*;
+    const first = "00000000000000000000000000000001".*;
+    const second = "00000000000000000000000000000002".*;
+    const session = protocol.Session.parse("codex", "abc-123").?;
+    try std.testing.expect(act.open(left, first));
+    try std.testing.expect(act.open(right, second));
+    defer act.close(right);
+    try std.testing.expect(act.updateSession(&left, &first, session, true, ""));
+    try std.testing.expect(act.resumeBinding(a, left, first) == null);
+    act.clearSession(left);
+    try std.testing.expect(act.updateSession(&left, &first, session, true, "/project"));
+    try std.testing.expect(act.resumeBinding(a, left, second) == null);
+    try std.testing.expect(act.updateSession(&right, &second, session, true, "/other"));
+    try std.testing.expect(act.resumeBinding(a, left, first) == null);
+    try std.testing.expect(act.resumeBinding(a, right, second) == null);
+    act.close(left);
+    const saved = act.resumeBinding(a, right, second).?;
+    try std.testing.expect(act.updateSession(&right, &second, session, true, "/changed"));
+    try std.testing.expect(act.resumeBinding(a, right, second) == null);
+    act.restarted(right, first);
+    try std.testing.expect(act.resumeBinding(a, right, first) == null);
+    try std.testing.expectEqualStrings("/other", saved.cwd);
 }

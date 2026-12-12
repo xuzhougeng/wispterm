@@ -147,7 +147,7 @@ test "ctl server answers a real loopback request and stops cleanly" {
     const launch = "0123456789abcdef0123456789abcdef";
     try std.testing.expect(activity.open(id.*, launch.*));
     try std.testing.expect(std.mem.indexOf(u8, try readEvent(subscriber, &event_buf), "\"pane_opened\"") != null);
-    var hook: protocol.Request = .{ .cmd = .session_start, .kind = "codex", .session_id = "test-123", .id = id, .launch_id = launch, .token = "bad" };
+    var hook: protocol.Request = .{ .cmd = .session_start, .kind = "codex", .session_id = "test-123", .cwd = "/work/one", .id = id, .launch_id = launch, .token = "bad" };
     var reply: std.ArrayListUnmanaged(u8) = .empty;
     defer reply.deinit(alloc);
     try roundtrip(alloc, addr, hook, &reply);
@@ -156,10 +156,14 @@ test "ctl server answers a real loopback request and stops cleanly" {
     reply.clearRetainingCapacity();
     try roundtrip(alloc, addr, hook, &reply);
     try std.testing.expectEqualStrings("test-123", activity.lookup(id, false).?.session.?.idSlice());
+    const binding = activity.resumeBinding(alloc, id.*, launch.*).?;
+    defer alloc.free(binding.cwd);
     hook.cmd = .session_end;
     reply.clearRetainingCapacity();
     try roundtrip(alloc, addr, hook, &reply);
     try std.testing.expect(activity.lookup(id, false).?.session == null);
+    try std.testing.expectEqualStrings("/work/one", binding.cwd);
+    try std.testing.expect(activity.resumeBinding(alloc, id.*, launch.*) == null);
     panes.clearRetainingCapacity();
     try roundtrip(alloc, addr, .{ .token = "tok", .cmd = .panes }, &panes);
     try std.testing.expect(std.mem.indexOf(u8, panes.items, "activeTab") != null);
