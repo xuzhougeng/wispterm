@@ -847,7 +847,18 @@ pub fn renderSidebar(window_width: f32, window_height: f32, titlebar_h: f32) voi
             .inactive => text_inactive,
             .muted => muted,
         };
-        _ = renderTextLimited(prefix, row.number_x, row.text_y, number_color, row.number_w);
+        if (AppWindow.tabKeycap(tab_idx)) |digit| {
+            const key = [_]u8{digit};
+            const width = row.number_w - 2;
+            const height = @min(row.row_h - 4, font.g_titlebar_cell_height + 6);
+            const bottom = @round(row.row_y + (row.row_h - height) / 2);
+            const left = row.number_x - 3;
+            primitives.renderRoundedQuadAlpha(left, bottom, width, height, 4, accent, 0.92);
+            primitives.renderRoundedQuadAlpha(left + 1, bottom + 2, width - 2, height - 3, 3, blend(bg, accent, 0.20), 1);
+            _ = renderTextLimited(&key, left + @round((width - titlebarTextWidth(&key)) / 2), row.text_y + 1, fg, width);
+        } else {
+            _ = renderTextLimited(prefix, row.number_x, row.text_y, number_color, row.number_w);
+        }
 
         const title = if (tab.g_tab_rename_active and tab_idx == tab.g_tab_rename_idx)
             tab.g_tab_rename_buf[0..tab.g_tab_rename_len]

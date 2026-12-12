@@ -433,6 +433,29 @@ test "input: window close confirm dispatchKey returns repaint effect" {
     try std.testing.expect(effect.cells_invalid);
 }
 
+test "input: search Agent Sessions from Command Center and dismiss with Escape" {
+    try skipUnlessInputRendererShard();
+    const previous_keybinds = AppWindow.g_keybinds;
+    defer AppWindow.g_keybinds = previous_keybinds;
+    AppWindow.g_keybinds = keybind.Set.defaults();
+    overlays.commandPaletteOpen();
+    defer overlays.commandPaletteClose();
+    for ("agent sessions") |byte| try std.testing.expect(dispatchChar(.{ .codepoint = byte }).needs_rebuild);
+    var event = arrow_down_event;
+    event.key_code = platform_input.key_enter;
+    try std.testing.expect(dispatchKey(event).needs_rebuild);
+    try std.testing.expect(overlays.commandPaletteVisible());
+    try std.testing.expect(dispatchChar(.{ .codepoint = 'x' }).cells_invalid);
+    var snapshot: std.ArrayListUnmanaged(u8) = .empty;
+    defer snapshot.deinit(std.testing.allocator);
+    try overlays.buildUiStateJson(std.testing.allocator, &snapshot);
+    try std.testing.expect(std.mem.indexOf(u8, snapshot.items, "\"mode\":\"agent_sessions\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, snapshot.items, "\"filter\":\"x\"") != null);
+    event.key_code = platform_input.key_escape;
+    try std.testing.expect(dispatchKey(event).needs_rebuild);
+    try std.testing.expect(!overlays.commandPaletteVisible());
+}
+
 test "input: command palette text filtering requests a repaint" {
     try skipUnlessInputRendererShard();
     defer overlays.commandPaletteClose();
@@ -2226,7 +2249,7 @@ threadlocal var g_scrollbar_drag_surface: ?*Surface = null;
 threadlocal var g_scrollbar_drag_view_y: f32 = 0;
 threadlocal var g_scrollbar_drag_view_h: f32 = 0;
 threadlocal var g_scrollbar_drag_top_pad: f32 = 0;
-threadlocal var g_ai_input_scroll_dragging: bool = false;
+
 threadlocal var g_ai_input_scroll_chat: ?*AppWindow.ai_chat.Session = null;
 threadlocal var g_ai_input_scroll_drag_offset: f32 = 0;
 const AiTranscriptPanel = enum {
@@ -2439,7 +2462,6 @@ pub fn cancelTransientMouseState(win: anytype) void {
     resetSidebarTabDragState();
     overlays.scrollbar.g_scrollbar_dragging = false;
     g_scrollbar_drag_surface = null;
-    g_ai_input_scroll_dragging = false;
     g_ai_input_scroll_chat = null;
     ai_scroll_drag = .{};
     AppWindow.assistant_conversation_renderer.g_transcript_scrollbar_dragging = false;
@@ -3367,6 +3389,7 @@ fn executeCommand(cmd: command_dispatch.Command) bool {
         .toggle_ai_copilot => AppWindow.toggleAiCopilot(),
         .copilot_conversation_picker => AppWindow.openCopilotConversationPicker(),
         .close_panel_or_tab => closePanelOrTab(),
+        .undo_close => AppWindow.undoClose(),
         .toggle_maximize => toggleMaximize(),
         .font_size => |delta| adjustFontSize(delta),
         .open_settings => overlays.settingsPageOpen(),
@@ -6734,7 +6757,6 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
                     AppWindow.leftPanelsWidth(),
                     @as(f32, @floatFromInt(fb.width)) - AppWindow.leftPanelsWidth() - AppWindow.rightPanelsWidthForWindow(fb.width),
                 )) |hit| {
-                    g_ai_input_scroll_dragging = true;
                     g_ai_input_scroll_chat = chat;
                     g_ai_input_scroll_drag_offset = hit.drag_offset_px;
                     applyAiInputScrollbarDrag(chat, ypos);
@@ -6852,7 +6874,6 @@ fn handleMouseButton(ev: platform_input.MouseButtonEvent) void {
             }
             overlays.scrollbar.g_scrollbar_dragging = false;
             g_scrollbar_drag_surface = null;
-            g_ai_input_scroll_dragging = false;
             g_ai_input_scroll_chat = null;
             ai_scroll_drag = .{};
             AppWindow.assistant_conversation_renderer.g_transcript_scrollbar_dragging = false;
@@ -7073,8 +7094,8 @@ fn handleMouseMove(ev: platform_input.MouseMoveEvent) void {
         platform_cursor.set(.size_we);
         return;
     }
-    if (g_ai_input_scroll_dragging) {
-        if (g_ai_input_scroll_chat) |chat| applyAiInputScrollbarDrag(chat, ypos);
+    if (g_ai_input_scroll_chat) |chat| {
+        applyAiInputScrollbarDrag(chat, ypos);
         return;
     }
     if (ai_scroll_drag.dragging) {

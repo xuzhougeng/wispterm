@@ -121,6 +121,12 @@ extern fn wispterm_macos_window_poll(handle: NativeHandle) void;
 extern fn wispterm_macos_window_close_requested(handle: NativeHandle) bool;
 extern fn wispterm_macos_window_visible(handle: NativeHandle) bool;
 extern fn wispterm_macos_window_is_key(handle: NativeHandle) bool;
+extern fn wispterm_macos_held_modifiers() RawKeyEvent;
+
+pub fn heldModifiers() platform_input.Modifiers {
+    const flags = wispterm_macos_held_modifiers();
+    return .{ .ctrl = flags.ctrl, .shift = flags.shift, .alt = flags.alt, .super = flags.super };
+}
 extern fn wispterm_macos_window_get_framebuffer_size(handle: NativeHandle, width: *i32, height: *i32, dpi: *u32) void;
 extern fn wispterm_macos_window_set_content_size(handle: NativeHandle, width: i32, height: i32) void;
 extern fn wispterm_macos_window_metal_layer(handle: NativeHandle) ?*anyopaque;

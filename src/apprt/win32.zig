@@ -1625,7 +1625,11 @@ pub fn setGlobalWindow(w: *Window) void {
     g_win32_window = w;
 }
 
-fn getModifiers() struct { ctrl: bool, shift: bool, alt: bool } {
+pub fn heldModifiers() platform_input.Modifiers {
+    return getModifiers();
+}
+
+fn getModifiers() platform_input.Modifiers {
     return .{
         .ctrl = (GetKeyState(@intCast(VK_CONTROL)) & KEY_PRESSED) != 0,
         .shift = (GetKeyState(@intCast(VK_SHIFT)) & KEY_PRESSED) != 0,

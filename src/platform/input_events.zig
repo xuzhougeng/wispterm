@@ -39,6 +39,13 @@ pub const key_right_control: KeyCode = 0xA3;
 pub const key_left_alt: KeyCode = 0xA4;
 pub const key_right_alt: KeyCode = 0xA5;
 
+pub const Modifiers = struct {
+    ctrl: bool = false,
+    shift: bool = false,
+    alt: bool = false,
+    super: bool = false,
+};
+
 pub const KeyEvent = struct {
     key_code: KeyCode,
     ctrl: bool,

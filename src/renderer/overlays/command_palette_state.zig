@@ -15,6 +15,7 @@ pub const State = struct {
     history_selected: usize = 0,
     history_source: SourceFilter = .all,
     history_item_count: usize = 0,
+    history_revision: u64 = 0,
 
     pub fn isHistoryMode(self: *const State) bool {
         return self.mode == .agent_history;

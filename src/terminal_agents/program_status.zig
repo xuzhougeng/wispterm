@@ -111,6 +111,13 @@ pub const Store = struct {
         return best;
     }
 
+    pub fn primaryMessage(self: *const Store, buffer: []u8) []const u8 {
+        const entry = self.primary() orelse return "";
+        var writer: std.Io.Writer = .fixed(buffer);
+        entry.report.writeText(.msg, &writer) catch return "";
+        return writer.buffered();
+    }
+
     fn publish(self: *Store) void {
         const entry = self.primary() orelse return self.selected.store(0, .release);
         const name = self.inheritedApp(entry) orelse "";

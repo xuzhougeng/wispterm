@@ -12,6 +12,8 @@ pub const CommandAction = enum {
     manage_ai_profiles,
     manage_mcp_servers,
     select_agent_history,
+    agent_sessions,
+    undo_close,
     fork_session,
     split_right,
     split_down,
@@ -84,6 +86,8 @@ pub const command_entries = [_]CommandEntry{
     .{ .title = "Manage AI Profiles", .detail = "Create, edit, or delete saved AI profiles", .shortcut = "", .action = .manage_ai_profiles },
     .{ .title = "MCP Servers", .detail = "Add, edit, test, or remove MCP tool servers", .shortcut = "", .action = .manage_mcp_servers },
     .{ .title = "Copilot History", .detail = "Open the command-center Copilot history picker", .shortcut = "", .action = .select_agent_history },
+    .{ .title = "Agent Sessions", .detail = "Find live agents and jump to their pane", .shortcut = "", .action = .agent_sessions },
+    .{ .title = "Undo Close", .detail = "Reopen the last closed tab or split", .shortcut = "", .action = .undo_close },
     .{ .title = "Conversation Center", .detail = "Browse, filter, preview, and resume saved conversations", .shortcut = "", .action = .open_conversation_center },
     .{ .title = "Fork Session", .detail = "Copy the current Copilot conversation into a new independent session", .shortcut = "", .action = .fork_session },
     .{ .title = "Skill Center", .detail = "Manage Claude Code / Codex skills and local executable tools", .shortcut = "", .action = .open_skill_center },
@@ -159,6 +163,7 @@ test "command center exposes generic integration prompt action only" {
 pub const CommandPaletteMode = enum {
     commands,
     agent_history,
+    agent_sessions,
 };
 
 pub const NewAgentLaunchAction = enum {

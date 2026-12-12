@@ -384,6 +384,10 @@ pub fn pointerOverHostTitlebar(window: *const Window) bool {
     return false;
 }
 
+pub fn heldModifiers() platform_input.Modifiers {
+    return if (@hasDecl(impl, "heldModifiers")) impl.heldModifiers() else .{};
+}
+
 pub fn isFocused(window: *const Window) bool {
     return window.focused;
 }

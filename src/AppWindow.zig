@@ -409,6 +409,7 @@ fn consumeForceCloseRequest(self: *AppWindow) bool {
 
 /// Clean up resources.
 pub fn deinit(self: *AppWindow) void {
+    g_appwindow_state.undo_close.deinit();
     // Persist the session to disk if restore-tabs-on-startup is enabled.
     // Only the LAST window to close performs the dump — this matches the
     // first-window-only restore behavior in run() and avoids losing the
@@ -5471,6 +5472,28 @@ fn syncFileExplorerToActiveTerminalSurface(force: bool) void {
     }
 }
 
+const tab_undo = @import("appwindow/tab_undo.zig");
+
+pub fn tabKeycap(index: usize) ?u8 {
+    return g_appwindow_state.tab_keycaps.digit(index);
+}
+
+pub fn undoClose() void {
+    const allocator = g_allocator orelse return;
+    const history = &g_appwindow_state.undo_close;
+    const entry = history.peek() orelse return overlays.showStatusToast(i18n.s().undo_empty);
+    const result = tab_undo.restore(entry, allocator, term_cols, term_rows, g_cursor_style, g_cursor_blink);
+    switch (result) {
+        .failed => return overlays.showStatusToast(i18n.s().undo_failed),
+        .split => |index| switchTab(index),
+        .tab => |index| {
+            if (!reorderTab(tab.g_tab_count - 1, index)) clearUiStateOnTabChange();
+        },
+        .existing => clearUiStateOnTabChange(),
+    }
+    history.pop();
+}
+
 pub fn closeTab(idx: usize) void {
     const allocator = g_allocator orelse return;
     if (tab.g_tab_count <= 1 or idx >= tab.g_tab_count) return;
@@ -5479,6 +5502,8 @@ pub fn closeTab(idx: usize) void {
         closing_settings = closing.kind == .settings;
         if (closing.tmux_window_id != null) tmux_controller.forgetClosedTab(closing);
     }
+    const history = &g_appwindow_state.undo_close;
+    if (tab_undo.capture(history, allocator, idx, false)) |entry| history.push(entry);
     tab.closeTab(idx, allocator);
     file_explorer.onTabClosed(idx);
     browser_panel.onTabClosed(idx);
@@ -5575,7 +5600,13 @@ pub fn closeFocusedSplit() void {
     const closing_settings = if (tab.activeTab()) |active| active.kind == .settings else false;
     var closing_surface_id: ?[16]u8 = null;
     if (tab.activeSurface()) |surface| closing_surface_id = surface.remote_id;
-    switch (tab.closeFocusedSplit(allocator)) {
+    const history = &g_appwindow_state.undo_close;
+    var pending = tab_undo.capture(history, allocator, closing_tab_idx, true);
+    const result = tab.closeFocusedSplit(allocator);
+    if (pending) |*entry| {
+        if (result == .closed_split or result == .closed_tab) history.push(entry.*) else entry.deinit();
+    }
+    switch (result) {
         .closed_split => {
             if (closing_surface_id) |*source_id| html_server.stopForSurfaceId(source_id);
             input.g_selecting = false;
@@ -6795,6 +6826,25 @@ const AgentTerminalFocusTarget = struct {
     tab_index: usize,
 };
 
+fn focusAgentSession(target: @import("command/agent_sessions.zig").Target) bool {
+    switch (target.kind) {
+        .pane => {
+            _ = focusAgentTerminalSurfaceById(target.id()) orelse return false;
+            file_explorer.blur();
+            input.blurAiCopilot();
+            browser_panel.blurUrlBar();
+        },
+        .chat => switchTab(tab.findAiTabBySessionId(target.id()) orelse return false),
+        .copilot => {
+            switchTab(tab.findCopilotTabBySessionId(target.id()) orelse return false);
+            selectRightDockPanel(.copilot);
+            input.focusAiCopilot();
+        },
+    }
+    applyUiEffect(.repaint);
+    return true;
+}
+
 fn focusAgentTerminalSurfaceById(surface_id_raw: []const u8) ?AgentTerminalFocusTarget {
     const surface_id = std.mem.trim(u8, surface_id_raw, " \t\r\n");
     if (surface_id.len == 0) return null;
@@ -6808,6 +6858,10 @@ fn focusAgentTerminalSurfaceById(surface_id_raw: []const u8) ?AgentTerminalFocus
 
             if (active_tab_state.g_active_tab != tab_index) {
                 switchTab(tab_index);
+            }
+            if (tab_state.tree.zoomed != null and tab_state.tree.zoomed != entry.handle) {
+                tab_state.tree.zoom(null);
+                requestImmediateLayoutResize();
             }
             tab_state.focused = entry.handle;
             handleActiveSurfaceChangeWithinTab();
@@ -7208,8 +7262,7 @@ pub fn toggleQuakeVisibility() void {
         _ = window_backend.showVisible(win);
         _ = window_backend.setForeground(win);
         g_quake_hidden = false;
-        g_force_rebuild = true;
-        g_cells_valid = false;
+        applyUiEffect(.repaint);
     } else {
         rememberQuakeFrame(win);
         window_backend.clearTransientInput(win);
@@ -8112,7 +8165,13 @@ fn runMainLoop(self: *AppWindow) !void {
     const allocator = self.allocator;
     g_appwindow_state.ssh_latency.allocator = allocator;
     defer g_appwindow_state.ssh_latency.deinit();
-    overlays.bindCommandHost(.{ .toggle_ssh_latency = toggleSshLatency, .ssh_latency_label = sshLatencyPaletteLabel });
+    overlays.bindCommandHost(.{
+        .toggle_ssh_latency = toggleSshLatency,
+        .ssh_latency_label = sshLatencyPaletteLabel,
+        .collect_sessions = @import("appwindow/agent_sessions.zig").collect,
+        .focus_session = focusAgentSession,
+        .undo_close = undoClose,
+    });
 
     // Use stored config values from init()
     const requested_font = g_requested_font;
@@ -8816,10 +8875,14 @@ fn runMainLoop(self: *AppWindow) !void {
             }
         }
 
+        applyUiEffect(overlays.refreshAgentSessions(false));
+
         // Update focus state
         const focused = window_backend.isFocused(win);
         if (window_focused != focused) applyUiEffect(.{ .needs_rebuild = true });
         window_focused = focused;
+        const held: @import("platform/input_events.zig").Modifiers = if (focused and tab.g_sidebar_visible) window_backend.heldModifiers() else .{};
+        applyUiEffect(g_appwindow_state.tab_keycaps.update(&g_keybinds, held, tab.g_tab_count));
 
         const fb = window_backend.framebufferSize(win);
         const fb_width: c_int = fb.width;

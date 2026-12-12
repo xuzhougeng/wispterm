@@ -43,6 +43,7 @@ pub const Command = union(enum) {
     toggle_ai_copilot,
     copilot_conversation_picker,
     close_panel_or_tab,
+    undo_close,
     toggle_maximize,
     font_size: i32,
     open_settings,
@@ -77,6 +78,7 @@ pub fn resolve(action: keybind.Action, phase: Phase) ?Command {
             .toggle_ai_copilot => .toggle_ai_copilot,
             .copilot_conversation_picker => .copilot_conversation_picker,
             .close_panel_or_tab => .close_panel_or_tab,
+            .undo_close => .undo_close,
             .toggle_maximize => .toggle_maximize,
             .font_size_increase => .{ .font_size = 1 },
             .font_size_decrease => .{ .font_size = -1 },
@@ -197,6 +199,7 @@ test "switch_tab_N maps to a zero-based index" {
     try std.testing.expectEqual(Command{ .switch_tab = 0 }, resolve(.switch_tab_1, .late).?);
     try std.testing.expectEqual(Command{ .switch_tab = 8 }, resolve(.switch_tab_9, .late).?);
     try std.testing.expectEqual(@as(?Command, null), resolve(.switch_tab_1, .early));
+    try std.testing.expectEqual(Command.undo_close, resolve(.undo_close, .early).?);
 }
 
 test "toggle_ai_copilot resolves in the early phase" {
