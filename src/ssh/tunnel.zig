@@ -3,6 +3,7 @@
 const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
+const socket_io = @import("../platform/socket_io.zig");
 const Surface = @import("../Surface.zig");
 const ssh_connection = @import("connection.zig");
 const browser_url = @import("../browser/url.zig");
@@ -379,31 +380,15 @@ fn waitForTunnelReady(allocator: std.mem.Allocator, local_host: []const u8, loca
 fn localHttpReadyOnce(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) bool {
     var stream = connectToLocalPort(allocator, local_host, local_port) orelse return false;
     defer stream.close(app_io.io());
-    setReadTimeout(stream.socket.handle, TUNNEL_HTTP_PROBE_TIMEOUT_MS);
     var writer = stream.writer(app_io.io(), &.{});
     writer.interface.writeAll("GET / HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n") catch return false;
     var buf: [512]u8 = undefined;
-    var data = [_][]u8{&buf};
-    const n = stream.read(app_io.io(), &data) catch return false;
+    const n = socket_io.read(stream.socket.handle, &buf, TUNNEL_HTTP_PROBE_TIMEOUT_MS) catch return false;
     return httpProbeReady(buf[0..n]);
 }
 
 fn httpProbeReady(response: []const u8) bool {
     return std.mem.startsWith(u8, response, "HTTP/");
-}
-
-fn setReadTimeout(handle: std.Io.net.Socket.Handle, ms: u32) void {
-    if (builtin.os.tag == .windows) {
-        const ws2 = @import("../platform/winsock.zig");
-        const timeout: u32 = ms;
-        _ = ws2.setsockopt(handle, ws2.SOL.SOCKET, ws2.SO.RCVTIMEO, @ptrCast(&timeout), @sizeOf(u32));
-    } else {
-        const tv = std.posix.timeval{
-            .sec = @intCast(ms / 1000),
-            .usec = @intCast((ms % 1000) * 1000),
-        };
-        std.posix.setsockopt(handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
-    }
 }
 
 fn connectToLocalPort(allocator: std.mem.Allocator, local_host: []const u8, local_port: u16) ?std.Io.net.Stream {
@@ -441,6 +426,14 @@ fn reservePreferredLocalPort(preferred_port: u16) ?u16 {
 
 fn isLocalPortAvailable(port: u16) bool {
     const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch return false;
+    if (builtin.os.tag == .windows) {
+        // Zig 0.17 listen() uses an AFD passive bind, which can share
+        // a port with another passive listener. Probe with an active TCP
+        // bind so an existing listener makes us try the next candidate.
+        const socket = address.bind(app_io.io(), .{ .mode = .stream }) catch return false;
+        socket.close(app_io.io());
+        return true;
+    }
     var server = address.listen(app_io.io(), .{}) catch return false;
     server.deinit(app_io.io());
     return true;

@@ -7,7 +7,7 @@
 //! Control, owns its accept thread.
 const app_io = @import("../runtime.zig");
 const std = @import("std");
-const builtin = @import("builtin");
+const socket_io = @import("../platform/socket_io.zig");
 const protocol = @import("protocol.zig");
 const control_mod = @import("control.zig");
 const key_names = @import("key_names.zig");
@@ -91,16 +91,12 @@ pub const Server = struct {
     }
 
     fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
-        // Bound each recv so a stalled client cannot block the loop indefinitely.
-        setReadTimeout(stream.socket.handle, READ_TIMEOUT_MS);
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
         var chunk: [4096]u8 = undefined;
         while (buf.items.len < MAX_REQUEST_BYTES) {
             if (self.stop_flag.load(.acquire)) return; // bail promptly on shutdown
-            // posix.recv, not the deprecated Stream.read: the latter is broken on
-            // Windows overlapped sockets (ReadFile + NULL OVERLAPPED). See transport.zig.
-            const n = transport.recv(stream.socket.handle, &chunk) catch break; // includes recv timeout (WouldBlock)
+            const n = socket_io.read(stream.socket.handle, &chunk, READ_TIMEOUT_MS) catch return;
             if (n == 0) break;
             try buf.appendSlice(self.allocator, chunk[0..n]);
             if (std.mem.indexOfScalar(u8, buf.items, '\n') != null) break;
@@ -191,22 +187,6 @@ pub const Server = struct {
         }
     }
 };
-
-/// Set a receive timeout on an accepted socket (best-effort; failures are
-/// ignored — a missing timeout only weakens the stall bound, never correctness).
-fn setReadTimeout(handle: std.Io.net.Socket.Handle, ms: u32) void {
-    if (builtin.os.tag == .windows) {
-        const ws2 = @import("../platform/winsock.zig");
-        const timeout: u32 = ms; // SO_RCVTIMEO is a DWORD of milliseconds on Windows
-        _ = ws2.setsockopt(handle, ws2.SOL.SOCKET, ws2.SO.RCVTIMEO, @ptrCast(&timeout), @sizeOf(u32));
-    } else {
-        const tv = std.posix.timeval{
-            .sec = @intCast(ms / 1000),
-            .usec = @intCast((ms % 1000) * 1000),
-        };
-        std.posix.setsockopt(handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
-    }
-}
 
 /// Constant-time token comparison. Empty tokens never match.
 fn tokenEqual(a: []const u8, b: []const u8) bool {

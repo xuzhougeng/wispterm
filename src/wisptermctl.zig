@@ -318,9 +318,6 @@ fn requestOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol
 
     const line = try protocol.encodeRequest(allocator, req);
     defer allocator.free(line);
-    // posix.send/recv, not the deprecated Stream.write/read: the read path is
-    // broken on Windows overlapped sockets and returned 0 bytes for every reply
-    // ("malformed response from WispTerm"). See ctl/transport.zig.
     try transport.sendAll(stream.socket.handle, line);
 
     var buf: std.ArrayListUnmanaged(u8) = .empty;

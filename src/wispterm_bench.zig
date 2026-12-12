@@ -18,3 +18,16 @@ pub fn main(context: std.process.Init) !void {
 
     try cli.run(allocator, args[1..]);
 }
+
+// Zig does not analyze main() in a test binary. Pull the benchmark cases
+// and their helpers into the test root explicitly.
+test {
+    _ = cli;
+    _ = @import("benchmark/TerminalStream.zig");
+    _ = @import("benchmark/Benchmark.zig");
+    _ = @import("benchmark/options.zig");
+    _ = @import("benchmark/payload.zig");
+    _ = @import("benchmark/report.zig");
+    _ = @import("benchmark/stats.zig");
+    _ = @import("benchmark/scenarios.zig");
+}

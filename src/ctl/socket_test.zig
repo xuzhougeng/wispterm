@@ -152,6 +152,7 @@ test "ctl server shutdown does not hang on a stalled (newline-less) connection" 
     };
 
     const srv = try ctl_server.Server.create(std.testing.allocator, C.iface(), "tok", 0);
+    errdefer srv.destroy();
     try srv.start();
 
     // Open a connection and send a partial request with NO trailing newline,
@@ -159,6 +160,7 @@ test "ctl server shutdown does not hang on a stalled (newline-less) connection" 
     // serial accept loop.
     const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", srv.port);
     var stalled = try addr.connect(app_io.io(), .{ .mode = .stream });
+    defer stalled.close(app_io.io());
     try transport.sendAll(stalled.socket.handle, "{\"token\":\"tok\",\"cmd\":\"pa");
     app_io.sleep(50 * std.time.ns_per_ms); // let the accept loop block in read()
 
@@ -166,5 +168,4 @@ test "ctl server shutdown does not hang on a stalled (newline-less) connection" 
     // block forever and this test would hang (a visible failure). With the fix
     // it returns within the recv timeout.
     srv.destroy();
-    stalled.close(app_io.io());
 }

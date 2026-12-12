@@ -104,6 +104,18 @@ fn testRequestJson(allocator: std.mem.Allocator, session: *Session) ![]u8 {
 
 test "the effort chosen for a Magpie session is sent to the gateway" {
     const a = std.testing.allocator;
+    // Building the request also reads the thread's MCP catalog. Keep the
+    // fixture independent of locally configured servers and their tools.
+    const dirs = @import("../../platform/dirs.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    dirs.setTestConfigDirOverride(dir);
+    defer dirs.setTestConfigDirOverride(null);
+    ai_chat.deinitMcpTools(a);
+    defer ai_chat.deinitMcpTools(a);
+
     for ([_]struct { protocol: []const u8, level: []const u8, wire: []const u8 }{
         .{ .protocol = "chat_completions", .level = "high", .wire = "\"reasoning_effort\":\"high\"" },
         .{ .protocol = "responses", .level = "low", .wire = "\"reasoning\":{\"effort\":\"low\"}" },

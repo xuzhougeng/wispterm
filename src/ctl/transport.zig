@@ -1,11 +1,11 @@
 //! Loopback socket I/O for the agent-control transport — shared by the in-process
 //! server (ctl/server.zig) and the standalone wisptermctl client.
 //!
-//! Use blocking Winsock recv/send for SO_RCVTIMEO and to avoid the empty
-//! responses previously observed on Windows overlapped socket handles.
+//! Preserve the POSIX recv/send behavior for LAN streams with socket
+//! timeouts and route Windows AFD handles through Zig's network operations.
 const std = @import("std");
 const builtin = @import("builtin");
-const ws2_32 = @import("../platform/winsock.zig");
+const socket_io = @import("../platform/socket_io.zig");
 
 const Handle = std.Io.net.Socket.Handle;
 
@@ -15,7 +15,7 @@ pub const Error = error{ RecvFailed, SendFailed };
 /// including the SO_RCVTIMEO timeout — maps to error.RecvFailed so a read loop
 /// can `catch break` (matching the previous Stream.read semantics).
 pub fn recv(handle: Handle, buf: []u8) Error!usize {
-    if (builtin.os.tag == .windows) return ws2_32.receive(handle, buf);
+    if (builtin.os.tag == .windows) return socket_io.read(handle, buf, null) catch error.RecvFailed;
     while (true) {
         const n = std.c.recv(handle, buf.ptr, buf.len, 0);
         if (n >= 0) return @intCast(n);
@@ -25,7 +25,7 @@ pub fn recv(handle: Handle, buf: []u8) Error!usize {
 
 /// Write every byte of `bytes`, looping over partial sends.
 pub fn sendAll(handle: Handle, bytes: []const u8) Error!void {
-    if (builtin.os.tag == .windows) return ws2_32.sendAll(handle, bytes);
+    if (builtin.os.tag == .windows) return socket_io.writeAll(handle, bytes) catch error.SendFailed;
     var remaining = bytes;
     while (remaining.len > 0) {
         // Avoid SIGPIPE if a peer closed its read end.

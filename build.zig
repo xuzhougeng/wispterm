@@ -1083,7 +1083,7 @@ pub fn build(b: *std.Build) void {
     // (posix_tests above), and the broken Stream.read it replaced misbehaves only
     // on Windows overlapped sockets. Lean (pure std + sockets), so it links
     // without the app graph; libc only where the socket syscalls need it (Windows
-    // uses ws2_32 directly via ctl/transport.zig, so no libc there).
+    // uses std.Io network operations, so no libc there).
     const ctl_socket_test_mod = b.createModule(.{
         .root_source_file = b.path("src/test_ctl.zig"),
         .target = b.resolveTargetQuery(.{}),

@@ -31,9 +31,7 @@ fn run() !void {
     const target_port = try std.fmt.parseInt(u16, args[5], 10);
     const stream = try Socket.connect(allocator, host, port);
     defer stream.close();
-    try stream.handshakeTimeout(true);
-    try protocol.handshake(stream, kind, args[4], target_port);
-    try stream.handshakeTimeout(false);
+    try protocol.handshake(stream.withReadTimeout(10_000), kind, args[4], target_port);
     const worker = try std.Thread.spawn(.{}, stdinToSocket, .{stream});
     worker.detach();
     var bytes: [32768]u8 = undefined;
