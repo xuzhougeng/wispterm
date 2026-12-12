@@ -1512,6 +1512,12 @@ fn createAppModuleWithRootAndTestShard(
                 .source = .{ .includes = .{ .files = &.{.{ .path = "fontconfig/fontconfig.h" }} } },
                 .target = target,
                 .optimize = optimize,
+                // translate-c runs separately from the module. On Linux,
+                // pkg-config omits /usr/include from the default C flags.
+                .system_include_paths = if (pkgConfigVariable(b, "fontconfig", "includedir")) |dir|
+                    &.{.{ .cwd_relative = dir }}
+                else
+                    &.{},
                 .link_system_libs = &.{"fontconfig"},
             }) catch @panic("could not translate fontconfig/fontconfig.h");
             app_mod.addImport("fontconfig", dep.module("fontconfig"));
