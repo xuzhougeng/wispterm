@@ -52,11 +52,13 @@ class Ctl:
         # literal newline to submit a command.
         self._run(["send-text", "-t", pane, data])
 
-    def spawn(self, *command: str, cwd: str = None) -> None:
-        """Open a new tab. Empty command → the configured default shell."""
+    def spawn(self, *command: str, cwd: str = None, split: str = None) -> None:
+        """Open a tab or split. Empty command uses the configured shell."""
         args = ["spawn"]
         if cwd:
             args += ["--cwd", cwd]
+        if split:
+            args += ["--split", split]
         if command:
             args += ["--", *command]
         self._run(args)

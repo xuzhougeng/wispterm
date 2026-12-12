@@ -2,10 +2,12 @@
 (text), and owns the isolated WispTerm.app instance lifecycle.
 """
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 
 from . import keycodes, osascript, quartz_input, wait
 from .base import ItemState
@@ -22,8 +24,8 @@ from .panes import primary_pane_id
 # is what keeps the render loop ticking while otherwise idle, and ui-state is
 # published on the render tick; with blink off, the publish that should report a
 # freshly-opened overlay can lag past the assertion window, so ui-state-based
-# overlay tests flake (verified by bisection). We don't golden-diff screenshots,
-# so a blinking cursor costs us nothing here.
+# overlay tests flake (verified by bisection). Visual fixtures hide the cursor
+# in the terminal stream without changing this setting.
 _CONFIG = (
     "agent-control-enabled = true\n"
     "auto-update-check = false\n"
@@ -56,7 +58,7 @@ class MacDriver:
     def _config_dir(self) -> str:
         return os.path.join(self.home, "Library", "Application Support", "wispterm")
 
-    def launch(self, *, cols: int = 80, rows: int = 24) -> None:
+    def _prepare_home(self, cols: int, rows: int, extra_config: str = "") -> dict:
         cfg_dir = self._config_dir()
         os.makedirs(cfg_dir, exist_ok=True)
         # window-width/height are the initial terminal grid in CELLS, so the
@@ -66,6 +68,7 @@ class MacDriver:
             f.write(_CONFIG)
             f.write(f"window-width = {cols}\n")
             f.write(f"window-height = {rows}\n")
+            f.write(extra_config)
         # Pre-mark the first-run wizard as already prompted so the AI-setup form
         # does not auto-open and capture the keyboard on a fresh launch (it has no
         # AI profile). Without this the form swallows synthetic key input even after
@@ -77,6 +80,10 @@ class MacDriver:
 
         env = dict(os.environ)
         env["HOME"] = self.home
+        return env
+
+    def launch(self, *, cols: int = 80, rows: int = 24) -> None:
+        env = self._prepare_home(cols, rows)
 
         # Launch via LaunchServices (`open`), NOT a direct exec of the bundle
         # binary. A directly-exec'd GUI app gets a broken Input Method Kit
@@ -89,13 +96,50 @@ class MacDriver:
         subprocess.run(["/usr/bin/open", "-n", "-a", self.app_bundle], env=env, check=True)
 
         # control server publishes its discovery file inside our isolated HOME
-        disc = os.path.join(cfg_dir, "agent-control.json")
+        disc = os.path.join(self._config_dir(), "agent-control.json")
         wait.wait_until(lambda: os.path.exists(disc), timeout=15, interval=0.2)
         # `open` does not return the app pid; resolve it as the newly-appeared
         # WispTerm process (used for activation, menu AX, and teardown).
         self.pid = wait.wait_until(lambda: self._new_pid(before), timeout=15, interval=0.2)
         wait.wait_until(self._has_terminal_surface, timeout=15, interval=0.2)
         self.focus()
+
+    @contextmanager
+    def visual_window(self, *, cols=100, rows=30):
+        """Drive only our own process via ctl. This path needs no IMK or AX."""
+        proc = None
+        try:
+            env = self._prepare_home(cols, rows, "shell = /bin/sh\nwindow-show-toolbar = always\n"
+                                     "unfocused-split-opacity = 0.7\n")
+            env.update(PS1="", ENV="", ZDOTDIR=self.home, XDG_CONFIG_HOME=os.path.join(self.home, ".config"))
+            binary = os.path.join(self.app_bundle, "Contents", "MacOS", "WispTerm")
+            proc = subprocess.Popen([os.path.abspath(binary)], cwd=self.home, env=env)
+            self.pid = proc.pid
+
+            def ready():
+                if proc.poll() is not None:
+                    raise RuntimeError(f"test app exited during startup ({proc.returncode})")
+                return self._has_terminal_surface() and self._frontmost_window_id()
+
+            window_id = wait.wait_until(ready, timeout=15, interval=0.2)
+            yield window_id
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            self.pid = None
+            shutil.rmtree(self.home, ignore_errors=True)
+
+    def capture_window(self, window_id: int, path: str) -> None:
+        """Capture the original test window only, even if activation changes."""
+        if not window_id or self._frontmost_window_id() != window_id:
+            raise RuntimeError("isolated test window is no longer visible")
+        subprocess.run(["/usr/sbin/screencapture", "-x", "-l", str(window_id), "-o", path],
+                       timeout=10, check=True)
 
     def _has_terminal_surface(self) -> bool:
         try:
@@ -105,7 +149,6 @@ class MacDriver:
             return False
 
     def quit(self) -> None:
-        import shutil
         if self.pid is not None:
             try:
                 os.kill(self.pid, signal.SIGTERM)
@@ -219,16 +262,10 @@ class MacDriver:
         """Best-effort PNG capture of the test instance's frontmost window for
         failure triage. Returns False (never raises) if capture is unavailable —
         e.g. Screen Recording permission not granted on CI — so a diagnostic dump
-        never masks the original test failure. Captures the WispTerm window by id
-        when resolvable, else falls back to the full screen."""
+        never masks the original test failure. Do not capture unrelated windows."""
         try:
             self.focus()
-            win_id = self._frontmost_window_id()
-            cmd = ["/usr/sbin/screencapture", "-x"]
-            if win_id is not None:
-                cmd += ["-l", str(win_id), "-o"]
-            cmd.append(path)
-            subprocess.run(cmd, timeout=10, check=True)
+            self.capture_window(self._frontmost_window_id(), path)
             return os.path.exists(path)
         except Exception:
             return False

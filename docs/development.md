@@ -470,6 +470,20 @@ the `Settings` command, and the Settings page writes to an isolated test config
 file. The test intentionally avoids external keyboard/screenshot automation so
 it does not depend on macOS Accessibility or Screen Recording permissions.
 
+To check actual Metal output in a visible window, run the separate visual suite
+from an unlocked macOS desktop with Screen Recording permission.
+
+```bash
+make test-macos-visual
+open zig-out/macos-visual/index.html
+```
+
+The suite builds the current checkout and uses `wisptermctl` with an isolated
+home directory. It checks terminal text, true color, erase, Kitty PNG rendering,
+tab selection and split-pane redraws. The [visual test guide](../tests/macos_e2e/README.md#macos-视觉回归)
+describes setup, image thresholds and the JSON report. This target requires
+neither Accessibility permission nor a keyboard injection tool.
+
 For the Metal-backend and AppKit-host gotchas surfaced during the macOS port
 (deferred MTLBuffer semantics, NSMenu vs. keyDown interception, Zig 0.15
 module-path constraints on cross-backend imports, IME swallowing letter keys,
