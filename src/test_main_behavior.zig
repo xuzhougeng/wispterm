@@ -7,7 +7,7 @@ const keybind = @import("keybind.zig");
 const command_dispatch = @import("input/command_dispatch.zig");
 
 test "app version metadata is exposed for CLI and command center" {
-    const expected_version = "1.47.3";
+    const expected_version = "1.48.0";
     try std.testing.expectEqualStrings("WispTerm", app_metadata.name);
     try std.testing.expectEqualStrings(expected_version, app_metadata.version);
     try std.testing.expect(std.mem.indexOf(u8, app_metadata.release_notes, "# WispTerm v" ++ expected_version) != null);
@@ -15,6 +15,14 @@ test "app version metadata is exposed for CLI and command center" {
     var buf: [64]u8 = undefined;
     const line = try app_metadata.versionLine(&buf);
     try std.testing.expectEqualStrings("WispTerm " ++ app_metadata.version, line);
+
+    for ([_]command_center_state.CommandAction{ .show_version, .show_whats_new }) |action| {
+        for (command_center_state.command_entries) |entry| {
+            if (entry.action != action) continue;
+            try std.testing.expectEqualStrings(expected_version, entry.shortcut);
+            break;
+        } else return error.MissingVersionEntry;
+    }
 }
 
 test "command center browser entries do not expose backend implementation names" {
