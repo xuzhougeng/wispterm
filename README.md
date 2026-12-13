@@ -1,213 +1,95 @@
-English | [简体中文](README.zh-CN.md)
+<h1 align="center">
+  <img src="docs/assets/wispterm.png" width="84" alt=""><br>
+  WispTerm
+</h1>
 
-# WispTerm
-
-<p>
-<a href="https://github.com/xuzhougeng/wispterm/releases"><img src="https://img.shields.io/badge/Windows-supported-0078D4" alt="Windows supported"></a>
-<a href="https://github.com/xuzhougeng/wispterm/releases"><img src="https://img.shields.io/badge/macOS-supported-000000" alt="macOS supported"></a>
-<a href="https://github.com/xuzhougeng/wispterm/releases"><img src="https://img.shields.io/badge/Linux-experimental-FCC624" alt="Linux experimental"></a>
-<a href="https://github.com/xuzhougeng/wispterm/blob/main/LICENSE"><img src="https://img.shields.io/github/license/xuzhougeng/wispterm" alt="License"></a>
-<br>
-<a href="https://github.com/xuzhougeng/wispterm/stargazers"><img src="https://img.shields.io/github/stars/xuzhougeng/wispterm?style=social" alt="Stars"></a>
-<a href="https://github.com/xuzhougeng/wispterm/releases"><img src="https://img.shields.io/github/v/release/xuzhougeng/wispterm?include_prereleases" alt="Release"></a>
-<a href="https://github.com/xuzhougeng/wispterm/releases"><img src="https://img.shields.io/github/downloads/xuzhougeng/wispterm/total" alt="Downloads"></a>
-<a href="https://github.com/xuzhougeng/wispterm/commits/main"><img src="https://img.shields.io/github/last-commit/xuzhougeng/wispterm" alt="Last commit"></a>
+<p align="center">
+  <strong>A native terminal for local shells, SSH and coding agents.</strong><br>
+  Windows · macOS · Linux (experimental)
 </p>
 
-**WispTerm** is a cross-platform terminal workspace for remote development and AI agent workflows. It is written in Zig and powered by [libghostty-vt](https://github.com/ghostty-org/ghostty) for terminal emulation.
+<p align="center">
+  <a href="https://github.com/xuzhougeng/wispterm/releases/latest"><strong>Download</strong></a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-> [!NOTE]
-> WispTerm ships for **Windows** and **macOS** (Apple Silicon and Intel). A
-> **Linux** AppImage is published for community testing and remains
-> experimental.
->
-> The macOS app runs on **macOS 13 Ventura or later**. **macOS 12 Monterey is
-> best-effort**: the app is built for it and CI rejects newer APIs, but no CI
-> runner can launch macOS 12, so it is not tested there.
+<p align="center">
+  <a href="https://github.com/xuzhougeng/wispterm/releases/latest"><img src="https://img.shields.io/github/v/release/xuzhougeng/wispterm?color=5de4c7&amp;labelColor=202431" alt="Latest release"></a>
+  <a href="https://github.com/xuzhougeng/wispterm/releases"><img src="https://img.shields.io/github/downloads/xuzhougeng/wispterm/total?color=89ddff&amp;labelColor=202431" alt="Downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/xuzhougeng/wispterm?color=c4b5fd&amp;labelColor=202431" alt="MIT"></a>
+</p>
+
+[![WispTerm on Windows showing a Git diff and test results alongside a Markdown build report](docs/assets/wispterm-workspace.png)](docs/assets/wispterm-workspace.png)
+
+## Download
+
+Choose a package from the [latest GitHub release](https://github.com/xuzhougeng/wispterm/releases/latest). The separate `wisptermctl` download is only needed for automation and agent hooks.
+
+- **Windows x64** · Run the **setup** executable for a per-user install, or unzip **portable**. Both update in place.
+- **macOS** · Choose the **aarch64** DMG for Apple Silicon or **x86_64** for Intel. macOS 13+ is supported. macOS 12 is best-effort and untested.
+- **Linux x86_64** · Make the **AppImage** executable and run it. Linux support is experimental.
+
+<details>
+<summary>Windows browser support, graphics fallback and Explorer integration</summary>
+
+Choose **portable-compat** for the bundled WebView2 loader. Try **portable-opengl** if the default Direct3D 11 renderer fails to start or display correctly.
+
+For **Open in WispTerm** on folders and folder backgrounds, run `Add-Context-Menu.cmd` from a trusted signed bundle. Run `Remove-Context-Menu.cmd` to undo it. See [Windows context menu setup](docs/windows-context-menu.md).
+
+</details>
 
 ## Features
 
-- **Ghostty's terminal emulation** - uses libghostty-vt for VT parsing and terminal state
-- **Native font discovery** - find system fonts by name via DirectWrite, CoreText, or fontconfig, with per-glyph fallback for missing characters
-- **FreeType rendering** - high-quality glyph rasterization with Ghostty-style font metrics
-- **Sprite rendering** - box drawing, block elements, braille patterns, powerline symbols
-- **Theme support** - Ghostty-compatible theme files, 450+ themes built in (default: Poimandres)
-- **Background image and shaders** - wallpaper blending plus Ghostty-compatible GLSL post-processing
-- **Splits and tabs** - vertical/horizontal splits, tab strip, focus-follows-mouse, equalize sizes
-- **File Explorer and previews** - browse local, WSL, and SSH files; preview Markdown/text/tables/images/PDFs without leaving the terminal
-- **Embedded browser panel** - open web URLs in a side WebView2 (Windows) or WKWebView (macOS) panel when available, with persistent SSH loopback port forwarding for profile sessions
-- **SSH port forwarding manager** - silently manage local and reverse SSH forwarding rules from a dedicated tab
-- **AI Agent sessions** - launch OpenAI-compatible Agent tabs, configure profiles, restore history, export Markdown transcripts, and distill reusable local skills
-- **Command-center Copilot History** - search saved AI Chat and Copilot sidebar conversations, grouped by date, with source filters for sidebar vs tab sessions. Open **Conversation Center** from the picker for date filters, transcript preview, and resume
-- **In-session model switching** - use `/model` or click the model label to move an active AI chat/Copilot session to another saved profile with a context summary handoff
-- **Prompt queue** - prompts submitted while a Copilot request is running are queued and auto-sent in order when the session goes idle. Enter on the queue panel sends the selected follow-up into the conversation now (as guidance, like Codex / Claude Code / Grok); Esc returns it to the input to edit. You can also reorder or drop entries, and the command palette can show or clear the queue
-- **Send to Chat** - send the terminal selection (or recent output tail) to Copilot as a collapsible context card, via the command palette or a bindable `send_to_copilot` keybind action
-- **Fork session** - duplicate an AI conversation at any rewind point (rewind picker `f`, or whole-session from the command palette) to explore alternative approaches with shared history
-- **Workspace recipes** - save the current window's tab/split layout as a named recipe, restore it into a new window from the command palette, and export/import recipe JSON files to share setups
-- **Password store** - a Settings-style page (Command Center → Password Store) for root/mysql/... secrets, encrypted on disk with the key in the macOS Keychain / Windows DPAPI; passwords stay hidden until you reveal or copy one, and the agent types one into a terminal password prompt with `password_input` after an explicit approval prompt, without ever seeing it or leaving it in the chat history
-- **Encrypted sync** - keep the Password Store, Agent history, SSH hosts and AI profiles in sync across computers through WebDAV (坚果云, Nextcloud, Synology, …) or a synced folder (OneDrive, iCloud Drive, Dropbox), end-to-end encrypted with a sync passphrase and merged item by item; see [Sync](docs/sync.md)
-- **AI history browser** - browse local, WSL, and SSH Codex / Claude Code / Kimi Code / OpenCode history and resume sessions from their original project directories
-- **Agent status badges** and desktop notifications tell you when Claude Code, Codex, Gemini CLI and other agents need input or finish. WispTerm checks OSC 7501 program reports first, then agent hooks, then herdr's screen detection rules (`agent-screen-detection`).
-- **Terminal automation** with [wisptermctl](docs/agent-control.md) lets you run labeled jobs, wait for their exit codes and stream activity as JSON.
-- **Claude Code and Codex** can identify their own pane and coordinate other terminals with the [WispTerm skill and session hooks](docs/agent-control.md#claude-code-and-codex-integration). Install with `wisptermctl skill setup`.
-- **[Program Resume](docs/agent-control.md#program-resume)** reopens local Claude Code and Codex conversations in their original splits and project directories when session hooks, local control and startup restore are enabled. An uncertain match leaves an ordinary shell.
-- **Kitty Graphics protocol** - display inline images and PDFs from remote shells via `imgcat.py` / `pdfcat.py`
-- **Opt-in remote access** - share a session key over a Cloudflare-hosted relay (disabled by default)
+### Open a file straight from the output
 
-## Architecture
+Run `git ls-files` in a project. Hold <kbd>Ctrl</kbd> (<kbd>⌘</kbd> on macOS) and click a file path to open a preview beside the shell. The [file explorer](docs/file-explorer.md) follows the active local, WSL or SSH pane. You can keep a plot, a CSV table and a Markdown report open together.
 
-[![WispTerm architecture: native hosts, shared Zig application and terminal core, platform services, and optional web remote](docs/assets/wispterm-architecture.svg)](docs/assets/wispterm-architecture.svg)
+### Find the agent that needs you
 
-WispTerm follows [Ghostty's core/runtime separation](https://github.com/ghostty-org/ghostty/blob/main/src/apprt.zig):
-native hosts provide windows and events, while shared Zig code coordinates the
-workspace and terminal sessions. **libghostty-vt** provides VT parsing and terminal
-state; WispTerm owns the rendering pipeline and workspace features. The optional
-Remote console connects through a relay and uses xterm.js in the browser.
+Open **Command Center** with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> (⌘⇧P on macOS). Choose **Agent Sessions** and press Enter to focus a live session. Agents waiting for input come first.
 
-See the [architecture and host contract](docs/architecture.md) for module boundaries
-and the [Remote guide](remote/README.md) for the web console and relay.
+- **Continue a project.** [Program Resume](docs/agent-control.md#program-resume) can reopen local Claude Code and Codex conversations in their original splits on startup. It requires trusted session hooks, local control and startup restore.
+- **Ask about an error.** Select output and choose **Send to Chat** to attach it to [Copilot](docs/ai-agent.md). Review the context card before sending your question.
+- **Automate a build.** Use [wisptermctl](docs/agent-control.md) to name a pane, run a job, wait for its exit code or stream events as JSON. Local control is off by default.
+
+### Work across machines
+
+Open a remote service in the embedded browser through an [SSH tunnel](docs/port-forwarding.md). Save your tabs and splits as a workspace recipe to use again. [Encrypted sync](docs/sync.md) can carry SSH hosts, AI profiles, passwords and agent history between machines.
+
+<details>
+<summary>Terminal rendering, agent tools and privacy</summary>
+
+- **Terminal.** WispTerm is written in Zig and uses [libghostty-vt](https://github.com/ghostty-org/ghostty). Native font discovery, FreeType and custom sprites handle text, fallback glyphs and box drawing. Pick from 450+ themes, add a background image or use GLSL shaders. [Kitty graphics](docs/media.md) displays images and PDFs from remote shells.
+- **Conversations.** Use an OpenAI-compatible profile, switch with `/model`, queue follow-ups or fork from a rewind point. Search Copilot History, export Markdown or turn a workflow into a local skill. AI History also covers local, WSL and SSH sessions from Codex, Claude Code, Kimi Code and OpenCode.
+- **Status.** WispTerm checks OSC 7501 reports, agent hooks and screen detection in that order. [Install the Claude Code and Codex hooks](docs/agent-control.md#claude-code-and-codex-integration) with `wisptermctl skill setup`.
+- **Passwords.** The Password Store protects its key with Windows DPAPI or macOS Keychain. After explicit approval, `password_input` types a secret into a terminal prompt without putting it into the conversation.
+- **Remote access.** The optional [web console and relay](remote/README.md) are disabled by default.
+
+</details>
 
 ## Documentation
 
-- [Configuration](docs/configuration.md)
-- [File Explorer and previews](docs/file-explorer.md)
-- [AI Agent sessions](docs/ai-agent.md)
-- [Magpie model connection](docs/magpie.md)
-- [Media, background images, and inline remote images](docs/media.md)
-- [SSH port forwarding](docs/port-forwarding.md)
-- [Development, architecture, packaging, and releases](docs/development.md)
-- [FAQ](docs/faq.md)
-
-## Versions
-
-The desktop app version is the repository root version in `build.zig.zon`
-(currently `1.49.0`) and is what `wispterm --version`, release notes, desktop
-packages, and the command center `Version` entry use.
-
-The WispTerm Remote web console/relay under `remote/` has an independent npm/web
-version (currently `0.32.0`). Desktop releases do not require a Remote version
-bump unless the release explicitly includes changes under `remote/`.
-
-## Building
-
-Windows (PowerShell):
-
-```powershell
-zig build                         # Debug build for development
-zig build -Doptimize=fast  # Optimized build for distribution
-Remove-Item -Recurse -Force .\zig-out, .\.zig-cache -ErrorAction SilentlyContinue
-```
-
-macOS (building requires macOS 13+ and Zig 0.17.1; the built app also runs on macOS 12, best-effort):
-
-```bash
-zig build macos-app -Dtarget=aarch64-macos   # Apple Silicon .app bundle (use x86_64-macos on Intel)
-open zig-out/bin/WispTerm.app                  # launch the built app
-```
-
-The `Makefile` may still exist as a convenience wrapper, but normal Windows
-development should use PowerShell and direct `zig` commands.
-
-For architecture, packaging, and release details, see [Development, architecture, packaging, and releases](docs/development.md).
-
-## Usage
-
-On Windows run `wispterm.exe`; on macOS run `WispTerm.app/Contents/MacOS/WispTerm` (or launch `WispTerm.app` directly — passing CLI flags requires the binary path).
-
-```bash
-wispterm [options]
-
-Options:
-  --font, -f <name>            Set font (default: JetBrains Mono)
-  --font-style <style>         Font weight (default: regular)
-                                Options: thin, extra-light, light, regular,
-                                         medium, semi-bold, bold, extra-bold, black
-  --cursor-style <style>       Cursor shape (default: block)
-                                Options: block, bar, underline, block_hollow
-  --cursor-style-blink <bool>  Enable cursor blinking (default: true)
-  --theme <path>               Load a Ghostty theme file
-  --background-image <path>    Image file to render behind the terminal
-  --background-opacity <0..1>  Opacity of theme/cell backgrounds (default: 1.0)
-  --background-image-mode <m>  fill | fit | center | tile (default: fill)
-  --window-height <rows>       Initial window height in cells (default: 0=auto, min: 4)
-  --window-width <cols>        Initial window width in cells (default: 0=auto, min: 10)
-  --quake-mode <bool>          Enable Quake-style drop-down mode (default: false)
-  --keybind <binding>          Configure a shortcut, e.g. global:ctrl+backquote=toggle_quake
-  --config <path>              Use this file as the main config
-  --config-path <path>         Alias for --config
-  --config-file <path>         Include another config file (prefix ? for optional)
-  --version, -v                Print the WispTerm version and exit
-  --show-config-path           Print the resolved main config path
-  --list-fonts                 List available system fonts
-  --list-themes                List available themes
-  --test-font-discovery        Test platform font discovery
-  --help, -h                   Show help
-```
-
-Configuration file details are in [Configuration](docs/configuration.md).
-
-On Windows, download `wispterm-windows-setup-vX.Y.Z.exe` from the
-[releases page](https://github.com/xuzhougeng/wispterm/releases) for a
-per-user install (Start menu shortcut, Add/Remove Programs entry), or a
-portable zip to run from any folder. Both are signed and both update in place.
-
-Windows builds include an optional **Open in WispTerm** Explorer context menu for folders and folder backgrounds. Enable it with `Add-Context-Menu.cmd` from a trusted signed bundle; use `Remove-Context-Menu.cmd` to remove it. See [Windows context menu setup](docs/windows-context-menu.md) for signing requirements and installation details.
+[中文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [Configuration](docs/configuration.md) · [Media](docs/media.md) · [AI profiles](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH forwarding](docs/port-forwarding.md) · [FAQ](docs/faq.md) · [Development](docs/development.md)
 
 ## Keyboard shortcuts
 
-Default application chords are defined in [`src/keybind.zig`](src/keybind.zig)
-and can be remapped with repeated `keybind = ...` lines. Workbench operation
-keys support a page scope, so the same key can be configured independently for
-File Explorer, Agent History, AI History, Memory Center, Conversation Center,
-Port Forwarding, and Skill Center. Modal/editor-local keys remain owned by the
-focused overlay or editor.
+| Action | Windows / Linux | macOS |
+| --- | --- | --- |
+| Open Command Center | Ctrl+Shift+P | Cmd+Shift+P |
+| Start a session | Ctrl+Shift+T | Cmd+Shift+T |
+| Split right / down | `Ctrl+Shift++` / `Ctrl+Shift+-` | `Cmd+Shift++` / `Cmd+Shift+-` |
+| Reopen a closed tab or split | Ctrl+Shift+U | Cmd+Shift+U |
+| Toggle Copilot | Ctrl+Shift+A | Cmd+Shift+A |
+| Open settings | Ctrl+, | Cmd+, |
 
-Example remaps:
-
-```text
-keybind = alt+f10=toggle_command_palette
-keybind = global:ctrl+backquote=toggle_quake
-keybind = file-explorer:r=file_explorer_rename
-keybind = port-forwarding:r=port_forwarding_restart
-```
-
-Use `keybind = clear` before custom bindings if you want to remove every default,
-including scoped workbench bindings, and rebuild the table from scratch. To
-confirm the running desktop version, open the command center (`Ctrl+Shift+P` on
-Windows, `Cmd+Shift+P` on macOS), type `version`, and press Enter. The command
-center is also reachable without the keyboard: the magnifier button next to the
-Copilot button in the Windows titlebar, or **View › Open Command Center** in the
-macOS menu bar. WispTerm's own titlebar and sidebar buttons appear while the
-pointer is over the titlebar or tab sidebar; set `window-show-toolbar = always`
-to keep them visible.
-
-Choose **Toggle SSH Latency** in the command center to show the current SSH
-host's Ping round-trip time in the titlebar, refreshed every 5 seconds. The
-command's metadata column also shows the current reading or On/Off, including
-when the titlebar is too narrow to show the full label. Switching sessions or
-split focus switches the monitored host; run the command again to stop.
-`RTT …` means the first probe is pending; `RTT —` means no reply or probing is
-unavailable. This is direct-host ICMP latency, so hosts that block Ping and
-SSH routes through `ProxyJump` cannot report a value. The switch is local to
-the window, starts off, and uses WispTerm-managed SSH session metadata; local
-sessions hide the readout.
-
-> **macOS modifier mapping:** most shortcuts use **Cmd** in place of Ctrl and **Opt** in place of Alt. Two exceptions keep Ctrl to avoid colliding with system shortcuts: **Ctrl+`** (Quake — `Cmd+`` is the system window cycler) and **Ctrl+Tab** / **Ctrl+Shift+Tab** (tab switching — `Cmd+Tab` is the system app switcher).
-
-In Command Center, choose **Agent Sessions** to search this window's live agents.
-Sessions that need attention appear first. Use ↑/↓ to select a session, Enter to
-focus its pane, or Esc to dismiss the list. Hold **Alt** (**Option** on macOS)
-to see the tab shortcuts in the sidebar. The hints follow custom digit bindings.
-
-**Undo Close** (`undo_close`) reopens up to 16 recently closed tabs or splits in
-this window, newest first. It uses the saved layout and working directories and
-starts fresh shells. Running processes and terminal output are lost on close.
-If the original split no longer fits its layout, it reopens in a new tab.
-The history excludes tmux-managed tabs and clears when the window closes.
+<details>
+<summary>All shortcuts, custom bindings and SSH latency</summary>
 
 | Action | Windows / Linux | macOS |
 | ------ | --------------- | ----- |
-| Show/hide Quake drop-down | **Ctrl+`** | **Ctrl+`** |
+| Show/hide Quake drop-down | <kbd>Ctrl+&#96;</kbd> | <kbd>Ctrl+&#96;</kbd> |
 | Open command center | **Ctrl+Shift+P** | **Cmd+Shift+P** |
 | New session (session launcher) | **Ctrl+Shift+T** | **Cmd+Shift+T** |
 | New window | **Ctrl+Shift+N** | **Cmd+Shift+N** |
@@ -270,7 +152,101 @@ The history excludes tmux-managed tabs and clears when the window closes.
 | Switch to tab 1–9 | **Alt+1**–**9** | **Opt+1**–**9** |
 | Open visual settings | **Ctrl+,** | **Cmd+,** |
 
-## AI Chat Markdown export
+Default application chords are defined in [`src/keybind.zig`](src/keybind.zig)
+and can be remapped with repeated `keybind = ...` lines. Workbench operation
+keys support a page scope, so the same key can be configured independently for
+File Explorer, Agent History, AI History, Memory Center, Conversation Center,
+Port Forwarding, and Skill Center. Modal/editor-local keys remain owned by the
+focused overlay or editor.
+
+Example remaps:
+
+```text
+keybind = alt+f10=toggle_command_palette
+keybind = global:ctrl+backquote=toggle_quake
+keybind = file-explorer:r=file_explorer_rename
+keybind = port-forwarding:r=port_forwarding_restart
+```
+
+Use `keybind = clear` before custom bindings if you want to remove every default,
+including scoped workbench bindings, and rebuild the table from scratch. To
+confirm the running desktop version, open the command center (`Ctrl+Shift+P` on
+Windows, `Cmd+Shift+P` on macOS), type `version`, and press Enter. The command
+center is also reachable without the keyboard: the magnifier button next to the
+Copilot button in the Windows titlebar, or **View › Open Command Center** in the
+macOS menu bar. WispTerm's own titlebar and sidebar buttons appear while the
+pointer is over the titlebar or tab sidebar; set `window-show-toolbar = always`
+to keep them visible.
+
+Choose **Toggle SSH Latency** in the command center to show the current SSH
+host's Ping round-trip time in the titlebar, refreshed every 5 seconds. The
+command's metadata column also shows the current reading or On/Off, including
+when the titlebar is too narrow to show the full label. Switching sessions or
+split focus switches the monitored host; run the command again to stop.
+`RTT …` means the first probe is pending; `RTT —` means no reply or probing is
+unavailable. This is direct-host ICMP latency, so hosts that block Ping and
+SSH routes through `ProxyJump` cannot report a value. The switch is local to
+the window, starts off, and uses WispTerm-managed SSH session metadata; local
+sessions hide the readout.
+
+> On macOS, most shortcuts use **Cmd** for Ctrl and **Opt** for Alt. Quake (<kbd>Ctrl+&#96;</kbd>) and tab switching (**Ctrl+Tab** / **Ctrl+Shift+Tab**) keep Ctrl to avoid conflicts with system shortcuts.
+
+In Command Center, choose **Agent Sessions** to search this window's live agents.
+Sessions that need attention appear first. Use ↑/↓ to select a session, Enter to
+focus its pane, or Esc to dismiss the list. Hold **Alt** (**Option** on macOS)
+to see the tab shortcuts in the sidebar. The hints follow custom digit bindings.
+
+**Undo Close** (`undo_close`) reopens up to 16 recently closed tabs or splits in
+this window, newest first. It uses the saved layout and working directories and
+starts fresh shells. Running processes and terminal output are lost on close.
+If the original split no longer fits its layout, it reopens in a new tab.
+The history excludes tmux-managed tabs and clears when the window closes.
+
+</details>
+
+## Usage
+
+<details>
+<summary>Command-line options</summary>
+
+On Windows run `wispterm.exe`; on macOS run `WispTerm.app/Contents/MacOS/WispTerm` (or launch `WispTerm.app` directly — passing CLI flags requires the binary path).
+
+```bash
+wispterm [options]
+
+Options:
+  --font, -f <name>            Set font (default: JetBrains Mono)
+  --font-style <style>         Font weight (default: regular)
+                                Options: thin, extra-light, light, regular,
+                                         medium, semi-bold, bold, extra-bold, black
+  --cursor-style <style>       Cursor shape (default: block)
+                                Options: block, bar, underline, block_hollow
+  --cursor-style-blink <bool>  Enable cursor blinking (default: true)
+  --theme <path>               Load a Ghostty theme file
+  --background-image <path>    Image file to render behind the terminal
+  --background-opacity <0..1>  Opacity of theme/cell backgrounds (default: 1.0)
+  --background-image-mode <m>  fill | fit | center | tile (default: fill)
+  --window-height <rows>       Initial window height in cells (default: 0=auto, min: 4)
+  --window-width <cols>        Initial window width in cells (default: 0=auto, min: 10)
+  --quake-mode <bool>          Enable Quake-style drop-down mode (default: false)
+  --keybind <binding>          Configure a shortcut, e.g. global:ctrl+backquote=toggle_quake
+  --config <path>              Use this file as the main config
+  --config-path <path>         Alias for --config
+  --config-file <path>         Include another config file (prefix ? for optional)
+  --version, -v                Print the WispTerm version and exit
+  --show-config-path           Print the resolved main config path
+  --list-fonts                 List available system fonts
+  --list-themes                List available themes
+  --test-font-discovery        Test platform font discovery
+  --help, -h                   Show help
+```
+
+Configuration file details are in [Configuration](docs/configuration.md).
+
+</details>
+
+<details>
+<summary>AI Chat Markdown export</summary>
 
 In an active AI Chat or Agent tab, open the command center with `Ctrl+Shift+P`
 and run:
@@ -283,7 +259,10 @@ and run:
 WispTerm opens a save dialog with a `.md` filename. After saving, the
 saved path is copied to the clipboard.
 
-## SSH current directory for downloads and uploads
+</details>
+
+<details>
+<summary>SSH current directory for downloads and uploads</summary>
 
 WispTerm can download a relative file path from an SSH terminal output, and upload
 dragged files into the interactive SSH shell's current directory, only when the
@@ -327,30 +306,68 @@ end
 __wispterm_report_cwd
 ```
 
+</details>
+
+## Building
+
+Use **Zig 0.17.1**. See the [development guide](docs/development.md) for dependencies, tests and packaging.
+
+<details>
+<summary>Windows and macOS build commands</summary>
+
+Windows (PowerShell):
+
+```powershell
+zig build                 # Debug build for development
+zig build -Doptimize=fast # Optimized build for distribution
+```
+
+macOS (building requires macOS 13+ and Zig 0.17.1; the built app also runs on macOS 12, best-effort):
+
+```bash
+zig build macos-app -Dtarget=aarch64-macos   # Apple Silicon .app bundle (use x86_64-macos on Intel)
+open zig-out/bin/WispTerm.app                  # launch the built app
+```
+
+</details>
+
+<details>
+<summary>Architecture</summary>
+
+[![WispTerm architecture: native hosts, shared Zig application and terminal core, platform services, and optional web remote](docs/assets/wispterm-architecture.svg)](docs/assets/wispterm-architecture.svg)
+
+WispTerm follows [Ghostty's core/runtime separation](https://github.com/ghostty-org/ghostty/blob/main/src/apprt.zig):
+native hosts provide windows and events, while shared Zig code coordinates the
+workspace and terminal sessions. **libghostty-vt** provides VT parsing and terminal
+state; WispTerm owns the rendering pipeline and workspace features. The optional
+Remote console connects through a relay and uses xterm.js in the browser.
+
+See the [architecture and host contract](docs/architecture.md) for module boundaries
+and the [Remote guide](remote/README.md) for the web console and relay.
+
+</details>
+
+<details>
+<summary>Versions</summary>
+
+The desktop app version is the repository root version in `build.zig.zon`
+(currently `1.49.0`) and is what `wispterm --version`, release notes, desktop
+packages, and the command center `Version` entry use.
+
+The WispTerm Remote web console/relay under `remote/` has an independent npm/web
+version (currently `0.32.0`). Desktop releases do not require a Remote version
+bump unless the release explicitly includes changes under `remote/`.
+
+</details>
+
 ## Credits
 
-- Original project: [arya-s/phantty](https://github.com/arya-s/phantty) - the
-Zig + libghostty-vt foundation and the Windows terminal core. WispTerm builds on
-that base and layers additional features on top: an embedded browser
-panel, a file explorer with Markdown/text/table/image/PDF preview, AI Agent sessions
-with Markdown export, an opt-in remote-access client, Kitty Graphics image
-protocol support, and a configurable background image.
-- Terminal emulation: [ghostty-org/ghostty](https://github.com/ghostty-org/ghostty)
-via `libghostty-vt`.
-- Image decoding: [stb_image](https://github.com/nothings/stb) (vendored
-through the ghostty dependency).
+WispTerm builds on [arya-s/phantty](https://github.com/arya-s/phantty), which provided the original Zig and Windows terminal core. It uses [Ghostty](https://github.com/ghostty-org/ghostty) for terminal emulation and [stb_image](https://github.com/nothings/stb) for image decoding.
 
-## License
+[MIT license](LICENSE) · [Zenodo](https://doi.org/10.5281/zenodo.20660541)
 
-MIT
-
-## Star History
-
-<a href="https://star-history.com/#xuzhougeng/wispterm&Date">
-  <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xuzhougeng/wispterm&type=Date" />
-</a>
-
-## Citation
+<details>
+<summary>Citation and acknowledgment</summary>
 
 Xu, Z.-G. (2026). *WispTerm* (Version 1.49.0) [Computer software]. Zenodo.
 https://doi.org/10.5281/zenodo.20660541
@@ -365,3 +382,14 @@ the organization of related literature and analysis code.
 Xu, Z.-G. (2026). WispTerm (Version 1.49.0) [Computer software]. Zenodo.
 https://doi.org/10.5281/zenodo.20660541
 ```
+
+</details>
+
+<details>
+<summary>Star History</summary>
+
+<a href="https://star-history.com/#xuzhougeng/wispterm&Date">
+  <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xuzhougeng/wispterm&type=Date" />
+</a>
+
+</details>
