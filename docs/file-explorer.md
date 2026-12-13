@@ -25,12 +25,22 @@ another file of the same type replaces that pane's content, while a different
 type opens a new pane stacked below the existing previews — a Markdown file, an
 image, and a CSV table can stay on screen at the same time.
 Markdown previews render headings, lists, blockquotes, code blocks, inline code,
-links, and horizontal rules. Text, source-code, and script files (such as `.r`,
-`.R`, `.py`, `.zig`, `.sh`, `.json`) are shown as plain text. CSV and TSV
+links, and horizontal rules. Text, source-code, and script files (including
+`.kt`, `.kts`, `.java`, `.swift`, `.ps1`, `.R`, `.py`, `.zig`, `.sh`, and `.json`)
+are shown as plain text. CSV and TSV
 files are shown as a grid table. Image previews decode PNG, JPEG, GIF, BMP, and
 WebP bytes directly into the panel. With an image or PDF preview focused,
 `Left` / `Right` open the previous or next supported image/PDF in the same
 directory.
+
+On Windows, an interactive PowerShell session reports its current filesystem
+directory to WispTerm. After `cd`, Ctrl-clicking a relative path in terminal
+output uses that pane's current directory. This works with `pwsh` and Windows
+PowerShell, including the `-NoLogo`, `-NoProfile`, and `-NoExit` flags. WispTerm
+leaves launches with other arguments, such as `-File` and `-Command`, unchanged.
+If a local path has an unfamiliar extension, the preview pane tries to show
+it as UTF-8 text. A path listed as deleted in Git output will show **File not
+found** if the file is gone from the working tree.
 
 PDF previews rasterize one page at a time with the operating system's own
 PDF engine: `Windows.Data.Pdf` on Windows 10+, CoreGraphics on macOS, and the

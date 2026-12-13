@@ -5,6 +5,7 @@
 const app_io = @import("../runtime.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const i18n = @import("../i18n.zig");
 const markdown_preview = @import("markdown.zig");
 const preview_source = @import("../input/preview_source.zig");
 const preview_diagnostics = @import("diagnostics.zig");
@@ -18,7 +19,8 @@ const PreviewPane = @This();
 pub const DEFAULT_WIDTH: f32 = 440; // used to derive the initial right-edge split ratio
 pub const LoadStatus = enum { idle, loading, ready, failed, too_large };
 pub const PreviewSourceKind = preview_source.SourceKind;
-pub const PreviewReadResult = union(enum) { ok: []u8, ok_truncated: []u8, failed, too_large };
+/// Success buffers are owned. Failure messages are static and survive the read thread.
+pub const PreviewReadResult = union(enum) { ok: []u8, ok_truncated: []u8, failed: []const u8, too_large };
 const PreviewReadFn = *const fn (Allocator, PreviewSourceKind, markdown_preview.Kind, []const u8) PreviewReadResult;
 pub const PdfRenderFn = *const fn (Allocator, []const u8, u32, u32) pdf_render.RenderError!pdf_render.RenderResult;
 
@@ -340,7 +342,7 @@ fn jobThread(job: *PreviewJob) void {
             });
             job.status = .too_large;
         },
-        .failed => {
+        .failed => |msg| {
             preview_diagnostics.debug("preview-read", &.{
                 .{ .key = "stage", .value = "failed" },
                 .{ .key = "kind", .value = @tagName(job.kind) },
@@ -348,6 +350,7 @@ fn jobThread(job: *PreviewJob) void {
                 .{ .key = "path", .value = job.path_buf[0..job.path_len] },
             });
             job.status = .failed;
+            job.fail_msg = msg;
         },
     }
     job.done.store(true, .release);
@@ -368,8 +371,9 @@ fn pdfJobThread(job: *PreviewJob) void {
                 job.status = .too_large;
                 return;
             },
-            .failed => {
+            .failed => |msg| {
                 job.status = .failed;
+                job.fail_msg = msg;
                 return;
             },
         }
@@ -472,8 +476,20 @@ fn setPdfDocument(self: *PreviewPane, data: []u8, page: u32, count: u32) void {
 }
 
 fn defaultPreviewRead(alloc: Allocator, source_kind: PreviewSourceKind, kind: markdown_preview.Kind, p: []const u8) PreviewReadResult {
-    const r = preview_source.readPreviewSourceForKind(alloc, source_kind, p, kind) catch |err|
-        return if (err == error.PreviewTooLarge) .too_large else .failed;
+    const r = preview_source.readPreviewSourceForKind(alloc, source_kind, p, kind) catch |err| return switch (err) {
+        error.PreviewTooLarge => .too_large,
+        error.FileNotFound => .{ .failed = i18n.s().preview_not_found },
+        error.AccessDenied => .{ .failed = i18n.s().preview_access_denied },
+        else => .{ .failed = FAILED_SOURCE },
+    };
+    // An unrecognized local suffix gets a bounded text preview only if it
+    // actually looks like text. Never hand binary data to the line renderer.
+    if (source_kind == .local and kind == .text and markdown_preview.detectKind(p) == null and
+        (std.mem.indexOfScalar(u8, r.bytes, 0) != null or !std.unicode.utf8ValidateSlice(r.bytes)))
+    {
+        alloc.free(r.bytes);
+        return .{ .failed = i18n.s().preview_not_text };
+    }
     return if (r.truncated) .{ .ok_truncated = r.bytes } else .{ .ok = r.bytes };
 }
 
@@ -509,7 +525,38 @@ pub fn unloadImageTexture(self: *PreviewPane) void {
 }
 
 fn previewReadOkForTest(alloc: Allocator, _: PreviewSourceKind, _: markdown_preview.Kind, _: []const u8) PreviewReadResult {
-    return .{ .ok = alloc.dupe(u8, "# Loaded\n") catch return .failed };
+    return .{ .ok = alloc.dupe(u8, "# Loaded\n") catch return .{ .failed = FAILED_SOURCE } };
+}
+
+test "PreviewPane: a deleted local file is distinct from an image decode error" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
+    defer a.free(dir);
+    const missing = try std.fs.path.join(a, &.{ dir, "roundtable-05-next.jpg" });
+    defer a.free(missing);
+    const pane = try create(a);
+    defer pane.unref(a);
+    try std.testing.expect(pane.beginAsyncLoad(.image, "roundtable-05-next.jpg", missing, .local));
+    drainJobs(pane);
+    try std.testing.expectEqual(LoadStatus.failed, pane.load_status);
+    try std.testing.expectEqualStrings(i18n.s().preview_not_found, pane.sourceText());
+}
+
+test "PreviewPane: local text fallback admits source code and rejects binary data" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = "fun main() = println(\"预览\")";
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "sample.unknown", .data = source });
+    const path_abs = try tmp.dir.realPathFileAlloc(app_io.io(), "sample.unknown", a);
+    defer a.free(path_abs);
+    const text = defaultPreviewRead(a, .local, .text, path_abs).ok;
+    defer a.free(text);
+    try std.testing.expectEqualStrings(source, text);
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "sample.unknown", .data = "MZ\x00binary" });
+    try std.testing.expectEqualStrings(i18n.s().preview_not_text, defaultPreviewRead(a, .local, .text, path_abs).failed);
 }
 
 test "PreviewPane: ref/unref balances" {
@@ -641,7 +688,7 @@ test "PreviewPane: async load applies content then clears job" {
 }
 
 fn fakePdfReadOk(alloc: Allocator, _: PreviewSourceKind, _: markdown_preview.Kind, _: []const u8) PreviewReadResult {
-    return .{ .ok = alloc.dupe(u8, "%PDF-fake") catch return .failed };
+    return .{ .ok = alloc.dupe(u8, "%PDF-fake") catch return .{ .failed = FAILED_SOURCE } };
 }
 
 fn fakePdfRenderOk(alloc: Allocator, pdf: []const u8, page_index: u32, _: u32) pdf_render.RenderError!pdf_render.RenderResult {
@@ -767,7 +814,7 @@ test "PreviewPane: non-pdf open clears pdf document state" {
 }
 
 fn fakeTruncatedReadOk(alloc: Allocator, _: PreviewSourceKind, _: markdown_preview.Kind, _: []const u8) PreviewReadResult {
-    return .{ .ok_truncated = alloc.dupe(u8, "line1\nline2\n") catch return .failed };
+    return .{ .ok_truncated = alloc.dupe(u8, "line1\nline2\n") catch return .{ .failed = FAILED_SOURCE } };
 }
 
 test "PreviewPane: truncated text read is ready and flags content as truncated" {

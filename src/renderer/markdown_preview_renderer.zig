@@ -298,7 +298,8 @@ fn renderDelimitedDocument(
             return;
         },
         .failed => {
-            renderStatusMessage(content_x, content_w, window_height, body_top, body_h, "Preview failed", normal);
+            const msg = if (pane.sourceText().len > 0) pane.sourceText() else "Preview failed";
+            renderStatusMessage(content_x, content_w, window_height, body_top, body_h, msg, normal);
             return;
         },
         .too_large => {
@@ -661,9 +662,8 @@ fn renderImageDocument(
             return;
         },
         .failed => {
-            // PDF failures carry a specific message in the pane source
-            // (tool missing, encrypted, invalid document).
-            const msg = if (pane.kind == .pdf and pane.sourceText().len > 0) pane.sourceText() else "Image preview failed";
+            // File reads and PDF rendering can both supply a specific reason.
+            const msg = if (pane.sourceText().len > 0) pane.sourceText() else "Preview failed";
             renderStatusMessage(content_x, content_w, window_height, body_top, body_h, msg, normal);
             return;
         },

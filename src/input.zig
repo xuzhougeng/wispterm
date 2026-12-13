@@ -2402,16 +2402,10 @@ fn syncPanelGridFromWindowSize(width: i32, height: i32) void {
 }
 
 fn resetInputRepaintForTest() void {
-    AppWindow.g_force_rebuild = false;
-    AppWindow.g_cells_valid = true;
+    restoreInputRepaintForTest(false, true);
 }
 
-/// Put back the dirty globals a test saved before it ran — the one restore
-/// site, so tests do not each write the globals directly.
-fn restoreInputRepaintForTest(force_rebuild: bool, cells_valid: bool) void {
-    AppWindow.g_force_rebuild = force_rebuild;
-    AppWindow.g_cells_valid = cells_valid;
-}
+const restoreInputRepaintForTest = AppWindow.restoreFrameStateForTest;
 
 fn applyInputEffect(effect: ui_effect.UiEffect) void {
     AppWindow.applyUiEffect(effect);
@@ -5793,7 +5787,7 @@ fn openPreviewPanelForCell(surface: *Surface, cell_pos: CellPos, shift: bool) bo
     var ls_prefix_buf: [256]u8 = undefined;
     const ls_prefix = lsPrefixForCell(surface, cell_pos, &ls_prefix_buf);
 
-    if (markdown_preview.detectKind(path)) |kind| {
+    if (preview_source.terminalKind(path, surface.launch_kind == .local)) |kind| {
         preview_diagnostics.debug("preview", &.{
             .{ .key = "stage", .value = "click" },
             .{ .key = "launch", .value = @tagName(surface.launch_kind) },

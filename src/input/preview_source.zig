@@ -2,6 +2,7 @@
 
 const app_io = @import("../runtime.zig");
 const std = @import("std");
+const builtin = @import("builtin");
 const Surface = @import("../Surface.zig");
 const file_explorer = @import("../file_explorer.zig");
 const markdown_preview = @import("../preview/markdown.zig");
@@ -29,6 +30,7 @@ pub const SourceKind = union(enum) {
 };
 
 pub const looksLikePreviewPath = preview_path.looksLikePreviewPath;
+pub const terminalKind = preview_path.terminalKind;
 
 fn appendShellQuoted(list: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, text: []const u8) !void {
     try list.append(allocator, '\'');
@@ -125,15 +127,12 @@ pub fn readLocalPreviewSource(allocator: std.mem.Allocator, path: []const u8, li
     const perf = ui_perf.begin("preview_source.read_local");
     defer perf.end();
 
-    var native_buf: [4096]u8 = undefined;
-    const open_path = platform_local_path.forLocalOpen(path, &native_buf) orelse path;
-
-    var file = blk: {
-        if (std.fs.path.isAbsolute(open_path)) {
-            break :blk std.Io.Dir.openFileAbsolute(app_io.io(), open_path, .{}) catch return error.PreviewFailed;
-        }
-        break :blk std.Io.Dir.cwd().openFile(app_io.io(), open_path, .{}) catch return error.PreviewFailed;
-    };
+    // The explorer and terminal resolver both supply filesystem paths. A
+    // literal "%20" in a directory name must not be decoded a second time.
+    var file = try if (std.fs.path.isAbsolute(path))
+        std.Io.Dir.openFileAbsolute(app_io.io(), path, .{})
+    else
+        std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
     defer file.close(app_io.io());
 
     // Read up to limit+1 bytes: the +1 makes an over-limit file observable
@@ -333,6 +332,22 @@ test "preview_source: local resolve treats OSC 7 drive paths as absolute" {
     try std.testing.expect(std.mem.indexOf(u8, resolved, "/tmp") == null);
 }
 
+test "Windows terminal preview resolves relative Git paths against the reported native directory" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var surface: Surface = undefined;
+    surface.launch_kind = .local;
+    surface.render_state.mutex = .{};
+    surface.setCwdPath("D:\\项目 100%20\\WispPaper");
+    const jpg = try resolveTerminalPreviewPath(allocator, &surface, "docs/images/tutorials/roundtable-05-focus.jpg", null);
+    defer allocator.free(jpg);
+    try std.testing.expectEqualStrings("D:\\项目 100%20\\WispPaper\\docs\\images\\tutorials\\roundtable-05-focus.jpg", jpg);
+    surface.setCwdPath("C:\\different project");
+    const kt = try resolveTerminalPreviewPath(allocator, &surface, "android/SigningTest.kt", null);
+    defer allocator.free(kt);
+    try std.testing.expectEqualStrings("C:\\different project\\android\\SigningTest.kt", kt);
+}
+
 test "preview_source: local home paths ignore cwd, including when cwd is unavailable" {
     const allocator = std.testing.allocator;
     const home = try platform_dirs.homeDir(allocator);
@@ -526,6 +541,13 @@ fn resolveLocalPreviewPath(allocator: std.mem.Allocator, cwd_owned: ?[]u8, path:
 
     const cwd = cwd_owned orelse return allocator.dupe(u8, native_path);
 
+    // Windows OSC 7 is decoded by Surface and OSC 9;9 is native to begin with.
+    if (builtin.os.tag == .windows and platform_local_path.isDriveAbsolute(cwd)) {
+        const joined = try std.fs.path.join(allocator, &.{ cwd, native_path });
+        std.mem.replaceScalar(u8, joined, '/', '\\');
+        return joined;
+    }
+
     const native_cwd = platform_local_path.forLocalOpen(cwd, &cwd_buf) orelse cwd;
     const joined = try std.fs.path.join(allocator, &.{ native_cwd, native_path });
     if (platform_local_path.forLocalOpen(joined, &path_buf)) |native_joined| {
@@ -553,7 +575,16 @@ pub fn resolveTerminalPreviewPath(allocator: std.mem.Allocator, surface: *Surfac
             const cwd: ?[]const u8 = if (remote_cwd) |c| c else surface.getCwd();
             break :blk try resolveUnixTerminalPath(allocator, cwd, eff, true);
         },
-        .local => try resolveLocalPreviewPath(allocator, surface.dupeCurrentCwd(allocator), eff),
+        .local => blk: {
+            // The PTY reader updates cwd_path under this lock. Copy before
+            // releasing it so a parallel cd cannot splice two paths together.
+            const cwd = cwd: {
+                surface.render_state.mutex.lock();
+                defer surface.render_state.mutex.unlock();
+                break :cwd surface.dupeCurrentCwd(allocator);
+            };
+            break :blk try resolveLocalPreviewPath(allocator, cwd, eff);
+        },
     };
 }
 

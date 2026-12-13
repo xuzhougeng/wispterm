@@ -81,6 +81,11 @@ const text_file_suffixes = &.{
     ".h",
     ".cpp",
     ".zig",
+    ".kt",
+    ".kts",
+    ".java",
+    ".swift",
+    ".ps1",
     ".py",
     ".js",
     ".ts",
@@ -481,6 +486,11 @@ test "detect preview kind" {
     try std.testing.expectEqual(Kind.text, detectKind("main.h").?);
     try std.testing.expectEqual(Kind.text, detectKind("main.cpp").?);
     try std.testing.expectEqual(Kind.text, detectKind("main.zig").?);
+    try std.testing.expectEqual(Kind.text, detectKind("android/app/src/androidTest/kotlin/SigningTest.kt").?);
+    try std.testing.expectEqual(Kind.text, detectKind("build.gradle.KTS").?);
+    try std.testing.expectEqual(Kind.text, detectKind("Main.java").?);
+    try std.testing.expectEqual(Kind.text, detectKind("ReadingList.swift").?);
+    try std.testing.expectEqual(Kind.text, detectKind("profile.PS1").?);
     try std.testing.expectEqual(Kind.text, detectKind("script.py").?);
     try std.testing.expectEqual(Kind.text, detectKind("app.js").?);
     try std.testing.expectEqual(Kind.text, detectKind("app.ts").?);

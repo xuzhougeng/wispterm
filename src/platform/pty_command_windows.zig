@@ -605,6 +605,47 @@ fn allocTerminalEnvironmentBlock(
     return env_block;
 }
 
+// PowerShell's Set-Location changes the runspace, not the Win32 process cwd.
+// Report its real filesystem location via Windows Terminal's OSC 9;9. PowerShell
+// 7 exposes a location event, so the user's prompt (including oh-my-posh) and
+// any existing event handler can keep running as configured. Windows PowerShell
+// 5.1 has no such event; call the original prompt before emitting the report.
+const report_location =
+    "if ($PWD.Provider.Name -eq 'FileSystem') { [Console]::Write([char]27+']9;9;'+$PWD.ProviderPath+[char]7) }";
+const powershell_integration =
+    " -Command \"" ++
+    "if ($PSVersionTable.PSVersion.Major -ge 7) { & { " ++
+    "$report = { " ++ report_location ++ " }; " ++
+    "$ic = $ExecutionContext.SessionState.InvokeCommand; " ++
+    "$ic.LocationChangedAction = [Delegate]::Combine($ic.LocationChangedAction, " ++
+    "[System.EventHandler[System.Management.Automation.LocationChangedEventArgs]]$report); & $report " ++
+    "} } else { $global:__WispTermPrompt = $function:prompt; " ++
+    "function global:prompt { $result = & $global:__WispTermPrompt; " ++ report_location ++ "; $result } }\"";
+
+/// Only augment plain interactive PowerShell launches. In particular never
+/// append script text to -Command, -File, encoded commands, or arbitrary args.
+fn shellIntegrationSuffix(command: CommandLine) ![]const u16 {
+    var args = try std.process.Args.Iterator.Windows.init(std.heap.page_allocator, command);
+    defer args.deinit();
+    const exe = std.fs.path.basenameWindows(args.next() orelse return &.{});
+    if (!std.ascii.eqlIgnoreCase(exe, "pwsh.exe") and !std.ascii.eqlIgnoreCase(exe, "pwsh") and
+        !std.ascii.eqlIgnoreCase(exe, "powershell.exe") and !std.ascii.eqlIgnoreCase(exe, "powershell")) return &.{};
+    var no_exit = false;
+    while (args.next()) |arg| {
+        if (std.ascii.eqlIgnoreCase(arg, "-NoExit")) {
+            no_exit = true;
+        } else if (!std.ascii.eqlIgnoreCase(arg, "-NoLogo") and !std.ascii.eqlIgnoreCase(arg, "-NoProfile")) {
+            return &.{};
+        }
+    }
+    const prefix = " -NoExit";
+    const suffix = comptime blk: {
+        @setEvalBranchQuota(20_000);
+        break :blk std.unicode.utf8ToUtf16LeStringLiteral(prefix ++ powershell_integration);
+    };
+    return if (no_exit) suffix[prefix.len..] else suffix;
+}
+
 pub const Command = struct {
     pub const Exit = union(enum) {
         exited: u32,
@@ -663,14 +704,11 @@ pub const Command = struct {
         };
         startup_info.StartupInfo.cb = @sizeOf(STARTUPINFOEXW);
 
-        // CreateProcessW may modify the command buffer, so pass a mutable copy.
-        var cmd_len: usize = 0;
-        while (command[cmd_len] != 0) : (cmd_len += 1) {}
-        cmd_len += 1;
-
-        const cmd_buf = std.heap.page_allocator.alloc(u16, cmd_len) catch return error.OutOfMemory;
+        // Keep the configured command unchanged for environment selection and
+        // reconnect. CreateProcessW gets its own mutable, terminated copy.
+        const suffix = try shellIntegrationSuffix(command);
+        const cmd_buf = try std.mem.concatWithSentinel(std.heap.page_allocator, u16, &.{ command, suffix }, 0);
         defer std.heap.page_allocator.free(cmd_buf);
-        @memcpy(cmd_buf, command[0..cmd_len]);
 
         var env_map: ?std.process.Environ.Map = null;
         defer if (env_map) |*map| map.deinit();
@@ -746,7 +784,7 @@ pub const Command = struct {
         _ = winapi.TerminateProcess(self.process, 1);
     }
 
-    /// No POSIX-style pid cwd query on Windows (local preview uses OSC 7).
+    /// No POSIX-style pid cwd query on Windows (local preview uses shell reports).
     pub fn cwdQueryId(self: *const Command) ?i32 {
         _ = self;
         return null;
@@ -795,6 +833,36 @@ pub fn friendlyShellTitle(title: []const u8) []const u8 {
     if (std.mem.eql(u8, lower, "wsl")) return "WSL";
 
     return title;
+}
+
+test "Windows cwd integration is limited to interactive PowerShell launches" {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    const allocator = std.testing.allocator;
+    for ([_][]const u8{ "pwsh.exe", "powershell", "PWSH -NoLogo -NoProfile", "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -nologo" }) |line| {
+        const cmd = try allocCommandLineFromUtf8(allocator, line);
+        defer freeCommandLine(allocator, cmd);
+        const suffix = try shellIntegrationSuffix(cmd);
+        try std.testing.expect(std.mem.startsWith(u16, suffix, wide(" -NoExit -Command ")));
+        try std.testing.expect(std.mem.indexOf(u16, suffix, wide("]9;9;")) != null);
+    }
+    try std.testing.expect(std.mem.startsWith(u16, try shellIntegrationSuffix(wide("pwsh -NoExit")), wide(" -Command ")));
+    for ([_][]const u8{
+        "cmd.exe",
+        "wsl.exe ~",
+        "ssh.exe host",
+        "notpwsh.exe",
+        "cmd.exe /c pwsh.exe",
+        "pwsh -File job.ps1",
+        "powershell -NonInteractive",
+        "pwsh -EncodedCommand abc",
+        "pwsh -NoExit -Command echo test",
+        "pwsh.exe script.ps1",
+        "pwsh.exe -c cd",
+    }) |line| {
+        const cmd = try allocCommandLineFromUtf8(allocator, line);
+        defer freeCommandLine(allocator, cmd);
+        try std.testing.expectEqual(@as(usize, 0), (try shellIntegrationSuffix(cmd)).len);
+    }
 }
 
 test "WSL client cleanup matches the launched executable only" {
