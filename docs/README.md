@@ -1,81 +1,43 @@
-# WispTerm docs site
+# WispTerm documentation
 
-This folder is the source for the WispTerm GitHub Pages site.
+[Download WispTerm](https://github.com/xuzhougeng/wispterm/releases/latest) · [中文图文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [FAQ](faq.md) · [Known issues](../KNOWN_ISSUES.md)
 
-## Files
+## Using WispTerm
 
-- `index.html` — landing page (hero, features, install, config, shortcuts).
-- `tutorial.zh.html` / `tutorial.css` — Chinese step-by-step guide to creating and editing LLM providers, AI setup, Codex/Kimi/xAI/OpenCode Go subscriptions, SSH, conversations, memory, forwarding, files, skills, and workspace basics.
-- `theme.js` — shared light/dark theme toggle; follows the OS until the reader chooses a theme, persists that choice, and synchronizes open pages.
-- `assets/tutorial/` — real Windows demonstration screenshots and macOS LLM configuration screenshots; see the capture notes in that folder.
-- `ai.html` / `ai.zh.html` — DeepSeek-first Copilot workflow pages.
-- `use-cases.html` / `use-cases.zh.html` — practical Copilot use cases such as SSH profile setup.
-- `themes.html` — built-in theme gallery.
-- `configuration.md` — desktop app config reference.
-- `file-explorer.md` — File Explorer, preview panel, browser panel, and SSH cwd notes.
-- `ai-agent.md` — desktop Copilot, Agent skills, and Markdown export workflow notes.
-- `sync.md` — encrypted WebDAV / synced-folder sync of passwords, agent history, SSH hosts and AI profiles.
-- `media.md` — background images, shaders, and Kitty Graphics helper scripts.
-- `development.md` — build, architecture, packaging, and GitHub release notes.
-- `faq.md` — desktop and remote FAQ entries that are too detailed for the root README.
-- `../ROADMAP.md` — future desktop/platform work.
-- `../KNOWN_ISSUES.md` — current defects and platform limitations.
-- `style.css` — Poimandres-inspired dark styling.
-- `assets/wispterm.png` — logo (mirrored from repo `assets/wispterm.png`).
-- `assets/favicon.ico` — favicon (mirrored from repo `assets/wispterm.ico`).
-- `assets/feishu/` — Feishu/Lark setup screenshots used by the AI docs.
-- `.nojekyll` — disables Jekyll so the raw HTML/CSS is served as-is.
+| Task | Start here |
+| --- | --- |
+| Configure a terminal | [Configuration and keybindings](configuration.md) · [Tabs, splits and panels](tabs-panels.md) |
+| Inspect files and output | [File explorer and previews](file-explorer.md) · [Images, PDFs and shaders](media.md) |
+| Work across computers | [SSH forwarding](port-forwarding.md) · [Encrypted sync](sync.md) · [Remote console](../remote/README.md) |
+| Connect a model | [Copilot, skills and transcripts](ai-agent.md) · [Magpie](magpie.md) |
+| Automate a workspace | [wisptermctl](agent-control.md) · [Claude Code and Codex hooks](agent-control.md#claude-code-and-codex-integration) · [Program Resume](agent-control.md#program-resume) |
+| Set up or troubleshoot Windows | [Explorer context menu](windows-context-menu.md) · [Diagnostic build](windows-debug-build.md) |
 
-## Enable GitHub Pages
+Example files for local configuration include [agent access rules](agent-access.local.example) and [MCP servers](mcp.json.example).
 
-The site is deployed by `.github/workflows/pages.yml` — a static-file workflow
-using `actions/upload-pages-artifact` + `actions/deploy-pages` that bypasses
-Jekyll entirely.
+## Developing WispTerm
 
-In the GitHub repo settings:
+Start with [building, testing and packaging](development.md). For changes that cross the terminal and native window boundary, read the [host contract](architecture.md) and [architecture diagram](assets/wispterm-architecture.svg).
 
-1. **Settings → Pages → Build and deployment**
-2. **Source:** *GitHub Actions* (not "Deploy from a branch" — that route runs
-   Jekyll and breaks on the Primer theme's missing `assets/css/style.scss`.)
-3. Push to `main`; the workflow runs whenever `docs/**` changes.
+- **Code organization** — [Source layout](source-layout.md) · [Decoupling guide](decoupling-guide.md) · [Roadmap](../ROADMAP.md)
+- **Windows graphics** — [D3D11 migration history](platform/windows/native-d3d11-roadmap.md) · [Default renderer criteria](platform/windows/native-d3d11-default-gate.md) · [Environment matrix](platform/windows/native-d3d11-environment-matrix.md)
+- **macOS** — [编译和调试排障](platform/macos/build-troubleshooting.md) · [AppKit 与 Metal 开发经验](platform/macos/ui-lessons.md)
+- **Integration protocols** — [飞书长连接协议笔记](protocols/feishu-longconn.md)
 
-The site publishes at `https://<user>.github.io/wispterm/`. Do not add a
-`CNAME` here when `wispterm.cc-remote.app` is served by the Cloudflare Worker
-version below.
+## Website
 
-## Local preview
+[Site maintenance](site-maintenance.md) covers local preview, GitHub Pages, the Cloudflare Worker and download mirrors.
 
-Any static server works:
+| Source | Purpose |
+| --- | --- |
+| [English](index.html) · [中文](zh.html) · [Tutorial](tutorial.zh.html) | Landing pages and walkthrough |
+| [Copilot](ai.html) · [中文](ai.zh.html) · [Use cases](use-cases.html) · [中文案例](use-cases.zh.html) | Model setup and examples |
+| [Theme gallery](themes.html) · [Shared styles](style.css) · [Theme switcher](theme.js) | Appearance and navigation |
+| [Assets](assets/) · [Screenshot notes](assets/tutorial/README.md) | Artwork, diagrams and captures |
+| [Worker](src/) · [Build scripts](scripts/) · [Tests](test/) | Hosting and verification |
 
-```bash
-cd docs
-python3 -m http.server 8000
-# open http://localhost:8000
-```
+## Historical designs and plans
 
-## Cloudflare version with visitor stats
+The [v1.49.0 snapshot](https://github.com/xuzhougeng/wispterm/tree/v1.49.0/docs/superpowers) preserves the original [design specifications](https://github.com/xuzhougeng/wispterm/tree/v1.49.0/docs/superpowers/specs), [implementation plans](https://github.com/xuzhougeng/wispterm/tree/v1.49.0/docs/superpowers/plans) and handoff notes for tmux and WeChat. They describe work at the time it was planned. Check the guides above for current behavior.
 
-The GitHub Pages version is intentionally plain static HTML and does not load
-visitor stats. To deploy the fuller Cloudflare version, copy the example config
-and deploy from this folder:
-
-```bash
-cp wrangler.toml.example wrangler.toml
-npm run deploy
-```
-
-The deploy script copies the public static docs into `dist-cloudflare/`, then
-Wrangler uploads that directory. The Cloudflare Worker injects the footer stats
-only for Cloudflare HTML responses and stores site-wide totals in one Durable
-Object. The browser keeps a random visitor ID in `localStorage`; no IP address
-is stored by the app. The committed Worker custom domain is
-`wispterm.cc-remote.app`; remove any existing DNS record for that hostname before
-deploying so Wrangler can create and bind the Worker custom domain.
-
-Latest release downloads are served from the same Worker at
-`/downloads/latest/*` and backed by the `wispterm-downloads` R2 bucket. The
-weekly `.github/workflows/docs-downloads-r2-sync.yml` workflow mirrors only the
-latest GitHub release into stable R2 object names; older versions remain on
-GitHub Releases. Configure `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`
-repository secrets, and create the `wispterm-downloads` R2 bucket, before
-running that workflow.
+To read an archived file without changing your checkout, use `git show v1.49.0:docs/superpowers/tmux-resume.md`.

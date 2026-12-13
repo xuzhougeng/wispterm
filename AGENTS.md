@@ -197,7 +197,9 @@ docs/                        # Static website and generated/project documentatio
 ├── zh.html
 ├── style.css
 ├── assets/
-└── superpowers/             # Approved design specs and implementation plans
+├── README.md                # Guide index and historical design archive
+├── platform/                # Windows and macOS engineering notes
+└── protocols/               # Implementation references for integrations
 
 plans/                       # Project planning notes and historical implementation plans
 release-notes/               # Versioned release notes
