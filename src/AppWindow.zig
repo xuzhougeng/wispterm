@@ -677,13 +677,17 @@ test "AppWindow: skill center tool manifest toggle preserves extra fields" {
     try std.testing.expect(enabled_value.bool);
 }
 
+/// Restore exactly the pre-test state, including a partial invalidation.
+pub fn restoreFrameStateForTest(force_rebuild: bool, cells_valid: bool) void {
+    if (!@import("builtin").is_test) @compileError("only tests restore frame state");
+    markFrameClean();
+    applyUiEffect(.{ .needs_rebuild = force_rebuild, .cells_invalid = !cells_valid });
+}
+
 test "AppWindow: applyUiEffect maps repaint to dirty globals" {
     const previous_force_rebuild = g_force_rebuild;
     const previous_cells_valid = g_cells_valid;
-    defer {
-        g_force_rebuild = previous_force_rebuild;
-        g_cells_valid = previous_cells_valid;
-    }
+    defer restoreFrameStateForTest(previous_force_rebuild, previous_cells_valid);
 
     markFrameClean();
     applyUiEffect(UiEffect.repaint);
@@ -695,10 +699,7 @@ test "AppWindow: applyUiEffect maps repaint to dirty globals" {
 test "AppWindow: applyUiEffect none leaves dirty globals unchanged" {
     const previous_force_rebuild = g_force_rebuild;
     const previous_cells_valid = g_cells_valid;
-    defer {
-        g_force_rebuild = previous_force_rebuild;
-        g_cells_valid = previous_cells_valid;
-    }
+    defer restoreFrameStateForTest(previous_force_rebuild, previous_cells_valid);
 
     markFrameClean();
     applyUiEffect(UiEffect.none);
@@ -731,8 +732,7 @@ test "AppWindow: skill center import picker allows empty library and blocks tool
         tab.g_tabs = previous_tabs;
         tab.g_tab_count = previous_count;
         active_tab_state.g_active_tab = previous_active;
-        g_force_rebuild = previous_force_rebuild;
-        g_cells_valid = previous_cells_valid;
+        restoreFrameStateForTest(previous_force_rebuild, previous_cells_valid);
     }
 
     g_allocator = allocator;
@@ -817,8 +817,7 @@ test "AppWindow: skill center tool toggle failure uses toggle status" {
         tab.g_tabs = previous_tabs;
         tab.g_tab_count = previous_count;
         active_tab_state.g_active_tab = previous_active;
-        g_force_rebuild = previous_force_rebuild;
-        g_cells_valid = previous_cells_valid;
+        restoreFrameStateForTest(previous_force_rebuild, previous_cells_valid);
     }
 
     g_allocator = allocator;
@@ -3935,7 +3934,23 @@ pub fn aiHistoryAttachSelectedToCopilot() bool {
     if (context.truncated) {
         return showAiHistoryActionToast("Attached AI History to Copilot; truncated");
     }
-    return showAiHistoryActionToast("Attached AI History to Copilot");
+    return contextCardAdded();
+}
+
+/// The card itself confirms the attachment. Only warn on truncation or failure.
+fn contextCardAdded() bool {
+    markUiDirty();
+    return true;
+}
+
+test "AppWindow: attaching a complete context card requests a repaint" {
+    const previous_force_rebuild = g_force_rebuild;
+    const previous_cells_valid = g_cells_valid;
+    defer restoreFrameStateForTest(previous_force_rebuild, previous_cells_valid);
+
+    markFrameClean();
+    try std.testing.expect(contextCardAdded());
+    try std.testing.expect(g_force_rebuild and !g_cells_valid);
 }
 
 fn showSendToChatToast(message: []const u8) bool {
@@ -4008,10 +4023,7 @@ pub fn sendSelectionToCopilot() bool {
         else
             "Sent recent output to Copilot; truncated");
     }
-    return showSendToChatToast(if (from_selection)
-        "Sent selection to Copilot"
-    else
-        "Sent recent output to Copilot");
+    return contextCardAdded();
 }
 
 fn activeMarkdownExportSession() ?*ai_chat.Session {
