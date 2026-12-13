@@ -57,7 +57,7 @@ static _Thread_local unsigned int wispterm_metal_next_buffer = 1;
 // Buffer.sync), minus their triple-buffer reuse: an arena is written only
 // while it is current, and frame_end seals it after commit by dropping this
 // reference. Bytes already encoded are therefore never overwritten (the
-// deferred-read hazard in docs/macos-ui-lessons.md), and no fence is needed.
+// deferred-read hazard in docs/platform/macos/ui-lessons.md), and no fence is needed.
 // Each slot retains the arena it points into, and the command buffer retains
 // it until the GPU finishes, so a sealed arena dies once both let go.
 #define WISPTERM_METAL_ARENA_MIN ((size_t)64 * 1024)

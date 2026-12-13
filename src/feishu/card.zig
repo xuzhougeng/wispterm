@@ -1,5 +1,5 @@
 //! 飞书 CardKit 流式卡片 JSON 2.0 构造 — 纯函数，无网络，无 I/O。
-//! 上游文档: docs/superpowers/specs/feishu-longconn-protocol-notes.md §8 §9
+//! 上游文档: docs/protocols/feishu-longconn.md §8 §9
 
 const std = @import("std");
 

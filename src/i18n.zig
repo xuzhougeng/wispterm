@@ -1,5 +1,5 @@
 //! UI 文案国际化（i18n）核心：扁平字段目录 + 当前语言。
-//! 设计见 docs/superpowers/specs/2026-06-01-i18n-infrastructure-design.md
+//! 设计见 https://github.com/xuzhougeng/wispterm/blob/v1.49.0/docs/superpowers/specs/2026-06-01-i18n-infrastructure-design.md
 const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");

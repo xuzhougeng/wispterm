@@ -71,7 +71,7 @@ Open a remote service in the embedded browser through an [SSH tunnel](docs/port-
 
 ## Documentation
 
-[中文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [Configuration](docs/configuration.md) · [Media](docs/media.md) · [AI profiles](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH forwarding](docs/port-forwarding.md) · [FAQ](docs/faq.md) · [Development](docs/development.md)
+[**All guides**](docs/README.md) · [中文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [Configuration](docs/configuration.md) · [Media](docs/media.md) · [AI profiles](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH forwarding](docs/port-forwarding.md) · [FAQ](docs/faq.md) · [Development](docs/development.md)
 
 ## Keyboard shortcuts
 
