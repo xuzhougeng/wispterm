@@ -1,8 +1,8 @@
 # E03 发布信息 · 跟练版
 
-- **B 站**　[BV1LZUNzUEEX](https://www.bilibili.com/video/BV1LZUNzUEEX/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1LZUNzUEEX](https://www.bilibili.com/video/BV1LZUNzUEEX/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 03 服务器上的图怎么预览、下载和回传
-- **时长**　播放器 05:43 · 本地成片 05:42（四舍五入）
+- **时长**　播放器 05:14 · 本地成片 05:13（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　一张图 / 两种点法（本地 e03-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 同一个文件，两种点法
-00:29 让文件面板跟着目录走
-01:57 服务器上还没有练习项目
-02:38 预览 PNG 与 PDF
-03:35 下载一张组会要用的图
-04:10 反向练习与核对
+00:25 让文件面板跟着目录走
+01:39 服务器上还没有练习项目
+02:14 预览 PNG 与 PDF
+03:02 下载一张组会要用的图
+03:32 反向练习与核对
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

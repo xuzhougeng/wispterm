@@ -1,8 +1,8 @@
 # E07 发布信息 · 跟练版
 
-- **B 站**　[BV1ioUNzJEhe](https://www.bilibili.com/video/BV1ioUNzJEhe/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1ioUNzJEhe](https://www.bilibili.com/video/BV1ioUNzJEhe/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 07 配好终端 AI，发出第一个问题
-- **时长**　播放器 05:49 · 本地成片 05:48（四舍五入）
+- **时长**　播放器 05:22 · 本地成片 05:21（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　配好 AI / 先问这一句（本地 e07-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 先看一次成功的回复
-00:29 先把三个字段分清
-01:32 路线一，快速配置
-02:16 路线二，自己填写接口
-03:18 发一个不需要文件的问题
-04:41 报错时先改哪一项
+00:24 先把三个字段分清
+01:18 路线一，快速配置
+01:55 路线二，自己填写接口
+02:48 发一个不需要文件的问题
+03:59 报错时先改哪一项
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

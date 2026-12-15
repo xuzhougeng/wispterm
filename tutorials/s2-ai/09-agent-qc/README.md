@@ -3,7 +3,7 @@
 > **这一期解决什么**：知道要统计每个样本的质量，但一条命令都写不出来。
 > **学完能做到**：用一句话把任务交给 Agent，看懂它每一步要做什么，该允许的允许、该拒绝的拒绝，最后拿到结果文件。
 > **需要准备**：E07 里配好的 AI（配置里"智能体"为 `true`）；练习项目 `rnaseq-demo`。
-> **视频**　[第 9 期 · 05:47](https://www.bilibili.com/video/BV1ecUKz2EkV/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 9 期 · 05:20](https://www.bilibili.com/video/BV1ecUKz2EkV/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 

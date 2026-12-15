@@ -1,6 +1,6 @@
 # T02 投稿资料
 
-- **视频**　[BV179UNzHE8j](https://www.bilibili.com/video/BV179UNzHE8j/) · B 站 05:50 · 本地 05:50
+- **视频**　[BV179UNzHE8j](https://www.bilibili.com/video/BV179UNzHE8j/) · B 站 05:20 · 本地 05:20
 - **合集**　[wispterm实用技巧](https://space.bilibili.com/249108235/lists/8423637?type=season)
 - **设置**　科技数码 · 含 AI 生成内容（MiniMax 普通话合成旁白）
 - **封面**　关错分屏 / 怎么救回来
@@ -17,10 +17,10 @@
 使用界面局部或操作示意，旁白由 AI 合成。
 
 00:00 找回右边那个终端
-00:34 两份标记分清焦点
-02:21 关闭之前做个预测
-03:24 撤销之后逐项检查
-04:46 想明天接着用这套布局
+00:29 两份标记分清焦点
+02:00 关闭之前做个预测
+02:55 撤销之后逐项检查
+04:04 想明天接着用这套布局
 
 左边输入 echo LEFT，右边依次输入 cd ..、pwd 和 echo RIGHT。只关闭空闲的右面板。在同一窗口按 Ctrl+Shift+U，Mac 用 Cmd+Shift+U，再核对目录与旧输出。
 

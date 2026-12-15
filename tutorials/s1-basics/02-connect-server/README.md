@@ -3,7 +3,7 @@
 > **这一期解决什么**：主机、用户名、端口、密钥分不清，每次登录都要翻师兄的笔记。
 > **学完能做到**：把服务器存成一个 SSH 配置，以后在列表里选中按回车就能登录，还能随时看到网络延迟。
 > **需要准备**：WispTerm；服务器地址、用户名、端口，以及获准使用的认证方式。私钥只由你本人保管。
-> **视频**　[第 2 期 · 05:41](https://www.bilibili.com/video/BV1iZUNzUEMZ/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 2 期 · 05:13](https://www.bilibili.com/video/BV1iZUNzUEMZ/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。演示用的是作者课题组的一台 Ubuntu 服务器，你的服务器地址、用户名和提示符样式会不一样。
 

@@ -2,7 +2,7 @@
 
 - **B 站**　[BV18sUAzYEJt](https://www.bilibili.com/video/BV18sUAzYEJt/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 01 从安装到点开第一张火山图
-- **时长**　播放器 06:25 · 本地成片 06:24（四舍五入）
+- **时长**　播放器 05:25 · 本地成片 05:24（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　点一下路径 / 就能看火山图（本地 e01-cover.jpg）
 
@@ -19,12 +19,12 @@ WispTerm 生信入门 · 第 1 期
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 点开你的第一张火山图
-00:25 安装和放好练习目录
-01:48 四行读懂一条记录
-02:45 找功能与新建会话
-03:42 对照火山图和差异表
-04:44 不敲命令再找一遍
-05:56 回顾与下期预告
+00:21 安装和放好练习目录
+01:31 四行读懂一条记录
+02:19 找功能与新建会话
+03:06 对照火山图和差异表
+03:58 不敲命令再找一遍
+05:00 回顾与下期预告
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

@@ -1,8 +1,8 @@
 # E04 发布信息 · 跟练版
 
-- **B 站**　[BV1joUNzJEG3](https://www.bilibili.com/video/BV1joUNzJEG3/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1joUNzJEG3](https://www.bilibili.com/video/BV1joUNzJEG3/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 04 用 tmux 验证断线后任务还在跑
-- **时长**　播放器 05:47 · 本地成片 05:46（四舍五入）
+- **时长**　播放器 05:17 · 本地成片 05:17（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　断线之后 / 任务还在跑吗（本地 e04-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 用两行时间戳证明任务在跑
-00:29 先检查服务器上的 tmux
-01:30 从正确的入口开始
-02:13 运行一个三分钟的计数器
-02:53 离开客户端和关闭面板的区别
-04:24 接回空窗口时怎么查
+00:24 先检查服务器上的 tmux
+01:16 从正确的入口开始
+02:15 运行一个三分钟的计数器
+02:49 离开客户端和关闭面板的区别
+04:07 接回空窗口时怎么查
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

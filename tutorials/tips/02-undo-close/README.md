@@ -9,10 +9,10 @@
 ## 跟练步骤
 
 - [00:00　找回右边那个终端](https://www.bilibili.com/video/BV179UNzHE8j/?t=0)
-- [00:34　两份标记分清焦点](https://www.bilibili.com/video/BV179UNzHE8j/?t=34)
-- [02:21　关闭之前做个预测](https://www.bilibili.com/video/BV179UNzHE8j/?t=141)
-- [03:24　撤销之后逐项检查](https://www.bilibili.com/video/BV179UNzHE8j/?t=204)
-- [04:46　想明天接着用这套布局](https://www.bilibili.com/video/BV179UNzHE8j/?t=286)
+- [00:29　两份标记分清焦点](https://www.bilibili.com/video/BV179UNzHE8j/?t=29)
+- [02:00　关闭之前做个预测](https://www.bilibili.com/video/BV179UNzHE8j/?t=120)
+- [02:55　撤销之后逐项检查](https://www.bilibili.com/video/BV179UNzHE8j/?t=175)
+- [04:04　想明天接着用这套布局](https://www.bilibili.com/video/BV179UNzHE8j/?t=244)
 
 ## 随手练
 

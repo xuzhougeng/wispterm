@@ -3,7 +3,7 @@
 > **这一期解决什么**：想在终端里用 AI，但 API、Base URL、模型 ID 都是什么，一头雾水。
 > **学完能做到**：给 WispTerm 配好一个模型服务，打开副驾问出第一个问题，知道怎么换模型。
 > **需要准备**：一个模型服务的 API Key（DeepSeek、MiniMax 等），账号里有余额。
-> **视频**　[第 7 期 · 05:49](https://www.bilibili.com/video/BV1ioUNzJEhe/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 7 期 · 05:22](https://www.bilibili.com/video/BV1ioUNzJEhe/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 

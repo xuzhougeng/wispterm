@@ -3,7 +3,7 @@
 > **这一期解决什么**：在服务器上画了一张图，要先下载到本地才能看；传个数据还得另开一个 Xftp。
 > **学完能做到**：在服务器上直接预览图片、PDF 和表格，点一下就下载，选个文件夹就上传。
 > **需要准备**：E02 里保存好的 SSH 配置；本机的 `rnaseq-demo` 副本和服务器上可写的练习目录。
-> **视频**　[第 3 期 · 05:43](https://www.bilibili.com/video/BV1LZUNzUEEX/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 3 期 · 05:14](https://www.bilibili.com/video/BV1LZUNzUEEX/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。下面的操作都要从 **新建会话 → SSH** 里保存的配置登录；在本机终端里手动敲 `ssh` 登录的会话，用不了远程文件功能。
 

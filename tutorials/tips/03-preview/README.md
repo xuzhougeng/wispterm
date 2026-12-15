@@ -9,11 +9,11 @@
 ## 跟练步骤
 
 - [00:00　这份周报还差多少](https://www.bilibili.com/video/BV1B9UNzHETA/?t=0)
-- [00:35　三份可以手打的小文件](https://www.bilibili.com/video/BV1B9UNzHETA/?t=35)
-- [01:54　找到本机的文件浏览器](https://www.bilibili.com/video/BV1B9UNzHETA/?t=114)
-- [03:16　第三个文件开在哪里](https://www.bilibili.com/video/BV1B9UNzHETA/?t=196)
-- [04:18　用路径打开和编辑](https://www.bilibili.com/video/BV1B9UNzHETA/?t=258)
-- [05:23　只关闭想关的那一块](https://www.bilibili.com/video/BV1B9UNzHETA/?t=323)
+- [00:30　三份可以手打的小文件](https://www.bilibili.com/video/BV1B9UNzHETA/?t=30)
+- [01:38　找到本机的文件浏览器](https://www.bilibili.com/video/BV1B9UNzHETA/?t=98)
+- [02:47　第三个文件开在哪里](https://www.bilibili.com/video/BV1B9UNzHETA/?t=167)
+- [03:41　用路径打开和编辑](https://www.bilibili.com/video/BV1B9UNzHETA/?t=221)
+- [04:35　只关闭想关的那一块](https://www.bilibili.com/video/BV1B9UNzHETA/?t=275)
 
 ## 随手练
 

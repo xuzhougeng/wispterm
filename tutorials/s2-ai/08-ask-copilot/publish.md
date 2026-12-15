@@ -1,8 +1,8 @@
 # E08 发布信息 · 跟练版
 
-- **B 站**　[BV1VcUKz2EoF](https://www.bilibili.com/video/BV1VcUKz2EoF/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1VcUKz2EoF](https://www.bilibili.com/video/BV1VcUKz2EoF/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 08 看不懂 R 报错？选中两行问副驾
-- **时长**　播放器 05:31 · 本地成片 05:31（四舍五入）
+- **时长**　播放器 05:21 · 本地成片 05:20（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　报错别全贴 / 先选这两行（本地 e08-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 别只复制最后一行
-00:27 三种输出走三条路
-01:27 检查准备发送的内容
-02:26 把问题问到能检查
-03:50 侧栏里追问一次
-05:03 回顾与下期预告
+00:22 三种输出走三条路
+01:14 检查准备发送的内容
+02:04 把问题问到能检查
+03:15 侧栏里追问一次
+04:18 回顾与下期预告
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

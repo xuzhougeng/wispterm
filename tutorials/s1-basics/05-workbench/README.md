@@ -3,7 +3,7 @@
 > **这一期解决什么**：一个窗口看脚本、一个窗口跑命令、一个窗口盯进度，来回切换找不到地方。
 > **学完能做到**：在一个标签页里分出三个面板，按需要调整布局和主题，把这套布局存成 Recipe，下次一键恢复。
 > **需要准备**：WispTerm 和演示项目 `rnaseq-demo`（见 [E01](../01-first-look/)）。不需要服务器和 AI。
-> **视频**　[第 5 期 · 06:16](https://www.bilibili.com/video/BV1joUNzJEwY/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 5 期 · 05:18](https://www.bilibili.com/video/BV1joUNzJEwY/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。下面每个操作都可以在命令中心（`Ctrl+Shift+P`，macOS：`Cmd+Shift+P`）里输入名字找到，记不住快捷键也没关系。
 

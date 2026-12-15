@@ -9,10 +9,10 @@
 ## 跟练步骤
 
 - [00:00　先挑出这句话里的错](https://www.bilibili.com/video/BV179UNzHE5y/?t=0)
-- [00:32　准备三行公开材料](https://www.bilibili.com/video/BV179UNzHE5y/?t=32)
-- [01:36　选中后看摘要卡片](https://www.bilibili.com/video/BV179UNzHE5y/?t=96)
-- [02:37　把要求写到能核对](https://www.bilibili.com/video/BV179UNzHE5y/?t=157)
-- [04:30　保存一份能读的记录](https://www.bilibili.com/video/BV179UNzHE5y/?t=270)
+- [00:27　准备三行公开材料](https://www.bilibili.com/video/BV179UNzHE5y/?t=27)
+- [01:23　选中后看摘要卡片](https://www.bilibili.com/video/BV179UNzHE5y/?t=83)
+- [02:14　把要求写到能核对](https://www.bilibili.com/video/BV179UNzHE5y/?t=134)
+- [03:51　保存一份能读的记录](https://www.bilibili.com/video/BV179UNzHE5y/?t=231)
 
 ## 随手练
 

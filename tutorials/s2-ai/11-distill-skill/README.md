@@ -3,7 +3,7 @@
 > **这一期解决什么**：同样的分析换一批样本，又要从头跟 AI 说一遍、再走一遍弯路。
 > **学完能做到**：用 `/沉淀` 把一次成功的对话整理成一个技能，以后一句话就能复用。
 > **需要准备**：E07 里配好的 AI；一段刚做完、值得复用的对话（演示用的是 E09 的质控对话）。
-> **视频**　[第 11 期 · 05:53](https://www.bilibili.com/video/BV1VcUKz1EQj/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 11 期 · 05:21](https://www.bilibili.com/video/BV1VcUKz1EQj/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 ## 1. 什么是技能
 

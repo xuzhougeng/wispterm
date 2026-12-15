@@ -9,10 +9,10 @@
 ## 跟练步骤
 
 - [00:00　三个看起来很像的入口](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=0)
-- [00:53　找正在等你的那个窗口](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=53)
-- [01:56　找外部助手留下的历史](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=116)
-- [03:21　想继续，还是只想带走一份记录](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=201)
-- [05:25　内置副驾要去哪里找](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=325)
+- [00:45　找正在等你的那个窗口](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=45)
+- [01:39　找外部助手留下的历史](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=99)
+- [02:52　想继续，还是只想带走一份记录](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=172)
+- [04:38　内置副驾要去哪里找](https://www.bilibili.com/video/BV1E9UNzHEV6/?t=278)
 
 ## 随手练
 

@@ -3,7 +3,7 @@
 > **这一期解决什么**：想知道某个基因有没有人做过热胁迫，开浏览器、搜 PubMed、一篇篇点开看摘要。
 > **学完能做到**：在副驾里用一句话检索 PubMed，拿到带 PMID 的文献清单和一句话结论，再自己核对原文。
 > **需要准备**：E07 里配好的 AI；能访问 PubMed 的网络。
-> **视频**　[第 12 期 · 05:58](https://www.bilibili.com/video/BV15cUKz2EVB/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 12 期 · 05:26](https://www.bilibili.com/video/BV15cUKz2EVB/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 ## 1. 直接问
 

@@ -1,8 +1,8 @@
 # E12 发布信息 · 跟练版
 
-- **B 站**　[BV15cUKz2EVB](https://www.bilibili.com/video/BV15cUKz2EVB/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV15cUKz2EVB](https://www.bilibili.com/video/BV15cUKz2EVB/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 12 用 PubMed 核对论文编号
-- **时长**　播放器 05:58 · 本地成片 05:58（四舍五入）
+- **时长**　播放器 05:26 · 本地成片 05:25（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　AI 找的论文 / 编号对得上吗（本地 e12-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 从一张模拟图到两条真实记录
-00:27 把问题改成能检索的样子
-01:52 第一次核对，从 PMID 到题名
-02:57 第二次核对，看摘要支持什么
-04:24 结果不合适时如何追问
-05:28 第二季收尾
+00:23 把问题改成能检索的样子
+01:35 第一次核对，从 PMID 到题名
+02:30 第二次核对，看摘要支持什么
+03:44 结果不合适时如何追问
+04:38 第二季收尾
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

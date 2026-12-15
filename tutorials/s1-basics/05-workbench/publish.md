@@ -1,8 +1,8 @@
 # E05 发布信息 · 跟练版
 
-- **B 站**　[BV1joUNzJEwY](https://www.bilibili.com/video/BV1joUNzJEwY/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1joUNzJEwY](https://www.bilibili.com/video/BV1joUNzJEwY/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 05 把脚本、结果和进度摆在同一屏
-- **时长**　播放器 06:16 · 本地成片 06:16（四舍五入）
+- **时长**　播放器 05:18 · 本地成片 05:18（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　一个窗口 / 三块终端（本地 e05-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 一屏摆下三个终端
-00:28 标签页和面板各管什么
-01:12 先向右，再在右侧向下
-03:15 解决焦点和布局问题
-04:34 保存并找回工作区
-05:47 留一道两栏练习
+00:23 标签页和面板各管什么
+01:01 先向右，再在右侧向下
+02:44 解决焦点和布局问题
+03:51 保存并找回工作区
+04:54 留一道两栏练习
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

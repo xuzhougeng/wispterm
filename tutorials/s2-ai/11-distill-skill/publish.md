@@ -1,8 +1,8 @@
 # E11 发布信息 · 跟练版
 
-- **B 站**　[BV1VcUKz1EQj](https://www.bilibili.com/video/BV1VcUKz1EQj/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1VcUKz1EQj](https://www.bilibili.com/video/BV1VcUKz1EQj/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 11 把做过的流程存成可复用的技能
-- **时长**　播放器 05:53 · 本地成片 05:53（四舍五入）
+- **时长**　播放器 05:21 · 本地成片 05:21（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　做过一次 / 下次直接复用（本地 e11-cover.jpg）
 
@@ -18,12 +18,12 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 换个项目还能用吗
-00:32 选对整理的起点
-01:31 生成预览，先不落盘
-02:15 做一次换目录检查
-03:36 保存后去哪里找
-04:20 换一份副本，只看计划
-05:24 回顾与下期预告
+00:27 选对整理的起点
+01:17 生成预览，先不落盘
+01:53 做一次换目录检查
+03:04 保存后去哪里找
+03:40 换一份副本，只看计划
+04:33 回顾与下期预告
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

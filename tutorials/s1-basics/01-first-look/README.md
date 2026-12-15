@@ -3,7 +3,7 @@
 > **这一期解决什么**：第一次打开终端，面对一个黑窗口不知道从哪下手。
 > **学完能做到**：装好 WispTerm，知道三个常用入口在哪，在终端里点一下文件路径就能看到火山图和差异基因表。
 > **需要准备**：一台 Windows 或 macOS 电脑。不需要服务器，不需要 AI，不需要会命令行。
-> **视频**　[第 1 期 · 06:25](https://www.bilibili.com/video/BV18sUAzYEJt/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 1 期 · 05:25](https://www.bilibili.com/video/BV18sUAzYEJt/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。截图来自 macOS。Windows 请选 PowerShell 对应的命令。
 

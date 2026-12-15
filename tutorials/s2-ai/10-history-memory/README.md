@@ -3,7 +3,7 @@
 > **这一期解决什么**：上周怎么做的忘了；每开一次对话都要重新交代参考基因组在哪、结果放哪。
 > **学完能做到**：用 `/记住` 让 AI 长期记住项目约定，在记忆中心查看和管理；用对话中心找回以前的对话接着做。
 > **需要准备**：E07 里配好的 AI。
-> **视频**　[第 10 期 · 05:25](https://www.bilibili.com/video/BV15cUKzmEaF/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 10 期 · 05:15](https://www.bilibili.com/video/BV15cUKzmEaF/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 

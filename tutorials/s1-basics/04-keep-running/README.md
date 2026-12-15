@@ -3,7 +3,7 @@
 > **这一期解决什么**：笔记本断网后，怎么知道远程任务还在不在运行？
 > **学完能做到**：用 tmux 保留远程会话，从同一入口接回，并用时间戳核对进度。
 > **需要准备**：E02 里保存好的 SSH 配置；服务器上装了 tmux（先用 `tmux -V` 查看）。
-> **视频**　[第 4 期 · 05:47](https://www.bilibili.com/video/BV1joUNzJEG3/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 4 期 · 05:17](https://www.bilibili.com/video/BV1joUNzJEG3/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 

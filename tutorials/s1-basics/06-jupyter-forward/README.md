@@ -3,7 +3,7 @@
 > **这一期解决什么**：Jupyter 跑在服务器上，浏览器打开 `127.0.0.1:8888` 却什么都没有；"端口转发"听了好几遍还是不懂。
 > **学完能做到**：点一下 Jupyter 打印的地址就在 WispTerm 里打开；或者建一条固定的转发规则，用自己的浏览器访问。
 > **需要准备**：E02 里保存好的 SSH 配置；服务器上装好 JupyterLab（或 RStudio Server）。
-> **视频**　[第 6 期 · 05:54](https://www.bilibili.com/video/BV1joUNzJEUg/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 6 期 · 05:22](https://www.bilibili.com/video/BV1joUNzJEUg/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 

@@ -1,8 +1,8 @@
 # E09 发布信息 · 跟练版
 
-- **B 站**　[BV1ecUKz2EkV](https://www.bilibili.com/video/BV1ecUKz2EkV/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1ecUKz2EkV](https://www.bilibili.com/video/BV1ecUKz2EkV/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 09 让 Agent 统计样本，先审再写
-- **时长**　播放器 05:47 · 本地成片 05:47（四舍五入）
+- **时长**　播放器 05:20 · 本地成片 05:19（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　AI 要改文件 / 该按哪个键（本地 e09-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 这条请求你会同意吗
-00:30 从绝对路径写起
-01:57 逐条看工具请求
-03:36 写入之前和之后
-04:17 不靠同一份回答验收
-05:18 回顾与下期预告
+00:26 从绝对路径写起
+01:39 逐条看工具请求
+03:05 写入之前和之后
+03:39 不靠同一份回答验收
+04:32 回顾与下期预告
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

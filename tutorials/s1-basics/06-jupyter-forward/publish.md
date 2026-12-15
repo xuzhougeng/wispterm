@@ -1,8 +1,8 @@
 # E06 发布信息 · 跟练版
 
-- **B 站**　[BV1joUNzJEUg](https://www.bilibili.com/video/BV1joUNzJEUg/) · 独立投稿 · 2026-12-15（北京时间）
+- **B 站**　[BV1joUNzJEUg](https://www.bilibili.com/video/BV1joUNzJEUg/) · 原 BV 换稿 · 2026-12-15（北京时间）
 - **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 06 本机打开远程 JupyterLab
-- **时长**　播放器 05:54 · 本地成片 05:53（四舍五入）
+- **时长**　播放器 05:22 · 本地成片 05:22（四舍五入）
 - **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
 - **封面**　网页打不开？ / 分清两个端口（本地 e06-cover.jpg）
 
@@ -18,11 +18,11 @@
 演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
 00:00 同一个地址，为什么打不开
-00:51 在远程项目里启动服务
-01:57 临时使用，点开地址
-02:40 固定规则，区分两端
-04:23 换个端口考考自己
-05:24 收尾与第二季预告
+00:43 在远程项目里启动服务
+01:37 临时使用，点开地址
+02:14 固定规则，区分两端
+03:41 换个端口考考自己
+04:33 收尾与第二季预告
 
 练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
 下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest

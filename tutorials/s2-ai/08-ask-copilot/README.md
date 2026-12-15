@@ -3,7 +3,7 @@
 > **这一期解决什么**：conda 装不上、R 包报错，复制到网页里再问一遍，来回切换还容易漏信息。
 > **学完能做到**：在终端里选中报错，一步发给 AI，让它结合报错解释原因、给出解决办法。
 > **需要准备**：E07 里配好的 AI。
-> **视频**　[第 8 期 · 05:31](https://www.bilibili.com/video/BV1VcUKz2EoF/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
+> **视频**　[第 8 期 · 05:21](https://www.bilibili.com/video/BV1VcUKz2EoF/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 

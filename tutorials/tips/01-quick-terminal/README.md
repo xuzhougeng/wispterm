@@ -9,10 +9,10 @@ Windows 或 Mac 电脑，已安装 WispTerm。只用本地终端，练习前保�
 ## 跟练步骤
 
 - [00:00　一条能找回来的记录](https://www.bilibili.com/video/BV179UNzHEB4/?t=0)
-- [00:33　先把两个入口分清](https://www.bilibili.com/video/BV179UNzHEB4/?t=33)
-- [01:54　用标记验证下拉窗口](https://www.bilibili.com/video/BV179UNzHEB4/?t=114)
-- [03:36　把结果带回文档](https://www.bilibili.com/video/BV179UNzHEB4/?t=216)
-- [04:59　一分钟自测](https://www.bilibili.com/video/BV179UNzHEB4/?t=299)
+- [00:28　先把两个入口分清](https://www.bilibili.com/video/BV179UNzHEB4/?t=28)
+- [01:37　用标记验证下拉窗口](https://www.bilibili.com/video/BV179UNzHEB4/?t=97)
+- [03:04　把结果带回文档](https://www.bilibili.com/video/BV179UNzHEB4/?t=184)
+- [04:14　一分钟自测](https://www.bilibili.com/video/BV179UNzHEB4/?t=254)
 
 ## 随手练
 

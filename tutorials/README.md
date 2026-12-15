@@ -2,7 +2,7 @@
 
 **[打开 B 站 12 期合集](https://space.bilibili.com/249108235/lists/9810425?type=season)** · [下载练习数据前先看说明](demo-data/rnaseq-demo/) · [下载 WispTerm](https://github.com/xuzhougeng/wispterm/releases/latest)
 
-日常开发和办公可以直接看 [wispterm实用技巧](https://space.bilibili.com/249108235/lists/8423637?type=season)。前 5 期有[配套练习和分镜](tips/)，无需生信背景。后面保留了 3 条原有视频。
+日常开发和办公可以直接看 [wispterm实用技巧](https://space.bilibili.com/249108235/lists/8423637?type=season)。前 9 期有[配套练习和分镜](tips/)，无需生信背景。后面保留了 3 条原有视频。
 
 第一次用终端，先从 E01 打开一张火山图。没有服务器可以接着看 E05，练习分屏和保存布局。
 有实验室服务器就按 E02–E04 做一次登录、传文件和断线实验，再用 E06 打开 JupyterLab。
@@ -36,29 +36,29 @@
 
 ## 课程路线
 
-按期号排列，时长取自 B 站播放器，共 **12 期 · 1 小时 10 分 09 秒**。点击标题看视频，图文中有可复制的命令和练习答案。视频使用 WispTerm 1.48.0 的 macOS 演示画面和 MiniMax 合成旁白，Windows 快捷键写在前面。📝 表示后续选题。
+按期号排列，时长取自 B 站播放器，共 **12 期 · 1 小时 03 分 54 秒**。点击标题看视频，图文中有可复制的命令和练习答案。视频使用 WispTerm 1.48.0 的 macOS 演示画面和 MiniMax 合成旁白，Windows 快捷键写在前面。📝 表示后续选题。
 
 ### 第一季 · 终端入门
 
 | 期号 | 视频 | 时长 | 跟练目标 | 配套材料 |
 | --- | --- | --- | --- | --- |
-| E01 | [从安装到点开第一张火山图](https://www.bilibili.com/video/BV18sUAzYEJt/) | 06:25 | 在图和表里找到同一个基因，翻到报告第二页 | [图文](s1-basics/01-first-look/) · [分镜](s1-basics/01-first-look/script.md) · [投稿](s1-basics/01-first-look/publish.md) |
-| E02 | [第一次连实验室服务器，怎么知道连对了](https://www.bilibili.com/video/BV1iZUNzUEMZ/) | 05:41 | 用 `hostname` 和 `pwd` 确认机器与目录 | [图文](s1-basics/02-connect-server/) · [分镜](s1-basics/02-connect-server/script.md) · [投稿](s1-basics/02-connect-server/publish.md) |
-| E03 | [服务器上的图怎么预览、下载和回传](https://www.bilibili.com/video/BV1LZUNzUEEX/) | 05:43 | 预览报告，下载图片，再上传一份样本表 | [图文](s1-basics/03-transfer-files/) · [分镜](s1-basics/03-transfer-files/script.md) · [投稿](s1-basics/03-transfer-files/publish.md) |
-| E04 | [用 tmux 验证断线后任务还在跑](https://www.bilibili.com/video/BV1joUNzJEG3/) | 05:47 | 接回练习会话，找到离开期间的时间戳 | [图文](s1-basics/04-keep-running/) · [分镜](s1-basics/04-keep-running/script.md) · [投稿](s1-basics/04-keep-running/publish.md) |
-| E05 | [把脚本、结果和进度摆在同一屏](https://www.bilibili.com/video/BV1joUNzJEwY/) | 06:16 | 恢复三块面板，逐个检查工作目录 | [图文](s1-basics/05-workbench/) · [分镜](s1-basics/05-workbench/script.md) · [投稿](s1-basics/05-workbench/publish.md) |
-| E06 | [本机打开远程 JupyterLab](https://www.bilibili.com/video/BV1joUNzJEUg/) | 05:54 | 让本机 8900 连到远程 8899，打开项目表格 | [图文](s1-basics/06-jupyter-forward/) · [分镜](s1-basics/06-jupyter-forward/script.md) · [投稿](s1-basics/06-jupyter-forward/publish.md) |
+| E01 | [从安装到点开第一张火山图](https://www.bilibili.com/video/BV18sUAzYEJt/) | 05:25 | 在图和表里找到同一个基因，翻到报告第二页 | [图文](s1-basics/01-first-look/) · [分镜](s1-basics/01-first-look/script.md) · [投稿](s1-basics/01-first-look/publish.md) |
+| E02 | [第一次连实验室服务器，怎么知道连对了](https://www.bilibili.com/video/BV1iZUNzUEMZ/) | 05:13 | 用 `hostname` 和 `pwd` 确认机器与目录 | [图文](s1-basics/02-connect-server/) · [分镜](s1-basics/02-connect-server/script.md) · [投稿](s1-basics/02-connect-server/publish.md) |
+| E03 | [服务器上的图怎么预览、下载和回传](https://www.bilibili.com/video/BV1LZUNzUEEX/) | 05:14 | 预览报告，下载图片，再上传一份样本表 | [图文](s1-basics/03-transfer-files/) · [分镜](s1-basics/03-transfer-files/script.md) · [投稿](s1-basics/03-transfer-files/publish.md) |
+| E04 | [用 tmux 验证断线后任务还在跑](https://www.bilibili.com/video/BV1joUNzJEG3/) | 05:17 | 接回练习会话，找到离开期间的时间戳 | [图文](s1-basics/04-keep-running/) · [分镜](s1-basics/04-keep-running/script.md) · [投稿](s1-basics/04-keep-running/publish.md) |
+| E05 | [把脚本、结果和进度摆在同一屏](https://www.bilibili.com/video/BV1joUNzJEwY/) | 05:18 | 恢复三块面板，逐个检查工作目录 | [图文](s1-basics/05-workbench/) · [分镜](s1-basics/05-workbench/script.md) · [投稿](s1-basics/05-workbench/publish.md) |
+| E06 | [本机打开远程 JupyterLab](https://www.bilibili.com/video/BV1joUNzJEUg/) | 05:22 | 让本机 8900 连到远程 8899，打开项目表格 | [图文](s1-basics/06-jupyter-forward/) · [分镜](s1-basics/06-jupyter-forward/script.md) · [投稿](s1-basics/06-jupyter-forward/publish.md) |
 
 ### 第二季 · AI 副驾
 
 | 期号 | 视频 | 时长 | 跟练目标 | 配套材料 |
 | --- | --- | --- | --- | --- |
-| E07 | [配好终端 AI，发出第一个问题](https://www.bilibili.com/video/BV1ioUNzJEhe/) | 05:49 | 用不读文件的问题测试模型服务 | [图文](s2-ai/07-setup-ai/) · [分镜](s2-ai/07-setup-ai/script.md) · [投稿](s2-ai/07-setup-ai/publish.md) |
-| E08 | [看不懂 R 报错？选中两行问副驾](https://www.bilibili.com/video/BV1VcUKz2EoF/) | 05:31 | 用两行示例区分已知事实和待确认项 | [图文](s2-ai/08-ask-copilot/) · [分镜](s2-ai/08-ask-copilot/script.md) · [投稿](s2-ai/08-ask-copilot/publish.md) |
-| E09 | [让 Agent 统计样本，先审再写](https://www.bilibili.com/video/BV1ecUKz2EkV/) | 05:47 | 审核路径，再独立核对 6 个模拟样本 | [图文](s2-ai/09-agent-qc/) · [分镜](s2-ai/09-agent-qc/script.md) · [投稿](s2-ai/09-agent-qc/publish.md) |
-| E10 | [找回对话，让 AI 记住项目约定](https://www.bilibili.com/video/BV15cUKzmEaF/) | 05:25 | 用新对话验证记忆，检查生效范围 | [图文](s2-ai/10-history-memory/) · [分镜](s2-ai/10-history-memory/script.md) · [投稿](s2-ai/10-history-memory/publish.md) |
-| E11 | [把做过的流程存成可复用的技能](https://www.bilibili.com/video/BV1VcUKz1EQj/) | 05:53 | 换一个目录，只看技能生成的计划 | [图文](s2-ai/11-distill-skill/) · [分镜](s2-ai/11-distill-skill/script.md) · [投稿](s2-ai/11-distill-skill/publish.md) |
-| E12 | [用 PubMed 核对论文编号](https://www.bilibili.com/video/BV15cUKz2EVB/) | 05:58 | 逐条核对题名、年份和摘要能支持的结论 | [图文](s2-ai/12-pubmed/) · [分镜](s2-ai/12-pubmed/script.md) · [投稿](s2-ai/12-pubmed/publish.md) |
+| E07 | [配好终端 AI，发出第一个问题](https://www.bilibili.com/video/BV1ioUNzJEhe/) | 05:22 | 用不读文件的问题测试模型服务 | [图文](s2-ai/07-setup-ai/) · [分镜](s2-ai/07-setup-ai/script.md) · [投稿](s2-ai/07-setup-ai/publish.md) |
+| E08 | [看不懂 R 报错？选中两行问副驾](https://www.bilibili.com/video/BV1VcUKz2EoF/) | 05:21 | 用两行示例区分已知事实和待确认项 | [图文](s2-ai/08-ask-copilot/) · [分镜](s2-ai/08-ask-copilot/script.md) · [投稿](s2-ai/08-ask-copilot/publish.md) |
+| E09 | [让 Agent 统计样本，先审再写](https://www.bilibili.com/video/BV1ecUKz2EkV/) | 05:20 | 审核路径，再独立核对 6 个模拟样本 | [图文](s2-ai/09-agent-qc/) · [分镜](s2-ai/09-agent-qc/script.md) · [投稿](s2-ai/09-agent-qc/publish.md) |
+| E10 | [找回对话，让 AI 记住项目约定](https://www.bilibili.com/video/BV15cUKzmEaF/) | 05:15 | 用新对话验证记忆，检查生效范围 | [图文](s2-ai/10-history-memory/) · [分镜](s2-ai/10-history-memory/script.md) · [投稿](s2-ai/10-history-memory/publish.md) |
+| E11 | [把做过的流程存成可复用的技能](https://www.bilibili.com/video/BV1VcUKz1EQj/) | 05:21 | 换一个目录，只看技能生成的计划 | [图文](s2-ai/11-distill-skill/) · [分镜](s2-ai/11-distill-skill/script.md) · [投稿](s2-ai/11-distill-skill/publish.md) |
+| E12 | [用 PubMed 核对论文编号](https://www.bilibili.com/video/BV15cUKz2EVB/) | 05:26 | 逐条核对题名、年份和摘要能支持的结论 | [图文](s2-ai/12-pubmed/) · [分镜](s2-ai/12-pubmed/script.md) · [投稿](s2-ai/12-pubmed/publish.md) |
 
 ### 第三季 进阶篇：多个 Agent 与远程协作
 
