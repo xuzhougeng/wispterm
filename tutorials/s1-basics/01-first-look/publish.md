@@ -1,0 +1,68 @@
+# E01 发布信息
+
+- **BV 号**：（发布后填写）
+- **发布日期**：
+- **合集**：第一季 入门篇：不用 AI，先把终端用顺
+
+## 标题
+
+【WispTerm 生信入门 第 1 期】装好终端，点一下路径就能看火山图
+
+备选：
+
+- 【WispTerm 生信入门 第 1 期】不会命令行也能上手：三个入口认识你的新终端
+- 做生信别再把图下载到本地看了｜WispTerm 入门第 1 期
+
+## 封面文案
+
+主标题：点一下就看图
+副标题：给生物学家的终端课 · 第 1 期
+
+封面画面用 `images/08-file-explorer.jpg`（终端、火山图、差异基因表、文件浏览器同屏）。
+
+## 简介
+
+分析跑完想看一眼火山图，不用再下载到本地。
+这一期装好 WispTerm，认识命令中心、新建会话、文件浏览器三个入口，学会在终端里直接预览图片、表格和 PDF。
+不需要服务器，不需要 AI，不需要会命令行，一台 Windows 或 Mac 电脑就可以跟着做。
+
+分章（按成片时间调整）：
+00:00 点一下路径就看图
+00:15 这一期做什么
+00:35 下载和安装
+01:15 准备练习项目
+01:45 进入项目：cd 和 ls
+02:25 看一眼 fastq
+03:40 入口一：命令中心
+04:25 入口二：新建会话
+05:10 按住 Ctrl 点路径，预览火山图和差异基因表
+06:40 入口三：文件浏览器
+07:20 设置：中文界面、主题和字号
+08:00 回顾与下期预告
+
+图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
+下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+
+## 标签
+
+WispTerm、生物信息学、Linux、终端、RNA-seq、科研工具、生信入门
+
+## 置顶评论
+
+练习数据在仓库的 tutorials/demo-data/rnaseq-demo，全部是模拟数据，不到 300 KB。
+
+本期用到的命令：
+cd ~/rnaseq-demo
+ls
+head -4 data/fastq/ctrl_rep1.fastq
+bash scripts/01_fastq_stats.sh
+ls results/*
+
+本期快捷键（Mac 把 Ctrl 换成 Cmd，Alt 换成 Opt）：
+命令中心 Ctrl+Shift+P
+新建会话 Ctrl+Shift+T
+文件浏览器 Ctrl+Shift+Alt+E
+设置 Ctrl+,
+预览文件：按住 Ctrl 点击路径
+
+下一期：连上课题组服务器。你们现在用什么连服务器？评论区说说最烦的一点。

@@ -44,3 +44,6 @@ docs/wrangler.toml
 
 # OpenCode working directory
 .omo/
+
+# Tutorial demo environment (isolated HOME for screenshots)
+tutorials/.demo-home/

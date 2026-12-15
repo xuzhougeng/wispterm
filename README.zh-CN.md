@@ -72,7 +72,7 @@
 
 ## 文档
 
-[**文档索引**](docs/README.md) · [中文图文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [配置](docs/configuration.md) · [媒体](docs/media.md) · [模型接入](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH 转发](docs/port-forwarding.md) · [常见问题](docs/faq.md) · [开发指南](docs/development.md)
+[**文档索引**](docs/README.md) · [中文图文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [给生物学家的入门教程](tutorials/README.md) · [配置](docs/configuration.md) · [媒体](docs/media.md) · [模型接入](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH 转发](docs/port-forwarding.md) · [常见问题](docs/faq.md) · [开发指南](docs/development.md)
 
 ## 键盘快捷键
 

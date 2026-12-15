@@ -1,0 +1,7 @@
+sample	condition	replicate	fastq
+ctrl_rep1	control	1	data/fastq/ctrl_rep1.fastq
+ctrl_rep2	control	2	data/fastq/ctrl_rep2.fastq
+ctrl_rep3	control	3	data/fastq/ctrl_rep3.fastq
+heat_rep1	heat	1	data/fastq/heat_rep1.fastq
+heat_rep2	heat	2	data/fastq/heat_rep2.fastq
+heat_rep3	heat	3	data/fastq/heat_rep3.fastq
