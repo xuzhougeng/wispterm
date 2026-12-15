@@ -298,7 +298,7 @@ such as `local-physical`, `rdp`, `virtual-machine`, `hybrid-gpu`,
 `multi-monitor-mixed-dpi`; add `-RequireMatrixClass` only when the class can be
 proven from collected facts. The collector does not block environments and does
 not change fallback policy. The durable ledger format is documented in
-[windows-native-d3d11-environment-matrix.md](windows-native-d3d11-environment-matrix.md).
+[native-d3d11-environment-matrix.md](platform/windows/native-d3d11-environment-matrix.md).
 After collecting one or more environment packages, run
 `debug\summarize-d3d11-environment-matrix.ps1` to emit a consolidated
 `matrix-ledger.md` / `matrix-ledger.json` plus a
@@ -399,7 +399,7 @@ failure lines. It is Phase V reliability evidence only; it does not change the
 Windows default backend or fallback policy.
 
 The completed Phase VI default migration gate is documented in
-[windows-native-d3d11-default-gate.md](windows-native-d3d11-default-gate.md).
+[native-d3d11-default-gate.md](platform/windows/native-d3d11-default-gate.md).
 Use it as the checklist for collecting evidence, recording matrix gaps, and
 keeping the Windows `auto` default change small and revertible.
 
@@ -487,7 +487,7 @@ neither Accessibility permission nor a keyboard injection tool.
 For the Metal-backend and AppKit-host gotchas surfaced during the macOS port
 (deferred MTLBuffer semantics, NSMenu vs. keyDown interception, Zig 0.15
 module-path constraints on cross-backend imports, IME swallowing letter keys,
-etc.) see [macos-ui-lessons.md](macos-ui-lessons.md). Read this before
+etc.) see [macOS UI lessons](platform/macos/ui-lessons.md). Read this before
 touching anything under `src/renderer/gpu/metal/` or `src/platform/*_macos*`.
 
 ## Windows Checkout Safety

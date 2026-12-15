@@ -2,7 +2,7 @@
 //! in the fast test suite. Reads ride on arbitrary shell commands, so this is a
 //! heuristic command-string gate (bias: over-trigger deny, under-trigger allow),
 //! not an OS sandbox.
-//! Spec: docs/superpowers/specs/2026-06-03-agent-file-access-guard-design.md
+//! Spec: https://github.com/xuzhougeng/wispterm/blob/v1.49.0/docs/superpowers/specs/2026-06-03-agent-file-access-guard-design.md
 const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");

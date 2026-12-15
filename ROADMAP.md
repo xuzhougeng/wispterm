@@ -50,7 +50,7 @@ feel first-class rather than just compile:
 - Continue hardening the native Direct3D 11 default on Windows. The target
   matrix is Windows = D3D11/DXGI, macOS = Metal, Linux = OpenGL, with a
   separately published OpenGL Windows package retained as the compatibility
-  fallback. See [docs/windows-native-d3d11-roadmap.md](docs/windows-native-d3d11-roadmap.md).
+  fallback. See [docs/platform/windows/native-d3d11-roadmap.md](docs/platform/windows/native-d3d11-roadmap.md).
 - Installer-driven updates on Windows. The signed NSIS setup exe now ships
   beside the portable zips, while the in-place updater
   (`src/update_inplace.zig`) still swaps files in the portable layout, which

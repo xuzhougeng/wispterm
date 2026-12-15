@@ -375,7 +375,7 @@ test "transient uploads in one frame keep their own bytes until the GPU reads th
     defer Context.deinit();
 
     // Two upload+draw pairs through ONE buffer handle in one frame: the
-    // deferred-read hazard from docs/macos-ui-lessons.md (Bug #2). Each draw
+    // deferred-read hazard from docs/platform/macos/ui-lessons.md (Bug #2). Each draw
     // must read the bytes uploaded just before it, not the last upload.
     var quad = Buffer.initVertex();
     defer quad.deinit();

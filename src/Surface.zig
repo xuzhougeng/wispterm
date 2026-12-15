@@ -186,10 +186,25 @@ pub const VtHandler = struct {
         inner.effects.xtversion = &xtversion;
         inner.effects.size = &reportSize;
         inner.effects.program_status = &programStatus;
+        if (builtin.os.tag == .windows) inner.effects.pwd_changed = &pwdChanged;
         return .{
             .inner = inner,
             .surface = surface,
         };
+    }
+
+    // libghostty-vt dispatches both OSC 7 and Windows Terminal's OSC 9;9 as
+    // report_pwd. Handle them in stream order, even within a single PTY read.
+    fn pwdChanged(handler: *InnerHandler) void {
+        const surface: *Surface = @fieldParentPtr("terminal", handler.terminal);
+        if (surface.launch_kind != .local) return;
+        const raw = handler.terminal.getPwd() orelse return;
+        if (std.mem.startsWith(u8, raw, "file://")) return surface.updateTitle(raw, 7);
+        // A native directory report should leave the PowerShell title alone.
+        const path = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"') raw[1 .. raw.len - 1] else raw;
+        if (path.len > surface.cwd_path.len or !platform_local_path.isDriveAbsolute(path) or
+            !std.unicode.utf8ValidateSlice(path)) return;
+        surface.setCwdPath(path);
     }
 
     fn programStatus(handler: *InnerHandler, report: program_status.Report) void {
@@ -477,7 +492,7 @@ agent_capabilities: agent_detector.AgentCapabilities = .{},
 /// marker. Reset when the foreground command is no longer a known agent.
 agent_osc_active: bool = false,
 
-// Raw CWD path from OSC 7 (Unix-style, e.g., "/home/user/dir")
+// Shell-reported cwd (OSC 7, or a local Windows OSC 9;9 path).
 cwd_path: [512]u8 = undefined,
 cwd_path_len: usize = 0,
 
@@ -1523,8 +1538,7 @@ pub fn piSupportsGracefulExit(self: *const Surface) bool {
     return self.agent_detection.app == .pi and self.agent_capabilities.graceful_exit;
 }
 
-/// Get the current working directory path (from OSC 7), or null if not set.
-/// Returns a Unix-style path (e.g., "/home/user/dir" or "/mnt/c/Users/...").
+/// Get the shell-reported cwd, or null if it has not been reported.
 pub fn getCwd(self: *const Surface) ?[]const u8 {
     if (self.cwd_path_len > 0)
         return self.cwd_path[0..self.cwd_path_len];
@@ -1547,7 +1561,7 @@ pub fn getInitialCwd(self: *const Surface) ?[]const u8 {
 }
 
 /// Best-effort current working directory for resolving relative paths.
-/// Tries, in order: the OSC 7-reported cwd; a live query of the shell
+/// Tries, in order: the reported cwd; a live query of the shell
 /// process's cwd (POSIX proc lookup — covers zsh and other shells that don't
 /// emit OSC 7); the launch cwd. Caller owns the returned slice.
 pub fn dupeCurrentCwd(self: *const Surface, allocator: std.mem.Allocator) ?[]u8 {
@@ -2003,6 +2017,9 @@ pub fn scanForOscTitle(self: *Surface, data: []const u8) void {
 }
 
 fn onTitleOscEvent(self: *Surface, event: osc_title.Event) void {
+    // Already handled in pwdChanged. Replaying it after the VT pass could
+    // overwrite a newer OSC 9;9 directory from the same batch.
+    if (builtin.os.tag == .windows and self.launch_kind == .local and event.code == 7) return;
     self.updateTitle(event.text, event.code);
 }
 
@@ -2024,10 +2041,7 @@ fn updateTitle(self: *Surface, title: []const u8, osc_num: u8) void {
             else
                 raw_path;
 
-            // Store raw path for CWD inheritance
-            const raw_len = @min(path.len, self.cwd_path.len);
-            @memcpy(self.cwd_path[0..raw_len], path[0..raw_len]);
-            self.cwd_path_len = raw_len;
+            self.setCwdPath(path);
 
             // Format for display (with ~ for home)
             const home_prefix = "/home/";
@@ -2058,6 +2072,34 @@ fn updateTitle(self: *Surface, title: []const u8, osc_num: u8) void {
         const friendly_len = @min(friendly.len, self.window_title.len);
         @memcpy(self.window_title[0..friendly_len], friendly[0..friendly_len]);
         self.window_title_len = friendly_len;
+    }
+}
+
+test "Windows PowerShell directory reports follow the local surface across reads and cd" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var surface: Surface = undefined;
+    try vtResponseHarness(&surface);
+    defer vtResponseHarnessDeinit(&surface);
+    surface.launch_kind = .local;
+    surface.vt_stream.nextSlice("\x1b]9;9;\"C:\\Program Files");
+    try std.testing.expect(surface.getCwd() == null);
+    surface.vt_stream.nextSlice("\\WispTerm\"\x1b\\");
+    try std.testing.expectEqualStrings("C:\\Program Files\\WispTerm", surface.getCwd().?);
+    const batch = "\x1b]7;file:///C:/old%20folder\x07\x1b]9;9;D:\\项目 folder\\WispPaper\x07";
+    surface.feedVtWithWispTermImageFallback(batch);
+    surface.scanForOscTitle(batch);
+    surface.vt_stream.nextSlice("\x1b]9;9;relative\\bogus\x07");
+    const allocator = std.testing.allocator;
+    const cwd = surface.dupeCurrentCwd(allocator).?;
+    defer allocator.free(cwd);
+    try std.testing.expectEqualStrings("D:\\项目 folder\\WispPaper", cwd);
+    surface.vt_stream.nextSlice("\x1b]7;file:///C:/another%20folder\x07");
+    try std.testing.expectEqualStrings("C:\\another folder", surface.getCwd().?);
+    for ([_]LaunchKind{ .wsl, .ssh }) |kind| {
+        surface.launch_kind = kind;
+        surface.setCwdPath("/home/demo");
+        surface.vt_stream.nextSlice("\x1b]9;9;C:\\wrong\x07");
+        try std.testing.expectEqualStrings("/home/demo", surface.getCwd().?);
     }
 }
 

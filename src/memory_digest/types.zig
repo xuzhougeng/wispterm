@@ -1,5 +1,5 @@
 //! Shared types for the memory digest pipeline. Spec:
-//! docs/superpowers/specs/2026-07-07-ai-memory-digest-design.md
+//! https://github.com/xuzhougeng/wispterm/blob/v1.49.0/docs/superpowers/specs/2026-07-07-ai-memory-digest-design.md
 const std = @import("std");
 const ai_types = @import("../terminal_agents/sessions/types.zig");
 

@@ -319,7 +319,7 @@ remains the compatibility fallback.*
 
 The long-term Windows goal is a true Direct3D 11 renderer, not just the current
 DXGI flip-model presenter for OpenGL frames. The focused roadmap is
-[windows-native-d3d11-roadmap.md](windows-native-d3d11-roadmap.md).
+[native-d3d11-roadmap.md](platform/windows/native-d3d11-roadmap.md).
 
 - **E1** Neutralize remaining GL-shaped renderer vocabulary (`GL_*`, `gpu.c`,
   `gl_init`) into WispTerm-owned primitive, texture, buffer, blend, viewport,
