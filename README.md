@@ -71,6 +71,8 @@ Open a remote service in the embedded browser through an [SSH tunnel](docs/port-
 
 ## Documentation
 
+Watch the Mandarin walkthroughs on Bilibili. [WispTerm practical tips](https://space.bilibili.com/249108235/lists/8423637?type=season) covers everyday terminal tasks, with [exercises by episode](tutorials/tips/). [Bioinformatics for beginners](https://space.bilibili.com/249108235/lists/9810425?type=season) follows a [sample project](tutorials/README.md) across 12 episodes.
+
 [**All guides**](docs/README.md) · [中文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [Configuration](docs/configuration.md) · [Media](docs/media.md) · [AI profiles](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH forwarding](docs/port-forwarding.md) · [FAQ](docs/faq.md) · [Development](docs/development.md)
 
 ## Keyboard shortcuts

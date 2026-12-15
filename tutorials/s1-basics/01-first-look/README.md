@@ -1,13 +1,13 @@
-# E01 初见 WispTerm：三个入口，点一下就看图
+# E01 从安装到点开第一张火山图
 
 > **这一期解决什么**：第一次打开终端，面对一个黑窗口不知道从哪下手。
 > **学完能做到**：装好 WispTerm，知道三个常用入口在哪，在终端里点一下文件路径就能看到火山图和差异基因表。
 > **需要准备**：一台 Windows 或 macOS 电脑。不需要服务器，不需要 AI，不需要会命令行。
-> **视频**：待发布 · **时长**：约 8 分钟
+> **视频**　[第 1 期 · 05:25](https://www.bilibili.com/video/BV18sUAzYEJt/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
-快捷键先写 Windows，括号里是 macOS。截图来自 macOS，Windows 上除了标题栏样式，界面是一样的。
+快捷键先写 Windows，括号里是 macOS。截图来自 macOS。Windows 请选 PowerShell 对应的命令。
 
-![本期最后的样子：左边是终端，中间是火山图和差异基因表，右边是文件浏览器](images/08-file-explorer.jpg)
+先给自己留一道题。稍后打开的火山图和差异表里，你能找到同一个基因吗？
 
 ## 0. 准备：安装 WispTerm，下载演示项目
 
@@ -131,13 +131,13 @@ Resolve-Path results\* -Relative
 
 终端会打印出 4 个文件路径。按住 `Ctrl`（macOS：`Cmd`），用鼠标点击 `results/volcano.png`：
 
-![图 6：按住 Ctrl 点击 volcano.png，右侧打开预览面板显示火山图](images/06-preview-image.jpg)
+![跟练版 · 点击火山图路径](images/06-lesson.jpg)
 
 火山图直接出现在右边。不用打开文件管理器，也不用换软件。在图上滚动鼠标滚轮可以放大缩小，放大后按住拖动可以平移。
 
 再按住 `Ctrl`（`Cmd`）点击 `results/deg.csv`：
 
-![图 7：再点击 deg.csv，差异基因表显示在火山图下方](images/07-preview-table.jpg)
+![跟练版 · 在图下对照差异表](images/07-lesson.jpg)
 
 差异基因表以表格形式排在火山图下面。图片、表格、PDF、Markdown 各占一个面板，可以同时留在屏幕上对照着看。
 格子里的内容显示不全时，把鼠标停在上面会弹出完整内容；拖动预览面板的左边缘可以把它拉宽。
@@ -151,14 +151,14 @@ Resolve-Path results\* -Relative
 
 不想敲 `ls` 也可以。按 `Ctrl+Shift+Alt+E`（macOS：`Cmd+Shift+Opt+E`）打开**文件浏览器**，它出现在窗口最右侧的 **Files** 标签下，显示终端当前所在的目录。
 
-![图 8：右侧 Files 面板展开 results 目录，列出四个结果文件](images/08-file-explorer.jpg)
+![跟练版 · 展开 results 目录](images/08-lesson.jpg)
 
 单击文件夹展开，双击文件预览，效果和上一步按住 `Ctrl` 点击路径一样。再按一次快捷键收起。
-图里左侧终端又执行了一次 `ls results`：命令列出来的和文件浏览器里看到的是同一批文件，两种方式随你习惯。
+也可以在终端运行 `ls results`。命令列出来的和文件浏览器里看到的是同一批文件，两种方式随你习惯。
 
 **看到什么算成功**：右侧出现 **Files** 面板，展开 `results` 后能看到 `counts.tsv`、`deg.csv`、`figures.pdf`、`volcano.png`。
 
-到这一步，你的屏幕应该和本文开头那张图差不多：命令、图、表、文件在同一个窗口里。
+回到开头的问题。图上标出的 `HSFA2` 也在表格第一行。图与表都来自同一份模拟数据。
 
 ## 7. 改成顺手的样子：设置
 
@@ -205,6 +205,8 @@ Resolve-Path results\* -Relative
 E02：连上课题组服务器。把主机、用户名、端口存成一个配置，以后一个回车就能登录。
 
 ---
+
+本页标为「跟练版」的画面取自成片。它们用原始操作局部和讲解卡展示步骤，避开账号、路径和凭据。以下记录说明原始截图的来源。
 
 **制作信息**：WispTerm 1.48.0 · macOS · 2026-12-14 · 截图由 Claude Computer Use 在隔离的演示环境
 （`tutorials/tools/demo-env.sh`）中实际操作截取，未合成、未修图，原始尺寸 1456×827。

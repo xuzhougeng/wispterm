@@ -36,6 +36,8 @@ CONFIG_DIR="$DEMO_HOME/Library/Application Support/wispterm"
 
 setup() {
   mkdir -p "$CONFIG_DIR"
+  # SSH 下载的默认落点是 ~/Downloads；WispTerm 不会自己建这个目录。
+  mkdir -p "$DEMO_HOME/Downloads"
   touch "$MARKER"
 
   if [ ! -f "$CONFIG_DIR/config" ]; then
