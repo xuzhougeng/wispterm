@@ -53,6 +53,7 @@
 
 ## 文档
 
+- [给生物学家的入门教程（图文 + B 站视频脚本）](tutorials/README.md)
 - [配置](docs/configuration.md)
 - [文件浏览器与预览](docs/file-explorer.md)
 - [AI 智能体会话](docs/ai-agent.md)

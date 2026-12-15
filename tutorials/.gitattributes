@@ -1,0 +1,10 @@
+# 演示数据和脚本在 Windows 上检出时也保持 LF，否则在 WSL / Git Bash 里运行脚本会因为 \r 报错。
+*.sh text eol=lf
+*.R text eol=lf
+*.py text eol=lf
+*.fastq text eol=lf
+*.tsv text eol=lf
+*.csv text eol=lf
+*.jpg binary
+*.png binary
+*.pdf binary

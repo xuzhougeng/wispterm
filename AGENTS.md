@@ -200,6 +200,10 @@ docs/                        # Static website and generated/project documentatio
 └── superpowers/             # Approved design specs and implementation plans
 
 plans/                       # Project planning notes and historical implementation plans
+tutorials/                   # Chinese tutorial series for biologists (illustrated guide +
+                             #   Bilibili narration script per episode), shared demo data, and
+                             #   the isolated demo environment; read tutorials/PRODUCTION.md
+                             #   before producing or updating an episode
 release-notes/               # Versioned release notes
 debug/                       # Test/debug scripts, including Windows UI automation
 packaging/windows/           # Windows installer and packaging scripts
