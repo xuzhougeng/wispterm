@@ -1,56 +1,39 @@
-# E06 发布信息
+# E06 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第一季 入门篇：不用 AI，先把终端用顺
+- **B 站**　[BV1joUNzJEUg](https://www.bilibili.com/video/BV1joUNzJEUg/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 06 本机打开远程 JupyterLab
+- **时长**　播放器 05:54 · 本地成片 05:53（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　网页打不开？ / 分清两个端口（本地 e06-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 6 期】服务器上的 Jupyter，点一下就在本机打开
-
-备选：
-
-- 【WispTerm 生信入门 第 6 期】端口转发终于讲明白了
-- localhost:8888 打不开？｜WispTerm 入门第 6 期
-
-## 封面文案
-
-主标题：端口转发
-副标题：给生物学家的终端课 · 第 6 期
-
-封面画面用 `images/02-jupyter-browser.jpg`。
+【WispTerm 生信入门 第 6 期】本机打开远程 JupyterLab
 
 ## 简介
 
-Jupyter 跑在服务器上，浏览器打开 localhost 却什么都没有？
-这一期讲端口转发：按住 Ctrl 点 Jupyter 的地址直接打开；或者建一条固定规则，用自己的浏览器访问；再顺带讲讲反向转发。
-第一季最后一期。
+```text
+把本机 8900 接到服务器 8899，练习自动隧道和固定转发。最后用一张模拟差异表验证打开的是哪个项目。
+需要允许转发的 SSH 配置和服务器上的 JupyterLab。练习只连接自己的服务，屏幕分享时隐藏启动日志。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 2 分 10 秒）：
-00:00 点一下就打开
-00:08 这一期做什么
-00:17 为什么本机打不开
-00:28 启动 Jupyter
-00:45 最快：点一下地址
-00:56 固定：端口转发页
-01:05 填写规则
-01:21 启动规则
-01:36 反过来：反向转发
-01:46 回顾
-01:59 第二季预告
+00:00 同一个地址，为什么打不开
+00:51 在远程项目里启动服务
+01:57 临时使用，点开地址
+02:40 固定规则，区分两端
+04:23 换个端口考考自己
+05:24 收尾与第二季预告
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+```
 
 ## 标签
 
-WispTerm、Jupyter、端口转发、SSH、终端、科研工具、生信入门、生信
+WispTerm、Linux、终端、生信入门、科研工具、JupyterLab、端口转发、SSH
 
-## 置顶评论
+## 评论备选文案（未发）
 
-启动 Jupyter：jupyter lab --no-browser --port 8899
-最快：按住 Ctrl（Mac 是 Cmd）点输出里 127.0.0.1 开头的地址
-固定规则：新建会话 → 端口转发 → N 新建 → 回车保存 → 空格启动
-忘了 token：在服务器上运行 jupyter server list
-
-第二季讲 AI，你最想让 AI 帮你做什么？
+```text
+示例命令 jupyter lab --no-browser --port 8899 。若实际启动端口变了，请把 Remote port 改成实际值。固定规则用 Local，浏览器访问本机端口。请勿在评论里发 token、完整链接或终端截图。练习答案是 23 行 up。
+```

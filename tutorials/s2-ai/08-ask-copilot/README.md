@@ -1,9 +1,9 @@
-# E08 报错看不懂？选中，发给 Copilot
+# E08 看不懂 R 报错？选中两行问副驾
 
 > **这一期解决什么**：conda 装不上、R 包报错，复制到网页里再问一遍，来回切换还容易漏信息。
 > **学完能做到**：在终端里选中报错，一步发给 AI，让它结合报错解释原因、给出解决办法。
 > **需要准备**：E07 里配好的 AI。
-> **视频**：待发布
+> **视频**　[第 8 期 · 05:31](https://www.bilibili.com/video/BV1VcUKz2EoF/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 
@@ -15,7 +15,12 @@
 Rscript -e 'library(DESeq2)'
 ```
 
-终端打印出 `there is no package called 'DESeq2'`。
+当前 R 找不到这个包时才会出现下面的错误。没装 R 或者 R 已经能加载这个包，都可以运行下面两行来**模拟输出**。它们只显示文字。
+
+```bash
+echo "Error in library(DESeq2)"
+echo "there is no package called 'DESeq2'"
+```
 
 ## 2. 选中报错
 
@@ -35,7 +40,19 @@ Rscript -e 'library(DESeq2)'
 
 ## 4. 把问题说清楚
 
-在输入框里写清楚你要什么，回车：
+跟练先问一个能自己验证的问题。
+
+```text
+这是本机终端里运行 Rscript 的示例输出。请引用关键报错，分开写已知事实和待确认项，只给一条只读检查建议，先不要执行。
+```
+
+装了 R 的同学可以查一下本次使用的库目录。没有 R 就直接看回答能否分清事实和猜测。
+
+```bash
+Rscript -e 'print(.libPaths())'
+```
+
+原图展示了进一步询问安装方法的例子。
 
 ```text
 这个报错是什么意思？在 R 里应该怎么装？只告诉我怎么做，先不要执行。
@@ -45,7 +62,7 @@ Rscript -e 'library(DESeq2)'
 
 ![图 4：回答后面还给了国内镜像设置和编译报错的处理办法](images/04-answer-more.jpg)
 
-**看到什么算成功**：AI 指出了报错的原因（这里是：DESeq2 在 Bioconductor 上，要用 `BiocManager::install()` 装），并给出可以照着做的步骤。
+**验收**　回答应指出当前 R 找不到包，仍要核对库路径和使用的环境。单凭这句报错判断不了整台机器是否装过它。需要安装时再查 [Bioconductor 的 DESeq2 页面](https://bioconductor.org/packages/release/bioc/html/DESeq2.html)。本次练习到此为止。
 
 提问的小技巧：
 

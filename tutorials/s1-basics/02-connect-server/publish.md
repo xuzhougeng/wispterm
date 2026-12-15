@@ -1,54 +1,39 @@
-# E02 发布信息
+# E02 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第一季 入门篇：不用 AI，先把终端用顺
+- **B 站**　[BV1iZUNzUEMZ](https://www.bilibili.com/video/BV1iZUNzUEMZ/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 02 第一次连实验室服务器，怎么知道连对了
+- **时长**　播放器 05:41 · 本地成片 05:40（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　连上服务器 / 先查这两行（本地 e02-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 2 期】把服务器存起来，一个回车就登录
-
-备选：
-
-- 【WispTerm 生信入门 第 2 期】告别翻笔记找地址：保存 SSH 配置
-- Xshell 之外的选择：WispTerm 连服务器｜第 2 期
-
-## 封面文案
-
-主标题：一键登录
-副标题：给生物学家的终端课 · 第 2 期
-
-封面画面用 `images/07-saved-server.jpg`。
+【WispTerm 生信入门 第 2 期】第一次连实验室服务器，怎么知道连对了
 
 ## 简介
 
-每次登录服务器都要翻笔记找地址、用户名和端口？
-这一期把服务器存成一个 SSH 配置，以后选中回车就登录，还能随时看到网络延迟。
-需要准备：服务器地址、用户名、端口，以及密码或密钥。
+```text
+把课题组服务器存进 SSH 列表，分清账号、机器和项目目录。附超时和认证失败两个例子。
+已获授权的服务器账号、地址、端口和认证方式。校外访问按单位要求准备网络。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 2 分 05 秒）：
-00:00 一个回车就登录
-00:10 这一期做什么
-00:18 先准备四样东西
-00:30 打开 SSH 列表
-00:43 填写服务器信息
-01:06 保存并连接
-01:18 看看网络延迟
-01:35 下次一个回车
-01:43 回顾
-01:56 下期预告
+00:00 登录后先确认哪两件事
+00:26 照着管理员给的信息填表
+01:57 密码、密钥还是系统配置
+03:01 用 hostname 和 pwd 验证
+04:33 三种提示怎么排查
+05:12 再次登录与下期预告
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+```
 
 ## 标签
 
-WispTerm、Linux、SSH、终端、服务器、科研工具、生信入门、生信
+WispTerm、Linux、终端、生信入门、科研工具、SSH、服务器、命令行
 
-## 置顶评论
+## 评论备选文案（未发）
 
-本期步骤：新建会话（Ctrl+Shift+T）→ SSH → 新建 SSH 服务器 → 保存并连接
-连上后先运行：hostname、pwd
-看延迟：命令中心搜"开 / 关 SSH 延迟显示"
-
-你们连服务器要过跳板机吗？评论区说说。
+```text
+新建会话 → SSH → 新建 SSH 服务器。登录后分两行输入 hostname 和 pwd。项目目录还没上传也能完成本集。留言说说你卡在超时、认证还是路径这一步，请勿贴真实地址、账号或密钥。
+```

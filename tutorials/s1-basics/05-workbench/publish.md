@@ -1,65 +1,39 @@
-# E05 发布信息
+# E05 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第一季 入门篇：不用 AI，先把终端用顺
+- **B 站**　[BV1joUNzJEwY](https://www.bilibili.com/video/BV1joUNzJEwY/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 05 把脚本、结果和进度摆在同一屏
+- **时长**　播放器 06:16 · 本地成片 06:16（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　一个窗口 / 三块终端（本地 e05-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 5 期】一个标签页看脚本、跑命令、盯进度：分屏工作台
-
-备选：
-
-- 【WispTerm 生信入门 第 5 期】分屏 + 主题 + 一键恢复布局，搭好你的分析工作台
-- 别再在五个终端窗口之间切来切去了｜WispTerm 入门第 5 期
-
-## 封面文案
-
-主标题：一屏三用
-副标题：给生物学家的终端课 · 第 5 期
-
-封面画面用 `images/03-three-panes.jpg`（脚本、运行结果、进度三块同屏）。
+【WispTerm 生信入门 第 5 期】把脚本、结果和进度摆在同一屏
 
 ## 简介
 
-看脚本一个窗口，跑命令一个窗口，盯进度又一个窗口，切来切去找不到。
-这一期在一个标签页里分出三块面板，学会调整布局、换主题和字号，再把布局存成 Recipe，下次一键恢复。
-不需要服务器，不需要 AI，接着第 1 期的练习项目做。
+```text
+把脚本留在左边，右上跑命令，右下看进度。保存成 Recipe 后开新窗口，检查哪些东西跟着回来了。
+本机放好 rnaseq-demo。没有 R 也能用 ls results 跟练，绘图请用项目副本。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 3 分 20 秒）：
-00:00 一屏三用
-00:11 这一期做什么
-00:22 标签页和面板
-00:34 给面板起名字
-00:50 向右分屏
-01:05 向下分屏，盯进度
-01:31 调整布局
-01:44 切换分屏方向
-01:57 换主题、调字号
-02:18 保存工作区 Recipe
-02:32 一键恢复
-02:52 回顾
-03:11 下期预告
+00:00 一屏摆下三个终端
+00:28 标签页和面板各管什么
+01:12 先向右，再在右侧向下
+03:15 解决焦点和布局问题
+04:34 保存并找回工作区
+05:47 留一道两栏练习
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+```
 
 ## 标签
 
-WispTerm、Linux、终端、分屏、科研工具、生信入门、生信、教程
+WispTerm、Linux、终端、生信入门、科研工具、分屏、工作区、效率工具
 
-## 置顶评论
+## 评论备选文案（未发）
 
-本期快捷键（Mac 把 Ctrl 换成 Cmd，Alt 换成 Opt）：
-向右分屏 Ctrl+Shift++
-向下分屏 Ctrl+Shift+-
-切换分屏方向 Ctrl+Shift+L
-均分面板 Ctrl+Shift+Z
-在面板之间移动 Alt+方向键
-放大 / 缩小字号 Ctrl++ / Ctrl+-
-保存布局：命令中心搜"保存工作区 Recipe"
-
-本期用到的进度循环命令：
-for f in data/fastq/*.fastq; do echo "[$(date +%T)] QC $(basename $f) ... ok"; sleep 2; done
-
-你平时开几个终端窗口？评论区晒晒你的布局。
+```text
+先向右分屏，点右侧再向下分屏。命令中心搜“保存工作区”，取名 rnaseq-workbench。下次搜这个名字，逐个面板用 pwd 检查目录。你想给哪三件事各留一块位置？
+```

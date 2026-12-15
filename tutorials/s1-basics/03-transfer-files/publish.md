@@ -1,54 +1,39 @@
-# E03 发布信息
+# E03 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第一季 入门篇：不用 AI，先把终端用顺
+- **B 站**　[BV1LZUNzUEEX](https://www.bilibili.com/video/BV1LZUNzUEEX/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 03 服务器上的图怎么预览、下载和回传
+- **时长**　播放器 05:43 · 本地成片 05:42（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　一张图 / 两种点法（本地 e03-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 3 期】服务器上的图点一下就看，不用再开 Xftp
-
-备选：
-
-- 【WispTerm 生信入门 第 3 期】远程预览、一键下载、拖拽上传
-- 画完图还要下载才能看？｜WispTerm 入门第 3 期
-
-## 封面文案
-
-主标题：点一下就看
-副标题：给生物学家的终端课 · 第 3 期
-
-封面画面用 `images/02-remote-image.jpg`。
+【WispTerm 生信入门 第 3 期】服务器上的图怎么预览、下载和回传
 
 ## 简介
 
-服务器上画了张图，还要先下载再打开？
-这一期在服务器上直接预览图片和 PDF，按住 Ctrl+Shift 点路径就下载，拖进来或按 Shift+U 就上传。
-接着第 2 期保存好的 SSH 配置做。
+```text
+跟着一份模拟项目走一遍，先看服务器上的图，再把一份副本放进本机下载目录，最后把练习文件传回去。
+用 E02 保存的 SSH 配置登录。准备一个可写的远程练习目录和本机的 rnaseq-demo。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 1 分 59 秒）：
-00:00 点一下就看
-00:08 这一期做什么
-00:16 告诉 WispTerm 当前目录
-00:33 远程文件浏览器
-00:46 预览服务器上的图
-00:56 预览 PDF
-01:07 一键下载
-01:18 上传数据
-01:32 回顾
-01:49 下期预告
+00:00 同一个文件，两种点法
+00:29 让文件面板跟着目录走
+01:57 服务器上还没有练习项目
+02:38 预览 PNG 与 PDF
+03:35 下载一张组会要用的图
+04:10 反向练习与核对
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+```
 
 ## 标签
 
-WispTerm、Linux、SSH、文件传输、终端、科研工具、生信入门、生信
+WispTerm、Linux、终端、生信入门、科研工具、远程预览、SSH、文件传输
 
-## 置顶评论
+## 评论备选文案（未发）
 
-服务器 Shell 报告当前目录的配置（zsh 加到 ~/.zshrc）：见图文版第 1 节
-远程文件浏览器 Ctrl+Shift+Alt+E
-预览：按住 Ctrl 点路径；下载：按住 Ctrl+Shift 点路径
-上传：拖进终端，或在文件浏览器里按 Shift+U
-（Mac 把 Ctrl 换成 Cmd，Alt 换成 Opt）
+```text
+先看 pwd 和 REMOTE Explorer。按 Ctrl 单击预览，Ctrl+Shift 单击下载，Mac 把 Ctrl 换成 Cmd。上传前在本机新建 new-samples，放一份 samples.tsv 副本，点远程文件面板按 Shift+U 选择该文件夹。最后运行 ls new-samples。你通常在哪一步找不到文件？
+```

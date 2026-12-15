@@ -1,9 +1,9 @@
-# E06 在本机打开服务器上的 Jupyter
+# E06 本机打开远程 JupyterLab
 
 > **这一期解决什么**：Jupyter 跑在服务器上，浏览器打开 `127.0.0.1:8888` 却什么都没有；"端口转发"听了好几遍还是不懂。
 > **学完能做到**：点一下 Jupyter 打印的地址就在 WispTerm 里打开；或者建一条固定的转发规则，用自己的浏览器访问。
 > **需要准备**：E02 里保存好的 SSH 配置；服务器上装好 JupyterLab（或 RStudio Server）。
-> **视频**：待发布
+> **视频**　[第 6 期 · 05:54](https://www.bilibili.com/video/BV1joUNzJEUg/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。
 
@@ -25,17 +25,17 @@ jupyter lab --no-browser --port 8899
 - `--no-browser`：服务器上没有浏览器，不用它自己去打开。
 - `--port 8899`：用哪个端口。课题组服务器上很多人共用，常用的 8888 往往已经被别人占了，换一个没人用的。
 
-启动后，输出里有一行带 `token=` 的地址：
+确认启动输出中的实际端口。若 8899 被占用，后面的 Remote port 也要跟着改。
 
-![图 1：服务器上启动 JupyterLab，输出里有 http://127.0.0.1:8899/lab?token=… 的地址](images/01-jupyter-start.jpg)
+地址示例为 `http://127.0.0.1:8899/lab?token=…`。省略号代表实际凭据，不要照抄这个链接。
 
-`token` 相当于这次启动的临时密码，不要发给别人。演示里这个 Jupyter 录完就关掉了，截图里的 token 已经失效。
+完整链接含有登录凭据。只在自己屏幕上查看，分享时隐藏启动日志、地址栏和 `jupyter server list` 输出。登录方式以自己的服务配置为准。参阅 [Jupyter Server 身份验证说明](https://jupyter-server.readthedocs.io/en/latest/operators/security.html)。
 
 ## 3. 最快的方法：点一下地址
 
 按住 `Ctrl`（macOS：`Cmd`）点击输出里 `http://127.0.0.1:8899/lab?token=…` 这一行。
 
-![图 2：JupyterLab 在终端右侧的浏览器面板里打开，左边列出项目里的 data、new-samples、results、scripts、README.md](images/02-jupyter-browser.jpg)
+![跟练版 · 在 JupyterLab 文件树里确认项目](images/02-lesson.jpg)
 
 **看到什么算成功**：右侧出现 JupyterLab，文件列表是服务器上项目里的文件。
 
@@ -64,7 +64,7 @@ url-open-mode = system-browser
 | Direction | `Local`：本机访问服务器；`Reverse`：服务器访问本机 | `Local` |
 | Local host / Local port | 本机这一头 | `127.0.0.1` / `8900` |
 | Remote host / Remote port | 服务器那一头，也就是 Jupyter 的端口 | `127.0.0.1` / `8899` |
-| Auto start | 打开 WispTerm 时是否自动启动这条规则 | 按需要 |
+| Auto start | 打开 WispTerm 时是否自动启动这条规则 | 跟练先关闭，原图已开启 |
 
 ![图 4：新建转发规则表单：Jupyter，lab-server，Local，本机 8900 到服务器 8899](images/04-forward-form.jpg)
 
@@ -80,11 +80,13 @@ url-open-mode = system-browser
 
 列表里的其他按键：`E` 编辑，`R` 重启，`A` 切换自动启动，`D` 删除。关掉这个标签页不会停止转发；不用了回到列表按空格停掉。
 
-## 5. RStudio Server 也是一样
+在浏览器里打开 `results/deg.csv`。跟练包的 `regulation` 列有 23 行 `up`、17 行 `down`、160 行 `ns`。如果结果对不上，先核对服务启动目录。用完停掉测试规则，只关闭自己的练习服务。
+
+## 图文补充 5. RStudio Server
 
 服务器装了 RStudio Server 的话，它默认在 8787 端口。新建一条规则，两边都填 `8787`，启动后打开 `http://127.0.0.1:8787`，用你在服务器上的用户名和密码登录。
 
-## 6. 反过来：让服务器用你电脑的网络
+## 图文补充 6. 反向转发
 
 有的服务器连不上外网，`pip install`、`install.packages()` 都失败，而你的电脑能上网（比如开着代理）。这时用 **Reverse**（反向转发），把你电脑的代理端口借给服务器：
 
@@ -128,9 +130,11 @@ export HTTPS_PROXY=http://127.0.0.1:7890
 
 ## 下一期
 
-第一季到这里结束。第二季开始给终端配一个 AI 助手：E07，十分钟配好 AI。
+第一季到这里结束。接着看 [E07 配好终端 AI，发出第一个问题](../../s2-ai/07-setup-ai/)。
 
 ---
+
+本页标为「跟练版」的画面取自成片。它们用原始操作局部和讲解卡展示步骤，避开账号、路径和凭据。以下记录说明原始截图的来源。
 
 **制作信息**：WispTerm 1.48.0 · macOS · 2026-12-15 · 截图由 Claude Computer Use 在隔离的演示环境
 （`tutorials/tools/demo-env.sh`）中实际操作截取，未合成、未修图，原始尺寸 1456×827。

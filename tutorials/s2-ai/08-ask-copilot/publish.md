@@ -1,51 +1,45 @@
-# E08 发布信息
+# E08 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第二季 AI 篇：给终端配一个懂生信的助手
+- **B 站**　[BV1VcUKz2EoF](https://www.bilibili.com/video/BV1VcUKz2EoF/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 08 看不懂 R 报错？选中两行问副驾
+- **时长**　播放器 05:31 · 本地成片 05:31（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　报错别全贴 / 先选这两行（本地 e08-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 8 期】报错看不懂？选中，发给 AI
-
-备选：
-
-- 【WispTerm 生信入门 第 8 期】R 包装不上？终端里一键问 AI
-- 不用再复制报错到网页了｜WispTerm 入门第 8 期
-
-## 封面文案
-
-主标题：选中就问
-副标题：给生物学家的终端课 · 第 8 期
-
-封面画面用 `images/03-answer.jpg`。
+【WispTerm 生信入门 第 8 期】看不懂 R 报错？选中两行问副驾
 
 ## 简介
 
-R 包报错、conda 装不上，复制到网页里再问一遍？
-这一期在终端里选中报错，一步发给 Copilot，让 AI 结合报错解释原因、给出步骤。
-接着第 7 期配好的 AI 做。
+```text
+拿 DESeq2 加载失败做例子，从选择报错、检查摘要，到验证当前 R 能不能找到包。没有安装 R 也能用示例文本跟练。
+需要 E07 的副驾。只用可公开的示例内容，不安装软件，不必故意卸载已有的包。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 1 分 28 秒）：
-00:00 选中就问
-00:06 这一期做什么
-00:13 说明
-00:21 选中报错
-00:28 发送给 Copilot
-00:39 把问题说清楚
-01:01 提问技巧
-01:14 回顾
-01:20 下期预告
+00:00 别只复制最后一行
+00:27 三种输出走三条路
+01:27 检查准备发送的内容
+02:26 把问题问到能检查
+03:50 侧栏里追问一次
+05:03 回顾与下期预告
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+
+提问模板
+这是本机终端里运行 Rscript 的输出。请引用关键报错，分开写已知事实和待确认项，只给一条只读检查建议，先不要执行。
+检查命令
+Rscript -e 'print(.libPaths())'
+DESeq2 的项目说明 https://bioconductor.org/packages/DESeq2/
+```
 
 ## 标签
 
-WispTerm、AI、R语言、Bioconductor、终端、科研工具、生信入门、生信
+WispTerm、Linux、终端、生信入门、科研工具、R语言、Copilot、报错排查
 
-## 置顶评论
+## 评论备选文案（未发）
 
-步骤：选中报错 → 命令中心「发送给 Copilot」→ 写清楚问题
-终端旁打开副驾侧栏：Ctrl+Shift+A（Mac：Cmd+Shift+A）
-本期例子：DESeq2 要用 BiocManager::install("DESeq2") 安装
+```text
+提问模板：这是本机终端里运行 Rscript 的输出。请引用关键报错，分开写已知事实和待确认项，只给一条只读检查建议，先不要执行。检查命令 Rscript -e 'print(.libPaths())' 。包的安装说明见 https://bioconductor.org/packages/DESeq2/ 。
+```

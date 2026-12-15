@@ -72,6 +72,8 @@
 
 ## 文档
 
+**B 站视频教程**　日常开发和办公看 [WispTerm 实用技巧](https://space.bilibili.com/249108235/lists/8423637?type=season)，可按期查找[配套练习](tutorials/tips/)。第一次接触生信可以跟着 [WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) 的 12 期视频做完一个[示例项目](tutorials/README.md)。
+
 [**文档索引**](docs/README.md) · [中文图文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [给生物学家的入门教程](tutorials/README.md) · [配置](docs/configuration.md) · [媒体](docs/media.md) · [模型接入](docs/ai-agent.md) · [Magpie](docs/magpie.md) · [SSH 转发](docs/port-forwarding.md) · [常见问题](docs/faq.md) · [开发指南](docs/development.md)
 
 ## 键盘快捷键

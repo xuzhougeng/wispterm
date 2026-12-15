@@ -1,9 +1,9 @@
-# E05 布置你的分析工作台
+# E05 把脚本、结果和进度摆在同一屏
 
 > **这一期解决什么**：一个窗口看脚本、一个窗口跑命令、一个窗口盯进度，来回切换找不到地方。
 > **学完能做到**：在一个标签页里分出三个面板，按需要调整布局和主题，把这套布局存成 Recipe，下次一键恢复。
 > **需要准备**：WispTerm 和演示项目 `rnaseq-demo`（见 [E01](../01-first-look/)）。不需要服务器和 AI。
-> **视频**：待发布
+> **视频**　[第 5 期 · 06:16](https://www.bilibili.com/video/BV1joUNzJEwY/) · [完整合集](https://space.bilibili.com/249108235/lists/9810425?type=season) · [跟练分镜](script.md)
 
 快捷键先写 Windows，括号里是 macOS。下面每个操作都可以在命令中心（`Ctrl+Shift+P`，macOS：`Cmd+Shift+P`）里输入名字找到，记不住快捷键也没关系。
 
@@ -36,7 +36,7 @@ WispTerm 里有两层：
 cat scripts/plot_volcano.R
 ```
 
-然后按 `Ctrl+Shift++`（macOS：`Cmd+Shift++`）**向右分屏**。右边出现一个新终端，目录和左边一样，直接运行脚本：
+然后按 `Ctrl+Shift++`（macOS：`Cmd+Shift++`）**向右分屏**。右边出现新终端。用 `pwd` 确认位置。没有 R 可以只运行 `ls results`。重新绘图会覆盖同名结果，请在练习副本中运行。
 
 ```bash
 Rscript scripts/plot_volcano.R
@@ -50,7 +50,18 @@ Rscript scripts/plot_volcano.R
 
 ## 4. 向下分屏：再开一块盯进度
 
-先点一下右边的面板，再按 `Ctrl+Shift+-`（macOS：`Cmd+Shift+-`）**向下分屏**。在新面板里模拟一个逐个样本跑质控的长任务：
+先点一下右边的面板，再按 `Ctrl+Shift+-`（macOS：`Cmd+Shift+-`）**向下分屏**。在新面板里模拟逐个处理样本。只选与你的 Shell 对应的一段。
+
+**Windows PowerShell**
+
+```powershell
+foreach ($f in (Get-ChildItem data/fastq/*.fastq)) {
+    $f.Name
+    Start-Sleep -Seconds 2
+}
+```
+
+**Bash 或 zsh**
 
 ```bash
 for f in data/fastq/*.fastq; do echo "[$(date +%T)] QC $(basename $f) ... ok"; sleep 2; done
@@ -151,7 +162,7 @@ Recipe 保存的是**布局和目录**，不保存终端里的输出，也不会
 
 ## 下一期
 
-E06：在本机打开服务器上的 Jupyter 和 RStudio。
+[E06 在本机打开远程 JupyterLab](../06-jupyter-forward/)。
 
 ---
 

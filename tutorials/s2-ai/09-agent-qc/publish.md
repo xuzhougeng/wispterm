@@ -1,53 +1,46 @@
-# E09 发布信息
+# E09 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第二季 AI 篇：给终端配一个懂生信的助手
+- **B 站**　[BV1ecUKz2EkV](https://www.bilibili.com/video/BV1ecUKz2EkV/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 09 让 Agent 统计样本，先审再写
+- **时长**　播放器 05:47 · 本地成片 05:47（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　AI 要改文件 / 该按哪个键（本地 e09-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 9 期】一句话让 Agent 做完质控汇总
-
-备选：
-
-- 【WispTerm 生信入门 第 9 期】AI 动手前先问你：允许、拒绝、纠正
-- 让 AI 替你写命令，但每一步你说了算｜WispTerm 入门第 9 期
-
-## 封面文案
-
-主标题：AI 动手
-副标题：给生物学家的终端课 · 第 9 期
-
-封面画面用 `images/04-result.jpg`。
+【WispTerm 生信入门 第 9 期】让 Agent 统计样本，先审再写
 
 ## 简介
 
-知道要做质控，但命令一条都写不出来？
-这一期把任务交给 Agent：看懂每一步要执行什么，该允许的允许，该拒绝的拒绝，最后拿到质控汇总表。
-演示里还拒绝了一条带 rm -rf 的危险命令。
+```text
+用六个模拟文件练习审核工具请求。遇到错误路径先拒绝，再用已有脚本独立核对表格。
+需要 E07 的副驾、已启用工具的配置和 rnaseq-demo 练习副本。权限选 Ask，项目路径换成自己的绝对路径。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 1 分 54 秒）：
-00:00 AI 动手
-00:06 这一期做什么
-00:14 说明
-00:23 把任务说清楚
-00:32 每一步都先问你
-00:44 危险命令要拒绝
-00:59 写文件前先看
-01:07 拿到结果
-01:22 三种权限
-01:33 回顾
-01:45 下期预告
+00:00 这条请求你会同意吗
+00:30 从绝对路径写起
+01:57 逐条看工具请求
+03:36 写入之前和之后
+04:17 不靠同一份回答验收
+05:18 回顾与下期预告
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+
+在【练习副本绝对路径】内，只读取 data/fastq 中的模拟文件，按样本统计记录数、平均读长和平均碱基质量值（Phred+33）。先列计划，确认后只新建 results/qc_summary.md。若文件已存在就停下。不要安装、删除、移动或覆盖文件。
+核对值为 6 个样本，各 40 条，平均长度 60。
+```
 
 ## 标签
 
-WispTerm、AI、Agent、fastq、质控、生信入门、生信、教程
+WispTerm、Linux、终端、生信入门、科研工具、Agent、FASTQ、数据核对
 
-## 置顶评论
+## 已置顶评论
 
-好任务的四要素：在哪里（绝对路径）、做什么、结果放哪、有什么限制
-确认卡片：Enter 允许，Esc 拒绝；Esc 也能中途叫停
-权限：/permission ask | auto | full
+```text
+跟练提问模板（00:30）
+把【练习副本绝对路径】换成自己的练习目录，权限选 Ask。
+在【练习副本绝对路径】内，只读取 data/fastq 中的模拟文件，按样本统计记录数、平均读长和平均碱基质量值（Phred+33）。先列计划，确认后只新建 results/qc_summary.md。若文件已存在就停下。不要安装、删除、移动或覆盖文件。
+核对值为 6 个样本，各 40 条，平均长度 60。
+项目自带脚本只核对记录数和平均读长。ctrl_rep1 的平均碱基质量约为 32.86。
+```

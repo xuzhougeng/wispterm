@@ -1,53 +1,45 @@
-# E04 发布信息
+# E04 发布信息 · 跟练版
 
-- **BV 号**：（发布后填写）
-- **发布日期**：
-- **合集**：第一季 入门篇：不用 AI，先把终端用顺
+- **B 站**　[BV1joUNzJEG3](https://www.bilibili.com/video/BV1joUNzJEG3/) · 独立投稿 · 2026-12-15（北京时间）
+- **合集**　[WispTerm 生信入门](https://space.bilibili.com/249108235/lists/9810425?type=season) · 04 用 tmux 验证断线后任务还在跑
+- **时长**　播放器 05:47 · 本地成片 05:46（四舍五入）
+- **投稿设置**　科技数码 · 含 AI 生成内容（MiniMax 合成旁白）
+- **封面**　断线之后 / 任务还在跑吗（本地 e04-cover.jpg）
 
 ## 标题
 
-【WispTerm 生信入门 第 4 期】合上电脑，比对还在服务器上跑
-
-备选：
-
-- 【WispTerm 生信入门 第 4 期】不用记 tmux 命令，任务断网也不丢
-- 网一断任务就没了？｜WispTerm 入门第 4 期
-
-## 封面文案
-
-主标题：断网不断任务
-副标题：给生物学家的终端课 · 第 4 期
-
-封面画面用 `images/03-reattached.jpg`。
+【WispTerm 生信入门 第 4 期】用 tmux 验证断线后任务还在跑
 
 ## 简介
 
-比对跑了一半，笔记本一合盖、网络一断，任务就没了？
-这一期用 WispTerm 的 tmux 入口在服务器上开一个不会断的终端，断开以后一个回车接回来。
-需要服务器上装有 tmux（用 tmux -V 查看）。
+```text
+用一个带时间戳的小循环验证断开前后的进度，认清退出客户端和关闭远程面板的区别。
+已保存的 SSH 配置和一台允许使用 tmux 的 Linux 服务器。只在空闲的练习会话中测试。
+演示基于 WispTerm 1.48.0，使用模拟项目和 AI 合成旁白。
 
-分章（解说版：截图加旁白，时长 1 分 36 秒）：
-00:00 断网不断任务
-00:07 这一期做什么
-00:15 为什么会断
-00:27 打开 tmux 标签页
-00:40 跑一个长任务
-00:47 断开，再接回来
-01:02 别用关闭来离开
-01:15 回顾
-01:27 下期预告
+00:00 用两行时间戳证明任务在跑
+00:29 先检查服务器上的 tmux
+01:30 从正确的入口开始
+02:13 运行一个三分钟的计数器
+02:53 离开客户端和关闭面板的区别
+04:24 接回空窗口时怎么查
 
-图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
-下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
+练习数据 https://github.com/xuzhougeng/wispterm/tree/main/tutorials/demo-data/rnaseq-demo
+下载 WispTerm https://github.com/xuzhougeng/wispterm/releases/latest
+
+空闲练习面板中运行
+for i in $(seq 1 60); do echo "$(date +%T) batch $i"; sleep 3; done
+```
 
 ## 标签
 
-WispTerm、Linux、tmux、SSH、终端、科研工具、生信入门、生信
+WispTerm、Linux、终端、生信入门、科研工具、tmux、SSH、长任务
 
-## 置顶评论
+## 已置顶评论
 
-本期步骤：新建会话（Ctrl+Shift+T）→ tmux → 选服务器
-离开但让任务继续跑：直接退出 WispTerm 或切走，不要关闭 tmux 标签页
-其他客户端接回：tmux ls；tmux attach -t wispterm-服务器名
-
-你在服务器上跑过最久的任务是多久？
+```text
+跟练命令（02:13）
+新建会话 → tmux → 选择服务器。只在空闲的练习面板里运行这一行
+for i in $(seq 1 60); do echo "$(date +%T) batch $i"; sleep 3; done
+记下离开前的批次号，保存好其他工作后退出客户端，约 20 秒后从同一入口接回。看一看离开期间有没有新的时间戳。别点关闭面板。
+```
