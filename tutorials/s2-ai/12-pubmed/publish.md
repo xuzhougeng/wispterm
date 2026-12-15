@@ -26,6 +26,15 @@
 这一期在副驾里一句话检索 PubMed，拿到带 PMID 的文献清单和一句话结论，再自己核对原文。
 第二季最后一期。
 
+分章（解说版：截图加旁白，时长 1 分 08 秒）：
+00:00 查文献
+00:06 这一期做什么
+00:13 说明
+00:22 一句话检索
+00:36 一定要核对
+00:49 回顾
+00:57 第三季预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

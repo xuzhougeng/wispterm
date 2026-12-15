@@ -26,6 +26,19 @@
 这一期把任务交给 Agent：看懂每一步要执行什么，该允许的允许，该拒绝的拒绝，最后拿到质控汇总表。
 演示里还拒绝了一条带 rm -rf 的危险命令。
 
+分章（解说版：截图加旁白，时长 1 分 54 秒）：
+00:00 AI 动手
+00:06 这一期做什么
+00:14 说明
+00:23 把任务说清楚
+00:32 每一步都先问你
+00:44 危险命令要拒绝
+00:59 写文件前先看
+01:07 拿到结果
+01:22 三种权限
+01:33 回顾
+01:45 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

@@ -25,6 +25,16 @@
 同样的分析换一批样本，又要从头跟 AI 说一遍、再走一遍弯路？
 这一期用 /沉淀 把一次成功的对话整理成技能，以后用 $技能名 一句话复用。
 
+分章（解说版：截图加旁白，时长 1 分 05 秒）：
+00:00 沉淀技能
+00:05 这一期做什么
+00:13 什么是技能
+00:22 /沉淀 生成预览
+00:33 确认保存
+00:41 技能中心
+00:49 回顾
+00:59 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

@@ -26,6 +26,19 @@ Jupyter 跑在服务器上，浏览器打开 localhost 却什么都没有？
 这一期讲端口转发：按住 Ctrl 点 Jupyter 的地址直接打开；或者建一条固定规则，用自己的浏览器访问；再顺带讲讲反向转发。
 第一季最后一期。
 
+分章（解说版：截图加旁白，时长 2 分 10 秒）：
+00:00 点一下就打开
+00:08 这一期做什么
+00:17 为什么本机打不开
+00:28 启动 Jupyter
+00:45 最快：点一下地址
+00:56 固定：端口转发页
+01:05 填写规则
+01:21 启动规则
+01:36 反过来：反向转发
+01:46 回顾
+01:59 第二季预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

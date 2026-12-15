@@ -26,6 +26,17 @@
 这一期用 WispTerm 的 tmux 入口在服务器上开一个不会断的终端，断开以后一个回车接回来。
 需要服务器上装有 tmux（用 tmux -V 查看）。
 
+分章（解说版：截图加旁白，时长 1 分 36 秒）：
+00:00 断网不断任务
+00:07 这一期做什么
+00:15 为什么会断
+00:27 打开 tmux 标签页
+00:40 跑一个长任务
+00:47 断开，再接回来
+01:02 别用关闭来离开
+01:15 回顾
+01:27 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

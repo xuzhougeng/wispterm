@@ -26,6 +26,17 @@ R 包报错、conda 装不上，复制到网页里再问一遍？
 这一期在终端里选中报错，一步发给 Copilot，让 AI 结合报错解释原因、给出步骤。
 接着第 7 期配好的 AI 做。
 
+分章（解说版：截图加旁白，时长 1 分 28 秒）：
+00:00 选中就问
+00:06 这一期做什么
+00:13 说明
+00:21 选中报错
+00:28 发送给 Copilot
+00:39 把问题说清楚
+01:01 提问技巧
+01:14 回顾
+01:20 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

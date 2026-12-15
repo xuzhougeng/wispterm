@@ -25,6 +25,16 @@
 每开一次对话，都要重新交代参考基因组在哪、结果放哪？
 这一期用 /记住 让 AI 长期记住项目约定，在记忆中心管理；再用对话中心找回以前的对话接着做。
 
+分章（解说版：截图加旁白，时长 1 分 11 秒）：
+00:00 AI 记住了
+00:05 这一期做什么
+00:13 /记住
+00:21 记忆中心
+00:33 新对话自动用上
+00:42 对话中心
+00:54 回顾
+01:03 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

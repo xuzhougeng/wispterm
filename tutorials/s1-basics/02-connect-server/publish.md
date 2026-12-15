@@ -26,6 +26,18 @@
 这一期把服务器存成一个 SSH 配置，以后选中回车就登录，还能随时看到网络延迟。
 需要准备：服务器地址、用户名、端口，以及密码或密钥。
 
+分章（解说版：截图加旁白，时长 2 分 05 秒）：
+00:00 一个回车就登录
+00:10 这一期做什么
+00:18 先准备四样东西
+00:30 打开 SSH 列表
+00:43 填写服务器信息
+01:06 保存并连接
+01:18 看看网络延迟
+01:35 下次一个回车
+01:43 回顾
+01:56 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

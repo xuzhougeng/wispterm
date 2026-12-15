@@ -26,6 +26,18 @@
 这一期在服务器上直接预览图片和 PDF，按住 Ctrl+Shift 点路径就下载，拖进来或按 Shift+U 就上传。
 接着第 2 期保存好的 SSH 配置做。
 
+分章（解说版：截图加旁白，时长 1 分 59 秒）：
+00:00 点一下就看
+00:08 这一期做什么
+00:16 告诉 WispTerm 当前目录
+00:33 远程文件浏览器
+00:46 预览服务器上的图
+00:56 预览 PDF
+01:07 一键下载
+01:18 上传数据
+01:32 回顾
+01:49 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 

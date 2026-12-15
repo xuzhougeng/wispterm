@@ -26,6 +26,19 @@
 这一期讲清楚三个概念，用 DeepSeek 快速配置或者手动新建任意服务，打开副驾问出第一个问题。
 需要准备一个模型服务的 API Key。
 
+分章（解说版：截图加旁白，时长 2 分 02 秒）：
+00:00 配好 AI
+00:08 这一期做什么
+00:18 先搞懂三个词
+00:33 最快：快速配置 DeepSeek
+00:42 新建 LLM 提供方
+00:53 以 MiniMax 为例
+01:10 说明
+01:18 问第一个问题
+01:36 换模型
+01:43 回顾
+01:54 下期预告
+
 图文版和练习数据：https://github.com/xuzhougeng/wispterm/tree/main/tutorials
 下载 WispTerm：https://github.com/xuzhougeng/wispterm/releases/latest
 
