@@ -327,7 +327,7 @@ WispTerm 沿用 [Ghostty 的核心与运行时分离设计](https://github.com/g
 <details>
 <summary>版本</summary>
 
-桌面应用版本来自仓库根目录的 `build.zig.zon`（当前为 `1.49.0`），也是
+桌面应用版本来自仓库根目录的 `build.zig.zon`（当前为 `1.50.0`），也是
 `wispterm --version`、release notes、桌面发布包和命令中心 `Version` 条目使用的版本。
 
 `remote/` 下的 WispTerm Remote 网页控制台/中继有独立的 npm/web 版本（当前为
@@ -345,7 +345,7 @@ WispTerm 基于 [arya-s/phantty](https://github.com/arya-s/phantty) 的 Zig 和 
 <details>
 <summary>引用与致谢模板</summary>
 
-Xu, Z.-G. (2026). *WispTerm* (Version 1.49.0) [Computer software]. Zenodo.
+Xu, Z.-G. (2026). *WispTerm* (Version 1.50.0) [Computer software]. Zenodo.
 https://doi.org/10.5281/zenodo.20660541
 
 可直接复制的致谢模板：
@@ -354,7 +354,7 @@ https://doi.org/10.5281/zenodo.20660541
 我们在生命科学数据分析中使用 WispTerm 作为计算环境的一部分，用于远程计算流程、
 可重复的命令行处理，以及相关文献与分析代码的整理。
 
-Xu, Z.-G. (2026). WispTerm (Version 1.49.0) [Computer software]. Zenodo.
+Xu, Z.-G. (2026). WispTerm (Version 1.50.0) [Computer software]. Zenodo.
 https://doi.org/10.5281/zenodo.20660541
 ```
 
