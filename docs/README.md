@@ -1,6 +1,6 @@
 # WispTerm documentation
 
-[Download WispTerm](https://github.com/xuzhougeng/wispterm/releases/latest) · [中文图文教程](https://xuzhougeng.github.io/wispterm/tutorial.zh.html) · [FAQ](faq.md) · [Known issues](../KNOWN_ISSUES.md)
+[Download WispTerm](https://github.com/xuzhougeng/wispterm/releases/latest) · [中文图文教程](https://xuzhougeng.github.io/wispterm/tutorials/) · [FAQ](faq.md) · [Known issues](../KNOWN_ISSUES.md)
 
 ## Using WispTerm
 
@@ -30,7 +30,8 @@ Start with [building, testing and packaging](development.md). For changes that c
 
 | Source | Purpose |
 | --- | --- |
-| [English](index.html) · [中文](zh.html) · [Tutorial](tutorial.zh.html) | Landing pages and walkthrough |
+| [English](index.html) · [中文](zh.html) | Landing pages |
+| [教程首页](tutorials/index.html) · [远程控制教程](tutorials/remote-control.html) · [使用手册](tutorial.zh.html) | Chinese tutorial index, illustrated articles and the feature walkthrough |
 | [Copilot](ai.html) · [中文](ai.zh.html) · [Use cases](use-cases.html) · [中文案例](use-cases.zh.html) | Model setup and examples |
 | [Theme gallery](themes.html) · [Shared styles](style.css) · [Theme switcher](theme.js) | Appearance and navigation |
 | [Assets](assets/) · [Screenshot notes](assets/tutorial/README.md) | Artwork, diagrams and captures |

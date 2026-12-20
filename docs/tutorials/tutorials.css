@@ -1,0 +1,63 @@
+/* Tutorial hub and the illustrated articles under /tutorials/. */
+.hub-intro { padding: 64px 0 36px; }
+.hub-intro h1 { font-size: clamp(2.1rem, 4.4vw, 3.2rem); line-height: 1.25; margin: 0 0 18px; }
+.hub-intro > p { color: var(--fg-muted); line-height: 1.9; max-width: 680px; margin: 0; }
+.hub-guide { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; margin: 34px 0 0; padding: 24px 0 0; border-top: 1px solid var(--border); }
+.hub-guide dt { font-weight: 600; margin-bottom: 6px; }
+.hub-guide dd { margin: 0; color: var(--fg-muted); font-size: 0.9rem; line-height: 1.85; }
+
+.hub-feature { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 32px; align-items: center; padding: 28px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elev); }
+.hub-feature h2 { margin: 10px 0 12px; font-size: 1.5rem; line-height: 1.45; letter-spacing: -0.02em; }
+.hub-feature h2 a { color: var(--fg); }
+.hub-feature h2 a:hover { color: var(--accent); }
+.hub-feature p { color: var(--fg-muted); font-size: 0.94rem; line-height: 1.85; margin: 0 0 14px; }
+.hub-feature img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
+.hub-tag { display: inline-block; font-size: 0.78rem; color: var(--on-accent); background: var(--accent); border-radius: 4px; padding: 2px 9px; font-weight: 600; }
+
+.hub-tools { display: grid; gap: 16px; margin: 40px 0 8px; }
+.hub-tools[hidden] { display: none; }
+.hub-search { width: 100%; max-width: 420px; min-height: 44px; padding: 10px 14px; font: inherit; font-size: 1rem; color: var(--fg); background: var(--bg-code); border: 1px solid var(--border); border-radius: 8px; }
+.hub-search::placeholder { color: var(--fg-dim); }
+.hub-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.hub-filters button { font: inherit; font-size: 0.88rem; min-height: 40px; padding: 7px 14px; color: var(--fg-muted); background: none; border: 1px solid var(--border); border-radius: 999px; cursor: pointer; }
+.hub-filters button:hover { color: var(--fg); border-color: var(--accent); }
+.hub-filters button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.hub-count { color: var(--fg-muted); font-size: 0.86rem; margin: 0; }
+
+.hub-group { padding: 34px 0 10px; }
+.hub-group > h2 { font-size: 1.35rem; margin: 0 0 6px; letter-spacing: -0.02em; }
+.hub-group > p { color: var(--fg-muted); font-size: 0.92rem; line-height: 1.8; margin: 0 0 18px; }
+.hub-list { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--border); }
+.hub-item { display: grid; grid-template-columns: 52px minmax(0, 1fr) 250px; gap: 20px; padding: 20px 0; border-top: 1px solid var(--border); }
+.hub-item[hidden], .hub-group[hidden] { display: none; }
+.hub-no { font-family: var(--font-mono); font-size: 0.86rem; color: var(--accent); padding-top: 3px; }
+.hub-item h3 { margin: 0 0 6px; font-size: 1.04rem; line-height: 1.5; }
+.hub-item h3 a { color: var(--fg); }
+.hub-item h3 a:hover { color: var(--accent); }
+.hub-item p { margin: 0; color: var(--fg-muted); font-size: 0.9rem; line-height: 1.8; }
+.hub-meta { font-size: 0.85rem; line-height: 1.8; color: var(--fg-muted); }
+.hub-meta span { display: block; }
+.hub-meta a { text-decoration: underline; text-underline-offset: 3px; }
+.hub-empty { padding: 40px 0; color: var(--fg-muted); }
+.hub-end { margin: 36px 0 64px; color: var(--fg-muted); font-size: 0.92rem; line-height: 1.9; }
+
+.crumbs { font-size: 0.86rem; color: var(--fg-muted); margin: 0 0 22px; }
+.tut-facts { margin: 28px 0 0; padding: 20px 0 0; border-top: 1px solid var(--border); display: grid; gap: 12px; }
+.tut-facts > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 16px; font-size: 0.92rem; line-height: 1.85; }
+.tut-facts dt { font-weight: 600; }
+.tut-facts dd { margin: 0; color: var(--fg-muted); }
+.tut-dialog { max-width: 620px; }
+.tut-who { display: inline-block; font-size: 0.78rem; color: var(--accent-2); border: 1px solid currentColor; border-radius: 4px; padding: 1px 8px; margin: 0 0 12px; }
+.tut-check { padding-left: 22px; }
+.tut-check li { margin: 8px 0; }
+
+@media (max-width: 860px) {
+  .hub-feature { grid-template-columns: 1fr; padding: 20px; }
+  .hub-item { grid-template-columns: 44px minmax(0, 1fr); gap: 8px 14px; }
+  .hub-meta { grid-column: 2; }
+}
+@media (max-width: 640px) {
+  .hub-intro { padding-top: 36px; }
+  .hub-guide { grid-template-columns: 1fr; gap: 18px; }
+  .hub-search { max-width: none; }
+}
