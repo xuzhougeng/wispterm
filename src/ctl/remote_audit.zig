@@ -168,6 +168,8 @@ fn appendLine(allocator: std.mem.Allocator, path: []const u8, line: []const u8, 
 
 fn openForAppend(path: []const u8) !std.Io.File {
     return std.Io.Dir.cwd().createFile(app_io.io(), path, .{
+        // Windows needs read access to report the file's size.
+        .read = true,
         .truncate = false,
         .permissions = app_io.permissions(0o600),
     });

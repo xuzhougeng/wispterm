@@ -127,8 +127,10 @@ pub const State = struct {
     }
 
     fn reset(self: *State) void {
-        std.crypto.secureZero(u8, &self.code_buf);
         self.* = .{};
+        // Last: the default of `code_buf` is undefined, so the assignment
+        // above may leave the old bytes or fill it with a debug pattern.
+        std.crypto.secureZero(u8, &self.code_buf);
     }
 
     pub fn rows(self: *const State) []const Row {
