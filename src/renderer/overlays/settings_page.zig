@@ -27,6 +27,20 @@ pub const SETTINGS_LAN_STREAM_ROW: usize = SETTINGS_CONTROL_ROW_START + 21;
 /// The LAN screen stream exists only on macOS (see `lan_stream.supported`);
 /// mirrored here so this pure module stays free of platform imports.
 pub const LAN_STREAM_SUPPORTED = builtin.os.tag == .macos;
+/// The Remote category ends with the devices paired for agent control: one
+/// row each, or a single row saying there are none. Unlike every other row
+/// these come and go, so their ids sit apart from the fixed ones. The list
+/// itself belongs to `ctl/pair_ui.zig`; this page only knows how long it is.
+pub const SETTINGS_PAIRED_NONE_ROW: usize = 900;
+pub const SETTINGS_PAIRED_ROW_BASE: usize = 1000;
+/// More pairings than this are not listed.
+pub const MAX_PAIRED_ROWS: usize = 64;
+
+/// Which paired device a row id stands for.
+pub fn pairedIndex(row_id: usize) ?usize {
+    if (row_id < SETTINGS_PAIRED_ROW_BASE or row_id >= SETTINGS_PAIRED_ROW_BASE + MAX_PAIRED_ROWS) return null;
+    return row_id - SETTINGS_PAIRED_ROW_BASE;
+}
 
 pub const Category = enum {
     general,
@@ -127,6 +141,8 @@ pub const Action = enum {
     edit_remote_session_key,
     commit_remote_field,
     toggle_lan_stream,
+    /// Remove the paired device under the focus; asked for a second time.
+    remove_paired_device,
     toggle_start_menu,
     toggle_startup,
     open_raw_config,
@@ -206,6 +222,44 @@ pub const State = struct {
     remote_draft_invalid: bool = false,
     remote_draft_len: usize = 0,
     remote_draft: [255]u8 = undefined,
+    /// How many paired devices the Remote category lists.
+    paired_count: usize = 0,
+    /// The paired device whose removal waits for a second Enter.
+    paired_confirm: ?usize = null,
+    /// The first row the list showed last time. The list keeps still while the
+    /// focused row stays in view, so a row does not move under the pointer
+    /// between the two clicks that remove a paired device.
+    first_row: usize = 0,
+
+    /// Rows of the selected category, the paired devices included.
+    pub fn rowCount(self: *const State) usize {
+        const fixed = categoryRows(self.category).len;
+        if (self.category != .remote) return fixed;
+        return fixed + @max(1, self.paired_count);
+    }
+
+    pub fn rowAt(self: *const State, index: usize) ?usize {
+        const fixed = categoryRows(self.category);
+        if (index < fixed.len) return fixed[index];
+        if (self.category != .remote) return null;
+        const extra = index - fixed.len;
+        if (self.paired_count == 0) return if (extra == 0) SETTINGS_PAIRED_NONE_ROW else null;
+        return if (extra < self.paired_count) SETTINGS_PAIRED_ROW_BASE + extra else null;
+    }
+
+    /// The list of paired devices was read again: `count` of them now.
+    pub fn setPairedCount(self: *State, count: usize) void {
+        const shown = @min(count, MAX_PAIRED_ROWS);
+        if (shown == self.paired_count) return;
+        self.paired_count = shown;
+        self.paired_confirm = null;
+        if (self.category != .remote) return;
+        // The row under the focus may be gone: fall back to the last one.
+        for (0..self.rowCount()) |index| {
+            if (self.rowAt(index) == self.focus) return;
+        }
+        self.focus = self.rowAt(self.rowCount() - 1).?;
+    }
 
     pub fn open(self: *State) void {
         self.closePicker(null);
@@ -221,6 +275,7 @@ pub const State = struct {
         self.endProxyEdit();
         self.endResearchProxyEdit();
         self.endRemoteEdit();
+        self.paired_confirm = null;
         const rows = categoryRows(category);
         if (rows.len == 0) return;
         self.category = category;
@@ -228,23 +283,32 @@ pub const State = struct {
     }
 
     pub fn focusIndex(self: *const State) usize {
-        const rows = categoryRows(self.category);
-        for (rows, 0..) |row, idx| {
-            if (row == self.focus) return idx;
+        for (0..self.rowCount()) |idx| {
+            if (self.rowAt(idx) == self.focus) return idx;
         }
         return 0;
     }
 
     fn moveFocus(self: *State, delta: isize) void {
-        const rows = categoryRows(self.category);
-        if (rows.len == 0) return;
+        self.paired_confirm = null;
+        const row_count = self.rowCount();
+        if (row_count == 0) return;
         const current: isize = @intCast(self.focusIndex());
-        const count: isize = @intCast(rows.len);
-        self.focus = rows[@intCast(@mod(current + delta, count))];
+        const count: isize = @intCast(row_count);
+        self.focus = self.rowAt(@intCast(@mod(current + delta, count))).?;
+    }
+
+    /// Enter or a click on a paired device: the first asks, the second
+    /// removes. Delete and Backspace ask too.
+    fn pairedPrimary(self: *State, index: usize) ?Action {
+        if (self.paired_confirm == index) return .remove_paired_device;
+        self.paired_confirm = index;
+        return null;
     }
 
     pub fn close(self: *State, allocator: ?std.mem.Allocator) void {
         self.visible = false;
+        self.paired_confirm = null;
         self.endProxyEdit();
         self.endResearchProxyEdit();
         self.endRemoteEdit();
@@ -559,6 +623,16 @@ pub const State = struct {
                 else => null,
             };
         }
+        if (pairedIndex(self.focus)) |index| {
+            const armed = self.paired_confirm == index;
+            switch (ev.key) {
+                .enter => return self.pairedPrimary(index),
+                .delete, .backspace => if (!armed) return self.pairedPrimary(index),
+                else => {},
+            }
+        }
+        // Any other key takes back a removal that was waiting for its Enter.
+        self.paired_confirm = null;
         switch (ev.key) {
             .escape => return null,
             .arrow_down, .tab => {
@@ -605,10 +679,20 @@ pub const State = struct {
             if (!self.selectPickerIndex(row_index)) return null;
             return .choose_picker_value;
         }
-        const rows = categoryRows(self.category);
-        if (row_index >= rows.len) return null;
-        const row = rows[row_index];
+        const row = self.rowAt(row_index) orelse return null;
+        if (self.paired_confirm != null and self.focus != row) {
+            // A removal was waiting for its second press. A click on any other
+            // row only calls it off: it must not also switch that row.
+            self.paired_confirm = null;
+            self.focus = row;
+            return null;
+        }
+        if (pairedIndex(row)) |index| {
+            self.focus = row;
+            return self.pairedPrimary(index);
+        }
         self.focus = row;
+        if (row == SETTINGS_PAIRED_NONE_ROW) return null;
 
         if (row == SETTINGS_FONT_SIZE_ROW) {
             return switch (layout.fontControlAt(x) orelse return null) {
@@ -650,7 +734,7 @@ pub const State = struct {
     }
 
     pub fn firstVisibleRow(self: *const State, visible_rows: usize) usize {
-        const row_count = categoryRows(self.category).len;
+        const row_count = self.rowCount();
         if (visible_rows == 0 or row_count <= visible_rows) return 0;
         const focus = @min(self.focusIndex(), row_count - 1);
         if (focus < visible_rows) return 0;
@@ -774,6 +858,129 @@ test "remote category lists the remote-* rows and the LAN stream only on macOS" 
     try std.testing.expectEqual(@as(usize, if (LAN_STREAM_SUPPORTED) 5 else 4), rows.len);
     try std.testing.expectEqual(Category.remote, categoryAt(3).?);
     try std.testing.expectEqual(if (shell_integration.supported) @as(usize, 5) else 4, categoryCount());
+}
+
+test "the remote category ends with the paired devices, or one row saying there are none" {
+    var state = State{ .visible = true };
+    state.selectCategory(.remote);
+    const fixed = categoryRows(.remote).len;
+
+    try std.testing.expectEqual(fixed + 1, state.rowCount());
+    try std.testing.expectEqual(SETTINGS_PAIRED_NONE_ROW, state.rowAt(fixed).?);
+    try std.testing.expectEqual(@as(?usize, null), state.rowAt(fixed + 1));
+
+    state.setPairedCount(2);
+    try std.testing.expectEqual(fixed + 2, state.rowCount());
+    try std.testing.expectEqual(SETTINGS_REMOTE_ENABLED_ROW, state.rowAt(0).?);
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE, state.rowAt(fixed).?);
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE + 1, state.rowAt(fixed + 1).?);
+    try std.testing.expectEqual(@as(?usize, null), state.rowAt(fixed + 2));
+    try std.testing.expectEqual(@as(?usize, 1), pairedIndex(SETTINGS_PAIRED_ROW_BASE + 1));
+    try std.testing.expectEqual(@as(?usize, null), pairedIndex(SETTINGS_PAIRED_NONE_ROW));
+    try std.testing.expectEqual(@as(?usize, null), pairedIndex(SETTINGS_REMOTE_ENABLED_ROW));
+    try std.testing.expectEqual(@as(?usize, null), pairedIndex(SETTINGS_PAIRED_ROW_BASE + MAX_PAIRED_ROWS));
+
+    // Other categories never grow, whatever is paired.
+    state.selectCategory(.appearance);
+    try std.testing.expectEqual(APPEARANCE_ROWS.len, state.rowCount());
+    try std.testing.expectEqual(@as(?usize, null), state.rowAt(APPEARANCE_ROWS.len));
+
+    // A list longer than the page shows is cut, not overrun.
+    state.setPairedCount(MAX_PAIRED_ROWS + 9);
+    try std.testing.expectEqual(MAX_PAIRED_ROWS, state.paired_count);
+}
+
+test "arrow keys walk from the fixed remote rows into the paired devices and wrap" {
+    var state = State{ .visible = true };
+    state.selectCategory(.remote);
+    state.setPairedCount(2);
+
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .arrow_up }));
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE + 1, state.focus);
+    try std.testing.expectEqual(state.rowCount() - 1, state.focusIndex());
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .arrow_up }));
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE, state.focus);
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .arrow_down }));
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .arrow_down }));
+    try std.testing.expectEqual(SETTINGS_REMOTE_ENABLED_ROW, state.focus);
+
+    // The view follows the focus into the list.
+    state.focus = SETTINGS_PAIRED_ROW_BASE + 1;
+    try std.testing.expectEqual(state.rowCount() - 3, state.firstVisibleRow(3));
+
+    // With nothing paired the lone row can be reached and does nothing.
+    state.setPairedCount(0);
+    try std.testing.expectEqual(SETTINGS_PAIRED_NONE_ROW, state.focus);
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .enter }));
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+}
+
+test "a paired device is removed by Enter twice; anything else in between takes it back" {
+    var state = State{ .visible = true };
+    state.selectCategory(.remote);
+    state.setPairedCount(2);
+    state.focus = SETTINGS_PAIRED_ROW_BASE;
+
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .enter }));
+    try std.testing.expectEqual(@as(?usize, 0), state.paired_confirm);
+    try std.testing.expectEqual(Action.remove_paired_device, state.handleKey(.{ .key = .enter }).?);
+
+    // Delete and Backspace ask as well, but never confirm.
+    state.paired_confirm = null;
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .delete }));
+    try std.testing.expectEqual(@as(?usize, 0), state.paired_confirm);
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .delete }));
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .backspace }));
+    try std.testing.expectEqual(@as(?usize, 0), state.paired_confirm);
+
+    // Escape, a stray key, moving away, the wheel, another category: all cancel.
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .escape }));
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    _ = state.handleKey(.{ .key = .enter });
+    _ = state.handleKey(.{ .key = .arrow_right });
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    _ = state.handleKey(.{ .key = .enter });
+    _ = state.handleKey(.{ .key = .arrow_down });
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE + 1, state.focus);
+    // Enter on the row moved to asks about that one: it is not a second Enter.
+    try std.testing.expectEqual(@as(?Action, null), state.handleKey(.{ .key = .enter }));
+    try std.testing.expectEqual(@as(?usize, 1), state.paired_confirm);
+    state.handleScroll(1);
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    _ = state.handleKey(.{ .key = .enter });
+    state.selectCategory(.general);
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+}
+
+test "when the list of paired devices shrinks, the focus and a pending removal do not point past it" {
+    var state = State{ .visible = true };
+    state.selectCategory(.remote);
+    state.setPairedCount(3);
+    state.focus = SETTINGS_PAIRED_ROW_BASE + 2;
+    _ = state.handleKey(.{ .key = .enter });
+    try std.testing.expectEqual(@as(?usize, 2), state.paired_confirm);
+
+    state.setPairedCount(2);
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE + 1, state.focus);
+    state.setPairedCount(0);
+    try std.testing.expectEqual(SETTINGS_PAIRED_NONE_ROW, state.focus);
+
+    // A fixed row under the focus stays put, and so does an unchanged list.
+    state.focus = SETTINGS_REMOTE_ENABLED_ROW;
+    state.setPairedCount(4);
+    try std.testing.expectEqual(SETTINGS_REMOTE_ENABLED_ROW, state.focus);
+    state.focus = SETTINGS_PAIRED_ROW_BASE + 3;
+    _ = state.handleKey(.{ .key = .enter });
+    state.setPairedCount(4);
+    try std.testing.expectEqual(@as(?usize, 3), state.paired_confirm);
+
+    // In another category the focus is none of this list's business.
+    state.selectCategory(.general);
+    state.setPairedCount(0);
+    try std.testing.expectEqual(GENERAL_ROWS[0], state.focus);
 }
 
 test "remote text rows edit inline and commit on Enter" {
@@ -923,6 +1130,53 @@ test "settings page hit test selects a picker row without AppWindow" {
 
     try std.testing.expectEqual(Action.choose_picker_value, action.?);
     try std.testing.expectEqualStrings("zsh", state.pickerValue().?);
+}
+
+test "clicking a paired device asks first and removes on the second click of the same row" {
+    var state = State{ .visible = true };
+    state.selectCategory(.remote);
+    state.setPairedCount(2);
+    const layout = settings_page_layout.compute(.{
+        .window_height = 1200,
+        .top_offset = 40,
+        .content_x = 0,
+        .content_width = 900,
+        .cell_height = 20,
+        .focus_index = 0,
+        .row_count = state.rowCount(),
+        .category_count = categoryCount(),
+    });
+    const fixed: f32 = @floatFromInt(categoryRows(.remote).len);
+    const x = layout.content_x + 10;
+    const first_y = layout.row_top_px + layout.row_h * fixed + 1;
+    const second_y = first_y + layout.row_h;
+
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, first_y));
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE, state.focus);
+    try std.testing.expectEqual(@as(?usize, 0), state.paired_confirm);
+    // A click on the other device only takes the question back; the next two
+    // clicks there ask about that one and remove it.
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, second_y));
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    try std.testing.expectEqual(SETTINGS_PAIRED_ROW_BASE + 1, state.focus);
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, second_y));
+    try std.testing.expectEqual(@as(?usize, 1), state.paired_confirm);
+    try std.testing.expectEqual(Action.remove_paired_device, state.hitTest(layout, x, second_y).?);
+    state.paired_confirm = null; // carrying out the removal closes the question
+
+    // While the question is open, a click on a switch does not flip it: the
+    // row may have moved under the pointer. The click after that does.
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, first_y));
+    try std.testing.expectEqual(@as(?usize, 0), state.paired_confirm);
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, layout.row_top_px + 1));
+    try std.testing.expectEqual(@as(?usize, null), state.paired_confirm);
+    try std.testing.expectEqual(Action.toggle_remote_enabled, state.hitTest(layout, x, layout.row_top_px + 1).?);
+
+    // The row that says nothing is paired takes the focus and nothing else.
+    state.setPairedCount(0);
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, first_y));
+    try std.testing.expectEqual(SETTINGS_PAIRED_NONE_ROW, state.focus);
+    try std.testing.expectEqual(@as(?Action, null), state.hitTest(layout, x, second_y));
 }
 
 test "settings page reopen releases owned picker choices and resets picker" {

@@ -158,6 +158,7 @@ const password_store_renderer = @import("renderer/password_store_renderer.zig");
 const password_store_page = @import("credential/page.zig");
 const password_store = @import("credential/store.zig");
 const sync_bridge = @import("appwindow/sync_bridge.zig");
+const control_indicator = @import("ctl/control_indicator.zig");
 const sync_page = @import("sync/page.zig");
 const input_key = @import("input/key.zig");
 const ai_sidebar = @import("assistant/sidebar/panel.zig");
@@ -8750,6 +8751,8 @@ fn runMainLoop(self: *AppWindow) !void {
         flushAgentHistoryStoreIfDirty(false);
         pollUpdateCheck(self.app);
         if (sync_bridge.poll()) applyUiEffect(.repaint);
+        // A paired device took control or let go: the title bar says who.
+        if (control_indicator.changed(self.app.agentControlChangeCount())) applyUiEffect(.repaint);
         if (activeSkillCenter()) |sc_session| pollSkillCenterOp(sc_session);
         if (self.app.port_forward_manager.tick() and activePortForwarding() != null) applyUiEffect(.repaint);
 

@@ -284,6 +284,10 @@ pub fn main(context: std.process.Init) !void {
     // Start the local agent terminal control API (no-op unless agent-control-enabled).
     app.startAgentControl(&cfg);
 
+    // Let paired devices control this instance through the relay (answers
+    // nothing unless agent-control-remote is read or write).
+    app.startAgentControlRemote(&cfg);
+
     // Start the LAN screen stream for the phone app (no-op unless lan-stream-enabled).
     app.startLanStream(&cfg);
 

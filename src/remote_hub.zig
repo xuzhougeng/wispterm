@@ -10,6 +10,13 @@
 //! `handleIncomingMessage`. The hub never blocks on the network: a transport's
 //! `send_fn` must only enqueue (or drop) and must not call back into the hub.
 //!
+//! Device control (`ctl-*` frames, `remote/README.md` "Device control") is a
+//! separate lane through the same hub. Only a transport that says it carries
+//! control frames takes part: the relay client does, the LAN channel to the
+//! phone app does not, so a sealed control frame is never broadcast to a
+//! viewer and a viewer cannot inject one. The hub does not read these frames;
+//! it hands them to the one registered handler (`ctl/remote_host.zig`).
+//!
 //! Message formats match `remote/README.md` "Relay Messages" byte-for-byte.
 
 const app_io = @import("runtime.zig");
@@ -26,6 +33,24 @@ pub const AiAgentOpenStatus = enum {
 pub const AiAgentOpenFn = *const fn (ctx: *anyopaque, request_id: []const u8) void;
 pub const TransportSendFn = *const fn (ctx: *anyopaque, message: []const u8) void;
 
+/// Queue one device-control frame. Unlike `TransportSendFn` it reports
+/// failure: a control response is several frames, and the sender has to know
+/// when one of them did not get out.
+pub const CtlSendFn = *const fn (ctx: *anyopaque, message: []const u8) bool;
+
+pub const CtlEvent = union(enum) {
+    /// One `ctl-*` frame from a control-capable transport. Borrowed: copy it
+    /// before returning.
+    message: []const u8,
+    /// The transport lost its connection. Every control session that ran over
+    /// it is gone, whatever its controller believes.
+    link_down,
+};
+
+/// Called with the hub locked, on the transport's receive thread: it must
+/// only enqueue, and must not call back into the hub.
+pub const CtlHandlerFn = *const fn (ctx: *anyopaque, event: CtlEvent) void;
+
 const SurfaceSink = struct {
     id: [16]u8,
     ctx: *anyopaque,
@@ -35,6 +60,9 @@ const SurfaceSink = struct {
 pub const Transport = struct {
     ctx: *anyopaque,
     send_fn: TransportSendFn,
+    /// Set by a transport that carries device-control frames; null keeps
+    /// every control frame away from it.
+    ctl_send_fn: ?CtlSendFn = null,
 };
 
 pub const Hub = struct {
@@ -44,6 +72,8 @@ pub const Hub = struct {
     transports: std.ArrayListUnmanaged(Transport) = .empty,
     ai_agent_open_ctx: ?*anyopaque = null,
     ai_agent_open_fn: ?AiAgentOpenFn = null,
+    ctl_handler_ctx: ?*anyopaque = null,
+    ctl_handler_fn: ?CtlHandlerFn = null,
     last_layout: ?[]u8 = null,
 
     pub fn create(allocator: std.mem.Allocator) !*Hub {
@@ -74,15 +104,24 @@ pub const Hub = struct {
     // ---- transports -------------------------------------------------------
 
     pub fn addTransport(self: *Hub, ctx: *anyopaque, send_fn: TransportSendFn) void {
+        self.putTransport(.{ .ctx = ctx, .send_fn = send_fn });
+    }
+
+    /// A transport that also carries device-control frames.
+    pub fn addCtlTransport(self: *Hub, ctx: *anyopaque, send_fn: TransportSendFn, ctl_send_fn: CtlSendFn) void {
+        self.putTransport(.{ .ctx = ctx, .send_fn = send_fn, .ctl_send_fn = ctl_send_fn });
+    }
+
+    fn putTransport(self: *Hub, transport: Transport) void {
         self.mutex.lock();
         defer self.mutex.unlock();
         for (self.transports.items) |*t| {
-            if (t.ctx == ctx) {
-                t.send_fn = send_fn;
+            if (t.ctx == transport.ctx) {
+                t.* = transport;
                 return;
             }
         }
-        self.transports.append(self.allocator, .{ .ctx = ctx, .send_fn = send_fn }) catch {};
+        self.transports.append(self.allocator, transport) catch {};
     }
 
     /// After this returns the hub never calls `ctx` again, so the transport
@@ -159,6 +198,64 @@ pub const Hub = struct {
         for (self.transports.items) |t| t.send_fn(t.ctx, message);
     }
 
+    // ---- device control ---------------------------------------------------
+
+    /// One handler at a time; registering again replaces it.
+    pub fn registerCtlHandler(self: *Hub, ctx: *anyopaque, handler_fn: CtlHandlerFn) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.ctl_handler_ctx = ctx;
+        self.ctl_handler_fn = handler_fn;
+    }
+
+    /// After this returns the hub never calls `ctx` again, so the handler may
+    /// free itself. A no-op when another handler has replaced it.
+    pub fn unregisterCtlHandler(self: *Hub, ctx: *anyopaque) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.ctl_handler_ctx != ctx) return;
+        self.ctl_handler_ctx = null;
+        self.ctl_handler_fn = null;
+    }
+
+    /// Queue one control frame on every control-capable transport. True when
+    /// at least one of them took it.
+    pub fn sendCtl(self: *Hub, message: []const u8) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        var sent = false;
+        for (self.transports.items) |t| {
+            const ctl_send_fn = t.ctl_send_fn orelse continue;
+            if (ctl_send_fn(t.ctx, message)) sent = true;
+        }
+        return sent;
+    }
+
+    /// An inbound message from a control-capable transport, before
+    /// `handleIncomingMessage`. True means it was a control frame and is dealt
+    /// with (handed to the handler, or dropped when nothing handles control);
+    /// the caller must not pass it on. A transport that does not carry control
+    /// frames never calls this, which is what keeps them off the LAN channel.
+    pub fn routeCtlMessage(self: *Hub, message: []const u8) bool {
+        if (!isCtlMessage(message)) return false;
+        self.dispatchCtl(.{ .message = message });
+        return true;
+    }
+
+    /// A control-capable transport lost (or closed) its connection.
+    pub fn ctlLinkDown(self: *Hub) void {
+        self.dispatchCtl(.link_down);
+    }
+
+    fn dispatchCtl(self: *Hub, event: CtlEvent) void {
+        // Held across the call so `unregisterCtlHandler` can promise the
+        // handler is never entered again once it returns.
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        const handler_fn = self.ctl_handler_fn orelse return;
+        handler_fn(self.ctl_handler_ctx.?, event);
+    }
+
     // ---- sinks ------------------------------------------------------------
 
     pub fn registerSurface(self: *Hub, surface_id: [16]u8, ctx: *anyopaque, write_fn: SurfaceWriteFn) void {
@@ -195,7 +292,8 @@ pub const Hub = struct {
     // ---- inbound ----------------------------------------------------------
 
     /// One relay-format JSON message from any transport. `ping`/`pong` are the
-    /// transport's business and never reach here.
+    /// transport's business and never reach here. Device-control frames are
+    /// not handled here either: see `routeCtlMessage`.
     pub fn handleIncomingMessage(self: *Hub, message: []const u8) void {
         if (isJsonMessageType(message, "input-bytes")) {
             const surface_id = extractJsonString(message, "surfaceId") orelse return;
@@ -284,6 +382,13 @@ fn aiAgentOpenStatusJson(status: AiAgentOpenStatus) []const u8 {
 
 pub fn isJsonMessageType(message: []const u8, comptime kind: []const u8) bool {
     return std.mem.indexOf(u8, message, "\"type\":\"" ++ kind ++ "\"") != null;
+}
+
+/// Every device-control frame, in either direction: the type alone decides,
+/// so a control frame this build does not know is still kept out of the
+/// viewer path.
+pub fn isCtlMessage(message: []const u8) bool {
+    return std.mem.indexOf(u8, message, "\"type\":\"ctl-") != null;
 }
 
 pub fn extractJsonString(message: []const u8, field: []const u8) ?[]const u8 {
@@ -550,4 +655,167 @@ test "decode input message bytes" {
     defer allocator.free(bytes);
 
     try std.testing.expectEqualSlices(u8, "\r\x1b[A", bytes);
+}
+
+const TestCtlTransport = struct {
+    stream: TestTransport,
+    ctl: std.ArrayListUnmanaged([]u8) = .empty,
+    accept: bool = true,
+
+    fn send(ctx: *anyopaque, message: []const u8) void {
+        const self: *TestCtlTransport = @ptrCast(@alignCast(ctx));
+        TestTransport.send(&self.stream, message);
+    }
+
+    fn sendCtl(ctx: *anyopaque, message: []const u8) bool {
+        const self: *TestCtlTransport = @ptrCast(@alignCast(ctx));
+        if (!self.accept) return false;
+        const copy = self.stream.allocator.dupe(u8, message) catch return false;
+        self.ctl.append(self.stream.allocator, copy) catch {
+            self.stream.allocator.free(copy);
+            return false;
+        };
+        return true;
+    }
+
+    fn deinit(self: *TestCtlTransport) void {
+        for (self.ctl.items) |m| self.stream.allocator.free(m);
+        self.ctl.deinit(self.stream.allocator);
+        self.stream.deinit();
+    }
+};
+
+const TestCtlHandler = struct {
+    allocator: std.mem.Allocator,
+    messages: std.ArrayListUnmanaged([]u8) = .empty,
+    link_downs: usize = 0,
+
+    fn onEvent(ctx: *anyopaque, event: CtlEvent) void {
+        const self: *TestCtlHandler = @ptrCast(@alignCast(ctx));
+        switch (event) {
+            .message => |message| {
+                const copy = self.allocator.dupe(u8, message) catch return;
+                self.messages.append(self.allocator, copy) catch self.allocator.free(copy);
+            },
+            .link_down => self.link_downs += 1,
+        }
+    }
+
+    fn deinit(self: *TestCtlHandler) void {
+        for (self.messages.items) |m| self.allocator.free(m);
+        self.messages.deinit(self.allocator);
+    }
+};
+
+const test_ctl_req = "{\"type\":\"ctl-req\",\"seq\":1,\"data\":\"AAAA\",\"peer\":\"a1b2c3d4\"}";
+
+test "sendCtl reaches only control-capable transports, and never the stream lane" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    var relay = TestCtlTransport{ .stream = .{ .allocator = allocator } };
+    defer relay.deinit();
+    var lan = TestTransport{ .allocator = allocator };
+    defer lan.deinit();
+    hub.addCtlTransport(&relay, TestCtlTransport.send, TestCtlTransport.sendCtl);
+    hub.addTransport(&lan, TestTransport.send);
+
+    const frame = "{\"type\":\"ctl-res\",\"peer\":\"a1b2c3d4\",\"seq\":1,\"part\":0,\"last\":true,\"data\":\"AAAA\"}";
+    try std.testing.expect(hub.sendCtl(frame));
+
+    try std.testing.expectEqual(@as(usize, 1), relay.ctl.items.len);
+    try std.testing.expectEqualStrings(frame, relay.ctl.items[0]);
+    try std.testing.expectEqual(@as(usize, 0), relay.stream.received.items.len);
+    try std.testing.expectEqual(@as(usize, 0), lan.received.items.len);
+
+    // Ordinary output still goes to both, on the stream lane.
+    hub.sendOutput("0000000000000001", "hi");
+    try std.testing.expectEqual(@as(usize, 1), relay.stream.received.items.len);
+    try std.testing.expectEqual(@as(usize, 1), lan.received.items.len);
+    try std.testing.expectEqual(@as(usize, 1), relay.ctl.items.len);
+}
+
+test "sendCtl reports failure when no transport carries control frames or the lane is full" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    try std.testing.expect(!hub.sendCtl("{\"type\":\"ctl-error\",\"peer\":\"a1b2c3d4\",\"code\":\"busy\"}"));
+
+    var lan = TestTransport{ .allocator = allocator };
+    defer lan.deinit();
+    hub.addTransport(&lan, TestTransport.send);
+    try std.testing.expect(!hub.sendCtl("{\"type\":\"ctl-error\",\"peer\":\"a1b2c3d4\",\"code\":\"busy\"}"));
+    try std.testing.expectEqual(@as(usize, 0), lan.received.items.len);
+
+    var relay = TestCtlTransport{ .stream = .{ .allocator = allocator }, .accept = false };
+    defer relay.deinit();
+    hub.addCtlTransport(&relay, TestCtlTransport.send, TestCtlTransport.sendCtl);
+    try std.testing.expect(!hub.sendCtl("{\"type\":\"ctl-error\",\"peer\":\"a1b2c3d4\",\"code\":\"busy\"}"));
+
+    relay.accept = true;
+    try std.testing.expect(hub.sendCtl("{\"type\":\"ctl-error\",\"peer\":\"a1b2c3d4\",\"code\":\"busy\"}"));
+}
+
+test "routeCtlMessage hands control frames to the handler and leaves the rest alone" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    var handler = TestCtlHandler{ .allocator = allocator };
+    defer handler.deinit();
+    hub.registerCtlHandler(&handler, TestCtlHandler.onEvent);
+
+    try std.testing.expect(hub.routeCtlMessage(test_ctl_req));
+    try std.testing.expect(hub.routeCtlMessage("{\"type\":\"ctl-peer-closed\",\"peer\":\"a1b2c3d4\"}"));
+    try std.testing.expectEqual(@as(usize, 2), handler.messages.items.len);
+    try std.testing.expectEqualStrings(test_ctl_req, handler.messages.items[0]);
+
+    // Not a control frame: the caller passes it on to handleIncomingMessage.
+    try std.testing.expect(!hub.routeCtlMessage("{\"type\":\"input-bytes\",\"surfaceId\":\"0000000000000001\",\"encoding\":\"hex\",\"data\":\"6869\"}"));
+    try std.testing.expect(!hub.routeCtlMessage("{\"type\":\"peer-status\",\"wisptermConnected\":true}"));
+    try std.testing.expectEqual(@as(usize, 2), handler.messages.items.len);
+
+    hub.ctlLinkDown();
+    try std.testing.expectEqual(@as(usize, 1), handler.link_downs);
+}
+
+test "a control frame is consumed even when nothing handles it, and never reaches a terminal" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    var sink = TestSink{};
+    hub.registerSurface("0000000000000001".*, &sink, TestSink.write);
+
+    // No handler registered (device control is off): claimed and dropped.
+    try std.testing.expect(hub.routeCtlMessage(test_ctl_req));
+    hub.ctlLinkDown();
+
+    // The viewer path ignores a control frame handed to it directly, which is
+    // all the LAN channel can do with one.
+    hub.handleIncomingMessage(test_ctl_req);
+    hub.handleIncomingMessage("{\"type\":\"ctl-open\",\"surfaceId\":\"0000000000000001\",\"data\":\"6869\"}");
+    try std.testing.expectEqual(@as(usize, 0), sink.len);
+}
+
+test "an unregistered control handler is never called again" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    var first = TestCtlHandler{ .allocator = allocator };
+    defer first.deinit();
+    var second = TestCtlHandler{ .allocator = allocator };
+    defer second.deinit();
+
+    hub.registerCtlHandler(&first, TestCtlHandler.onEvent);
+    hub.registerCtlHandler(&second, TestCtlHandler.onEvent);
+    // A stale unregister must not remove the handler that replaced it.
+    hub.unregisterCtlHandler(&first);
+    try std.testing.expect(hub.routeCtlMessage(test_ctl_req));
+    try std.testing.expectEqual(@as(usize, 0), first.messages.items.len);
+    try std.testing.expectEqual(@as(usize, 1), second.messages.items.len);
+
+    hub.unregisterCtlHandler(&second);
+    try std.testing.expect(hub.routeCtlMessage(test_ctl_req));
+    hub.ctlLinkDown();
+    try std.testing.expectEqual(@as(usize, 1), second.messages.items.len);
+    try std.testing.expectEqual(@as(usize, 0), second.link_downs);
 }

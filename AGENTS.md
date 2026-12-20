@@ -166,7 +166,8 @@ src/                         # Desktop terminal application
 ├── chatops/                 # Shared chat-bridge router/control for WeChat and Feishu
 ├── weixin/                  # WeChat (iLink) bot bridge: poller, client, QR login
 ├── feishu/                  # Feishu/Lark bot bridge: long connection, REST, cards
-├── ctl/                     # Agent-control socket server and protocol (wisptermctl)
+├── ctl/                     # Agent-control socket server and protocol (wisptermctl),
+│                            #   plus control of paired devices over the relay
 ├── sync/                    # Encrypted sync engine and transports (folder, WebDAV)
 ├── credential/              # Password Store: vault, page state, redaction
 ├── memory_center/           # Memory Center page state

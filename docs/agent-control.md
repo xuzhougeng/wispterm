@@ -1,6 +1,6 @@
 # Agent Terminal Control API (`wisptermctl`)
 
-WispTerm can expose a small **local** control API so external agents — Claude
+WispTerm can expose a small local control API so external agents — Claude
 Code, Codex CLI, or your own scripts — can list panes, read terminal output, and
 send input to any terminal running inside WispTerm. This lets one agent in pane A
 drive a build/test in pane B and read the result, i.e. several agents
@@ -326,6 +326,73 @@ wisptermctl wait-for  -t "$id" "test result:" --timeout 120
 wisptermctl get-text  -t "$id" --recent 200
 ```
 
+## Control another device
+
+`--remote <device>` runs a command in a WispTerm on another computer instead of
+this one. An agent on your laptop can use the SSH sessions, build machines and
+private networks that your workstation is already connected to.
+
+```sh
+wisptermctl remotes                                   # paired devices and their links
+wisptermctl --remote ws-a panes
+wisptermctl --remote ws-a run --label tests -- zig build test
+wisptermctl --remote ws-a wait tests
+wisptermctl --remote ws-a get-text -t tests
+```
+
+Both computers connect out to a [WispTerm Remote relay](../remote/README.md),
+so neither needs an open port. The relay must be a version with device control.
+Requests and replies are encrypted end to end with a key only the two devices
+hold, so the relay cannot read or forge them. See the
+[protocol](protocols/device-control.md).
+
+### Set it up
+
+1. On the computer to be controlled, add this to the config and restart:
+
+   ```
+   remote-enabled = true
+   remote-server-url = https://remote.example.com
+   remote-session-key = Workstation   # must be set; a random key cannot be paired
+   agent-control-remote = write       # or read; off by default
+   ```
+
+2. On the same computer, run **Pair Controlling Device** from the command
+   center. Name the other device, choose read or write, and copy the pairing
+   code. Treat the code like a password: whoever has it can control this
+   computer.
+3. On the computer you will work from, set `agent-control-enabled = true`,
+   restart, run **Add Remote Device** and paste the code. The relay settings are
+   not needed there.
+
+Changing `agent-control-remote` applies without a restart. To remove a pairing,
+use **Settings → Remote**. Removing a device on the controlled computer ends its
+open session at once.
+
+### What a paired device can do
+
+| Access | Commands |
+| --- | --- |
+| `read` | `panes`, `get-text`, `ui-state`, `agent-state`, `wait-for`, `wait-agent`, `wait` |
+| `write` | The above, plus `send-text`, `send-keys`, `prompt`, `run`, `spawn`, `label` |
+
+**`write` is as powerful as sitting at the computer.** The device can start
+programs and type into any open terminal, including shells logged in to other
+servers. The lower of `agent-control-remote` and the device's own grant applies.
+
+While a device is connected the title bar says who is in control. Sessions and
+commands that change something are recorded in
+`<config-dir>/agent-control-remote.log`, without the text that was typed.
+
+### Differences from local use
+
+- Surface ids and labels are those of the other device. `events`, `skill` and
+  `remotes` work on this computer only.
+- `run` and `spawn` quote arguments for the OS `wisptermctl` runs on. Keep them
+  plain when the other device runs a different OS.
+- A command that got no answer in time exits 2, and one whose link dropped exits
+  1. Either may have run. WispTerm never sends it again by itself.
+
 ## Security
 
 - Listener is bound to `127.0.0.1` only — not reachable off the machine.
@@ -333,6 +400,9 @@ wisptermctl get-text  -t "$id" --recent 200
   is compared in constant time. A wrong/absent token is rejected as
   `unauthorized`.
 - The API is disabled unless you opt in with `agent-control-enabled = true`.
+- Other computers get in only through [pairing](#control-another-device), and
+  only while `agent-control-remote` is `read` or `write`. It is `off` by default.
+  It works without the local API, so check both settings.
 
 ## Cross-platform notes
 
@@ -350,7 +420,6 @@ Linux/SDL).
   the executable. They share 1,024 bytes including one NUL per argument.
 - `send-keys` covers the keys listed above; anything else (e.g. `f13`, a
   super/cmd chord) still needs raw `\xNN` escapes in `send-text`.
-- No remote (off-machine) mode — local loopback only.
 - Except for `events`, each connection handles one request. Text waits poll
   every 500 ms. Exit and agent waits poll every 100 ms.
 - `prompt` sends the text as typed input without bracketed-paste markers, so

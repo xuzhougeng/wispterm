@@ -51,6 +51,7 @@ extern fn wispterm_macos_ws_connect(
     port: u16,
     object_name: [*:0]const u8,
     timeout_seconds: f64,
+    out_http_status: *i32,
 ) ?WebSocketHandle;
 extern fn wispterm_macos_ws_shutdown(websocket: WebSocketHandle) void;
 extern fn wispterm_macos_ws_free(websocket: WebSocketHandle) void;
@@ -63,20 +64,32 @@ extern fn wispterm_macos_ws_receive(
 ) isize;
 
 pub fn connect(allocator: std.mem.Allocator, endpoint: Endpoint) !Handles {
+    var http_status: u16 = 0;
+    return connectReportingStatus(allocator, endpoint, &http_status);
+}
+
+/// `connect`; on failure `http_status.*` is the HTTP status the server
+/// answered the upgrade with, or 0 when it gave no HTTP answer.
+pub fn connectReportingStatus(allocator: std.mem.Allocator, endpoint: Endpoint, http_status: *u16) !Handles {
+    http_status.* = 0;
     const host_z = allocator.dupeSentinel(u8, endpoint.host, 0) catch return error.OutOfMemory;
     defer allocator.free(host_z);
     const object_z = allocator.dupeSentinel(u8, endpoint.object_name, 0) catch return error.OutOfMemory;
     defer allocator.free(object_z);
 
+    var raw_status: i32 = 0;
     const websocket = wispterm_macos_ws_connect(
         endpoint.secure,
         host_z.ptr,
         endpoint.port,
         object_z.ptr,
         connect_timeout_seconds,
-    ) orelse return error.RemoteTransportConnectFailed;
+        &raw_status,
+    );
+    if (raw_status > 0 and raw_status <= std.math.maxInt(u16)) http_status.* = @intCast(raw_status);
+    if (websocket == null) return error.RemoteTransportConnectFailed;
 
-    return .{ .websocket = websocket };
+    return .{ .websocket = websocket.? };
 }
 
 pub fn receive(websocket: WebSocketHandle, buffer: []u8) !ReceiveResult {

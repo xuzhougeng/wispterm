@@ -5,16 +5,20 @@
 //! pins surfaces via surface_registry rather than Win32 SendMessage (a no-op on
 //! Linux). Lifecycle mirrors weixin/controller.zig: created by App with a live
 //! Control, owns its accept thread.
+//!
+//! A request that names a paired device (`remote`) is not run here: it goes to
+//! the Forwarder, on a worker thread of its own. It crosses the relay twice
+//! and can wait many seconds for the other device, and the accept loop —
+//! which serves local requests one at a time — must not wait with it.
 const app_io = @import("../runtime.zig");
 const std = @import("std");
 const socket_io = @import("../platform/socket_io.zig");
 const protocol = @import("protocol.zig");
 const control_mod = @import("control.zig");
+const dispatch_mod = @import("dispatch.zig");
+const forwarder_mod = @import("forwarder.zig");
 const key_names = @import("key_names.zig");
 const transport = @import("transport.zig");
-
-/// Upper bound on keys per `send-keys` request (stack-allocated specs).
-pub const max_send_keys: usize = 64;
 
 const MAX_REQUEST_BYTES = protocol.max_request_bytes;
 pub const default_rows: u32 = 1000;
@@ -24,6 +28,15 @@ pub const default_rows: u32 = 1000;
 /// with the stop-flag check in the read loop — caps shutdown latency so
 /// destroy()/join() can never hang on a half-open connection.
 const READ_TIMEOUT_MS: u32 = 3000;
+
+/// Requests for paired devices in flight at once. One more is told `busy`.
+/// Each is a thread that mostly waits: a wait held by a device takes one for
+/// as long as it lasts, so this is also how many waits can run side by side
+/// with room left for other commands.
+pub const max_remote_requests: u32 = 32;
+
+const remote_unavailable = "remote device control is not available";
+const remote_busy = "busy: too many requests for remote devices in flight";
 
 pub const Server = struct {
     allocator: std.mem.Allocator,
@@ -35,6 +48,13 @@ pub const Server = struct {
     subscriptions: std.Io.Group = .init,
     subscribers: std.atomic.Value(u32) = .init(0),
     stop_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Runs requests that name a paired device. Set before `start`; without
+    /// one such a request is refused.
+    forwarder: ?forwarder_mod.Forwarder = null,
+    /// Worker threads serving a remote request right now.
+    workers_mutex: app_io.Mutex = .{},
+    workers_done: app_io.Condition = .{},
+    workers: u32 = 0,
 
     /// Binds 127.0.0.1:`port` (0 = OS-assigned). Dupes `token`. Caller owns.
     pub fn create(allocator: std.mem.Allocator, control: control_mod.Control, token: []const u8, port: u16) !*Server {
@@ -58,7 +78,10 @@ pub const Server = struct {
         self.thread = try std.Thread.spawn(.{}, acceptLoop, .{self});
     }
 
-    /// Signals the accept loop to exit and joins it. Idempotent.
+    /// Signals the accept loop to exit, joins it, and waits for the remote
+    /// requests still in flight. Idempotent. The owner of the Forwarder cuts
+    /// those short first (remote_link's `beginShutdown`), or this waits for
+    /// their own timeouts.
     pub fn stop(self: *Server) void {
         if (self.thread == null) return;
         self.stop_flag.store(true, .release);
@@ -69,6 +92,10 @@ pub const Server = struct {
         self.thread.?.join();
         self.subscriptions.cancel(app_io.io());
         self.thread = null;
+
+        self.workers_mutex.lock();
+        defer self.workers_mutex.unlock();
+        while (self.workers != 0) self.workers_done.wait(&self.workers_mutex);
     }
 
     pub fn destroy(self: *Server) void {
@@ -96,7 +123,8 @@ pub const Server = struct {
         }
     }
 
-    /// True only when an authenticated subscription took ownership.
+    /// True only when an authenticated subscription, or the worker serving a
+    /// request for a paired device, took ownership.
     fn handleConnection(self: *Server, stream: std.Io.net.Stream) !bool {
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
@@ -151,19 +179,18 @@ pub const Server = struct {
         var parsed = protocol.parseRequest(self.allocator, line) catch
             return try protocol.encodeError(self.allocator, "invalid request");
         defer parsed.deinit();
-        var req = parsed.value;
+        const req = parsed.value;
 
         if (!tokenEqual(self.token, req.token))
             return try protocol.encodeError(self.allocator, "unauthorized");
 
-        var resolved_id: @import("activity.zig").Id = undefined;
-        if (req.id.len != 0 and req.cmd != .job_status and req.cmd != .session_start and req.cmd != .session_end) {
-            if (self.control.activity) |activity| {
-                if (activity.lookup(req.id, false)) |job| {
-                    resolved_id = job.id;
-                    req.id = &resolved_id;
-                }
-            }
+        if (req.remote.len != 0 or req.cmd == .remotes) {
+            if (conn) |stream| if (self.forwardsToDevice(req)) {
+                // No worker to be had (all taken, or none could be started).
+                if (self.startWorker(stream, req) catch false) return null;
+                return try protocol.encodeError(self.allocator, remote_busy);
+            };
+            return try self.answerForDevices(req);
         }
 
         switch (req.cmd) {
@@ -188,99 +215,110 @@ pub const Server = struct {
                 };
                 return null;
             },
-            .job_status => {
-                const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "jobs unavailable");
-                const job = activity.lookup(req.id, true) orelse return try protocol.encodeError(self.allocator, "job not found");
-                const json = try job.json(self.allocator);
-                defer self.allocator.free(json);
-                return try protocol.encodeOkRawJson(self.allocator, json);
-            },
-            .label => {
-                const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "labels unavailable");
-                if (req.label.len == 0) return try protocol.encodeError(self.allocator, "missing label");
-                activity.rename(req.id, req.label) catch |err| return try protocol.encodeError(self.allocator, switch (err) {
-                    error.NotFound => "surface not found",
-                    error.DuplicateLabel => "label already in use",
-                });
-                return try protocol.encodeOk(self.allocator);
-            },
-            .panes => {
-                const json = (try self.control.listPanes(self.allocator)) orelse
-                    return try protocol.encodeError(self.allocator, "panes not available");
-                defer self.allocator.free(json);
-                return try protocol.encodeOkRawJson(self.allocator, json);
-            },
-            .ui_state => {
-                const json = (try self.control.uiState(self.allocator)) orelse
-                    return try protocol.encodeError(self.allocator, "ui-state not available");
-                defer self.allocator.free(json);
-                return try protocol.encodeOkRawJson(self.allocator, json);
-            },
-            .get_text => {
-                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
-                const text = (try self.control.getText(self.allocator, req.id, req.recent)) orelse
-                    return try protocol.encodeError(self.allocator, "surface not found");
-                defer self.allocator.free(text);
-                return try protocol.encodeOkText(self.allocator, text);
-            },
-            .send_text => {
-                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
-                if (!self.control.sendText(req.id, req.data))
-                    return try protocol.encodeError(self.allocator, "surface not found");
-                return try protocol.encodeOk(self.allocator);
-            },
-            .send_keys => {
-                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
-                if (req.keys.len == 0) return try protocol.encodeError(self.allocator, "missing keys");
-                if (req.keys.len > max_send_keys) return try protocol.encodeError(self.allocator, "too many keys");
-                var specs: [max_send_keys]key_names.Spec = undefined;
-                for (req.keys, 0..) |name, i| {
-                    specs[i] = key_names.parse(name) orelse {
-                        const msg = try self.allocator.print("unknown key: {s}", .{name});
-                        defer self.allocator.free(msg);
-                        return try protocol.encodeError(self.allocator, msg);
-                    };
-                }
-                return switch (self.control.sendKeys(req.id, specs[0..req.keys.len])) {
-                    .ok => try protocol.encodeOk(self.allocator),
-                    .surface_not_found => try protocol.encodeError(self.allocator, "surface not found"),
-                    .unencodable_key => try protocol.encodeError(self.allocator, "key has no encoding in this terminal mode"),
-                };
-            },
-            .spawn, .run => {
-                if (req.cmd == .run and req.data.len == 0)
-                    return try protocol.encodeError(self.allocator, "missing command");
-                if (req.label.len != 0) {
-                    const activity = self.control.activity orelse return try protocol.encodeError(self.allocator, "labels unavailable");
-                    if (!activity.reserve(req.label)) return try protocol.encodeError(self.allocator, "label already in use");
-                }
-                // Queued for the UI thread (tab creation is not thread-safe here);
-                // the ticket is polled with spawn-result for the new surface id.
-                const ticket = self.control.spawn(req.cwd, req.data, .{ .kind = req.kind, .split = req.split, .label = req.label }) orelse {
-                    if (self.control.activity) |activity| activity.finishSpawn(req.label, null);
-                    return try protocol.encodeError(self.allocator, "spawn queue full or unavailable");
-                };
-                var raw: [48]u8 = undefined;
-                const json = std.mem.print(&raw, "{{\"ticket\":{d}}}", .{ticket}) catch unreachable;
-                return try protocol.encodeOkRawJson(self.allocator, json);
-            },
-            .agent_state => {
-                if (req.id.len == 0) return try protocol.encodeError(self.allocator, "missing id");
-                const json = (try self.control.agentState(self.allocator, req.id)) orelse
-                    return try protocol.encodeError(self.allocator, "surface not found");
-                defer self.allocator.free(json);
-                return try protocol.encodeOkRawJson(self.allocator, json);
-            },
-            .spawn_result => {
-                const ticket = req.ticket orelse return try protocol.encodeError(self.allocator, "missing ticket");
-                const json = (try self.control.spawnResult(self.allocator, ticket)) orelse
-                    return try protocol.encodeError(self.allocator, "unknown ticket");
-                defer self.allocator.free(json);
-                return try protocol.encodeOkRawJson(self.allocator, json);
-            },
+            else => return try dispatch_mod.execute(self.allocator, self.control, req),
         }
     }
+
+    /// Whether an authenticated request goes out to a paired device (and so
+    /// to a worker thread) rather than being answered here.
+    fn forwardsToDevice(self: *const Server, req: protocol.Request) bool {
+        return req.remote.len != 0 and !protocol.localOnly(req.cmd) and self.forwarder != null;
+    }
+
+    /// Answer, on the calling thread, a request that names a paired device or
+    /// asks for the list of them.
+    fn answerForDevices(self: *Server, req: protocol.Request) ![]u8 {
+        // The list is this instance's own; a paired device is not asked for
+        // its.
+        if (req.cmd == .remotes and req.remote.len != 0)
+            return protocol.encodeError(self.allocator, "remotes lists the devices of this instance and takes no remote device");
+        // A request that names another device must never run on this one: that
+        // would send the caller's input to the wrong terminals.
+        if (req.cmd != .remotes and protocol.localOnly(req.cmd))
+            return protocol.encodeError(self.allocator, dispatch_mod.local_only);
+        const forwarder = self.forwarder orelse
+            return protocol.encodeError(self.allocator, remote_unavailable);
+
+        if (req.cmd == .remotes) {
+            const json = (try forwarder.list(self.allocator)) orelse
+                return protocol.encodeError(self.allocator, "cannot read the device pairing file");
+            defer self.allocator.free(json);
+            return protocol.encodeOkRawJson(self.allocator, json);
+        }
+        const line = try forwardedLine(self.allocator, req);
+        defer self.allocator.free(line);
+        return forwarder.forward(self.allocator, req.remote, line);
+    }
+
+    const Job = struct {
+        server: *Server,
+        stream: std.Io.net.Stream,
+        remote: []u8,
+        line: []u8,
+
+        fn deinit(self: *Job) void {
+            const allocator = self.server.allocator;
+            allocator.free(self.remote);
+            allocator.free(self.line);
+            allocator.destroy(self);
+        }
+    };
+
+    /// Give `stream` and its request to a worker thread. False when the
+    /// workers are all taken; the connection is then still the caller's.
+    fn startWorker(self: *Server, stream: std.Io.net.Stream, req: protocol.Request) !bool {
+        {
+            self.workers_mutex.lock();
+            defer self.workers_mutex.unlock();
+            if (self.workers >= max_remote_requests) return false;
+            self.workers += 1;
+        }
+        errdefer self.workerDone();
+
+        const remote = try self.allocator.dupe(u8, req.remote);
+        errdefer self.allocator.free(remote);
+        const line = try forwardedLine(self.allocator, req);
+        errdefer self.allocator.free(line);
+        const job = try self.allocator.create(Job);
+        errdefer self.allocator.destroy(job);
+        job.* = .{ .server = self, .stream = stream, .remote = remote, .line = line };
+
+        const thread = try std.Thread.spawn(.{}, workerMain, .{job});
+        thread.detach();
+        return true;
+    }
+
+    fn workerMain(job: *Job) void {
+        const self = job.server;
+        defer {
+            job.stream.close(app_io.io());
+            job.deinit();
+            // Last: once the count is back at zero the server may be freed.
+            self.workerDone();
+        }
+        const forwarder = self.forwarder orelse return;
+        const reply = forwarder.forward(self.allocator, job.remote, job.line) catch return;
+        defer self.allocator.free(reply);
+        transport.sendAll(job.stream.socket.handle, reply) catch {};
+    }
+
+    fn workerDone(self: *Server) void {
+        self.workers_mutex.lock();
+        defer self.workers_mutex.unlock();
+        self.workers -= 1;
+        if (self.workers == 0) self.workers_done.broadcast();
+    }
 };
+
+/// The request as the paired device gets it: without this server's token,
+/// and without the device's own name, which it would take for a request to
+/// pass on.
+fn forwardedLine(allocator: std.mem.Allocator, req: protocol.Request) ![]u8 {
+    var forwarded = req;
+    forwarded.token = "";
+    forwarded.remote = "";
+    return protocol.encodeRequest(allocator, forwarded);
+}
 
 /// Constant-time token comparison. Empty tokens never match.
 fn tokenEqual(a: []const u8, b: []const u8) bool {
@@ -570,4 +608,163 @@ test "dispatch surfaces a malformed line as an error reply" {
     const reply = try srv.dispatch("not json at all");
     defer t.allocator.free(reply);
     try t.expect(std.mem.indexOf(u8, reply, "invalid request") != null);
+}
+
+test "without a forwarder, a request addressed to another device is refused instead of run here" {
+    var fc = FakeControl{};
+    defer fc.sent.deinit(t.allocator);
+    var srv = fakeServer(&fc);
+
+    const s = try protocol.encodeRequest(t.allocator, .{ .token = "secret", .cmd = .send_text, .id = "s1", .data = "rm -rf build\n", .remote = "ws-a" });
+    defer t.allocator.free(s);
+    const sr = try srv.dispatch(s);
+    defer t.allocator.free(sr);
+    try t.expect(std.mem.indexOf(u8, sr, "\"ok\":false") != null);
+    try t.expect(std.mem.indexOf(u8, sr, "remote device control is not available") != null);
+    try t.expectEqual(@as(usize, 0), fc.sent.items.len);
+
+    // The token is still checked first: an unauthenticated caller learns nothing.
+    const bad = try protocol.encodeRequest(t.allocator, .{ .token = "wrong", .cmd = .panes, .remote = "ws-a" });
+    defer t.allocator.free(bad);
+    const br = try srv.dispatch(bad);
+    defer t.allocator.free(br);
+    try t.expect(std.mem.indexOf(u8, br, "unauthorized") != null);
+
+    const list = try protocol.encodeRequest(t.allocator, .{ .token = "secret", .cmd = .remotes });
+    defer t.allocator.free(list);
+    const lr = try srv.dispatch(list);
+    defer t.allocator.free(lr);
+    try t.expect(std.mem.indexOf(u8, lr, "remote device control is not available") != null);
+}
+
+/// Records what the server hands over for a paired device.
+const FakeForwarder = struct {
+    calls: usize = 0,
+    remote: std.ArrayListUnmanaged(u8) = .empty,
+    line: std.ArrayListUnmanaged(u8) = .empty,
+    list_unreadable: bool = false,
+
+    fn deinit(self: *FakeForwarder) void {
+        self.remote.deinit(t.allocator);
+        self.line.deinit(t.allocator);
+    }
+
+    fn forward(ctx: *anyopaque, a: std.mem.Allocator, remote: []const u8, line: []const u8) error{OutOfMemory}![]u8 {
+        const self: *FakeForwarder = @ptrCast(@alignCast(ctx));
+        self.calls += 1;
+        self.remote.clearRetainingCapacity();
+        try self.remote.appendSlice(t.allocator, remote);
+        self.line.clearRetainingCapacity();
+        try self.line.appendSlice(t.allocator, line);
+        return a.dupe(u8, "{\"ok\":true,\"result\":\"from the device\"}\n");
+    }
+
+    fn list(ctx: *anyopaque, a: std.mem.Allocator) error{OutOfMemory}!?[]u8 {
+        const self: *FakeForwarder = @ptrCast(@alignCast(ctx));
+        if (self.list_unreadable) return null;
+        return try a.dupe(u8, "{\"remotes\":[{\"name\":\"ws-a\"}]}");
+    }
+
+    fn iface(self: *FakeForwarder) forwarder_mod.Forwarder {
+        return .{ .ctx = self, .vtable = &.{ .forward = forward, .list = list } };
+    }
+};
+
+test "a request that names a device goes to the forwarder, without the token and the name, and never runs here" {
+    var fc = FakeControl{};
+    defer fc.sent.deinit(t.allocator);
+    var ff = FakeForwarder{};
+    defer ff.deinit();
+    var srv = fakeServer(&fc);
+    srv.forwarder = ff.iface();
+
+    const s = try protocol.encodeRequest(t.allocator, .{ .token = "secret", .cmd = .send_text, .id = "s1", .data = "make\n", .remote = "ws-a" });
+    defer t.allocator.free(s);
+    try t.expect(srv.forwardsToDevice(.{ .cmd = .send_text, .remote = "ws-a" }));
+    const sr = try srv.dispatch(s);
+    defer t.allocator.free(sr);
+    try t.expectEqualStrings("{\"ok\":true,\"result\":\"from the device\"}\n", sr);
+    try t.expectEqual(@as(usize, 1), ff.calls);
+    try t.expectEqualStrings("ws-a", ff.remote.items);
+    // Nothing reached this instance's own terminals.
+    try t.expectEqual(@as(usize, 0), fc.sent.items.len);
+
+    // What the device gets is the same request, minus what was meant for us.
+    try t.expect(std.mem.indexOf(u8, ff.line.items, "secret") == null);
+    var forwarded = try protocol.parseRequest(t.allocator, ff.line.items);
+    defer forwarded.deinit();
+    try t.expectEqual(protocol.Cmd.send_text, forwarded.value.cmd);
+    try t.expectEqualStrings("s1", forwarded.value.id);
+    try t.expectEqualStrings("make\n", forwarded.value.data);
+    try t.expectEqualStrings("", forwarded.value.token);
+    try t.expectEqualStrings("", forwarded.value.remote);
+}
+
+test "a wrong token is refused before anything is forwarded" {
+    var fc = FakeControl{};
+    defer fc.sent.deinit(t.allocator);
+    var ff = FakeForwarder{};
+    defer ff.deinit();
+    var srv = fakeServer(&fc);
+    srv.forwarder = ff.iface();
+
+    for ([_]protocol.Request{
+        .{ .token = "wrong", .cmd = .send_text, .id = "s1", .data = "x", .remote = "ws-a" },
+        .{ .token = "", .cmd = .panes, .remote = "ws-a" },
+        .{ .token = "wrong", .cmd = .remotes },
+    }) |req| {
+        const line = try protocol.encodeRequest(t.allocator, req);
+        defer t.allocator.free(line);
+        const reply = try srv.dispatch(line);
+        defer t.allocator.free(reply);
+        try t.expectEqualStrings("{\"ok\":false,\"error\":\"unauthorized\"}\n", reply);
+    }
+    try t.expectEqual(@as(usize, 0), ff.calls);
+}
+
+test "a request without a device still runs here when a forwarder is set" {
+    var fc = FakeControl{};
+    defer fc.sent.deinit(t.allocator);
+    var ff = FakeForwarder{};
+    defer ff.deinit();
+    var srv = fakeServer(&fc);
+    srv.forwarder = ff.iface();
+
+    const s = try protocol.encodeRequest(t.allocator, .{ .token = "secret", .cmd = .send_text, .id = "s1", .data = "local\n" });
+    defer t.allocator.free(s);
+    try t.expect(!srv.forwardsToDevice(.{ .cmd = .send_text }));
+    const sr = try srv.dispatch(s);
+    defer t.allocator.free(sr);
+    try t.expectEqualStrings("{\"ok\":true}\n", sr);
+    try t.expectEqualStrings("local\n", fc.sent.items);
+    try t.expectEqual(@as(usize, 0), ff.calls);
+}
+
+test "remotes is answered from the forwarder's list and is never sent to a device" {
+    var fc = FakeControl{};
+    defer fc.sent.deinit(t.allocator);
+    var ff = FakeForwarder{};
+    defer ff.deinit();
+    var srv = fakeServer(&fc);
+    srv.forwarder = ff.iface();
+
+    const list = try protocol.encodeRequest(t.allocator, .{ .token = "secret", .cmd = .remotes });
+    defer t.allocator.free(list);
+    const lr = try srv.dispatch(list);
+    defer t.allocator.free(lr);
+    try t.expectEqualStrings("{\"ok\":true,\"result\":{\"remotes\":[{\"name\":\"ws-a\"}]}}\n", lr);
+
+    const sent = try protocol.encodeRequest(t.allocator, .{ .token = "secret", .cmd = .remotes, .remote = "ws-a" });
+    defer t.allocator.free(sent);
+    try t.expect(!srv.forwardsToDevice(.{ .cmd = .remotes, .remote = "ws-a" }));
+    const sr = try srv.dispatch(sent);
+    defer t.allocator.free(sr);
+    try t.expect(std.mem.indexOf(u8, sr, "\"ok\":false") != null);
+    try t.expect(std.mem.indexOf(u8, sr, "takes no remote device") != null);
+    try t.expectEqual(@as(usize, 0), ff.calls);
+
+    ff.list_unreadable = true;
+    const ur = try srv.dispatch(list);
+    defer t.allocator.free(ur);
+    try t.expectEqualStrings("{\"ok\":false,\"error\":\"cannot read the device pairing file\"}\n", ur);
 }

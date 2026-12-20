@@ -194,6 +194,10 @@ production must keep cookies marked `Secure` and front the server with HTTPS.
 - `GET /api/me` checks login state.
 - `GET /ws/browser?session=<key>` connects the browser after login.
 - `GET /ws/wispterm?session=<key>` connects the shared WispTerm RemoteClient.
+- `GET /ws/controller?session=<key>&device=<name>` connects another WispTerm
+  that drives the shared one (see [Device control](#device-control)). `device`
+  is an optional label of at most 64 characters. Answers `429` once the session
+  has 4 controllers.
 
 ## Weixin iLink Bridge
 
@@ -280,12 +284,58 @@ The browser also accepts the older mock format:
 { "type": "output", "data": "hello from mock WispTerm\r\n" }
 ```
 
+### Device control
+
+A WispTerm on another machine can drive the shared one with the same commands
+`wisptermctl` offers locally. It connects to `/ws/controller` with the shared
+WispTerm's session key; the relay gives each such connection a `peer` id (8 hex
+characters) and routes these frames by it:
+
+```json
+{ "type": "ctl-open",        "peer": "a1b2c3d4", "v": 1, "keyId": "...", "nc": "..." }
+{ "type": "ctl-open-ack",    "peer": "a1b2c3d4", "nh": "...", "data": "..." }
+{ "type": "ctl-req",         "peer": "a1b2c3d4", "seq": 7, "data": "..." }
+{ "type": "ctl-res",         "peer": "a1b2c3d4", "seq": 7, "part": 0, "last": true, "data": "..." }
+{ "type": "ctl-error",       "peer": "a1b2c3d4", "seq": 7, "code": "bad-session" }
+{ "type": "ctl-peer-closed", "peer": "a1b2c3d4" }
+```
+
+The relay reads only `type` and `peer`. Everything else passes through as sent:
+`data` is sealed end to end with a key the two WispTerm instances share from
+pairing, so the relay can neither read a request nor forge one.
+
+- Controller to WispTerm: only `ctl-open` and `ctl-req` are forwarded, and the
+  relay overwrites `peer` with the connection's own id.
+- WispTerm to controller: `ctl-open-ack`, `ctl-res` and `ctl-error` go to the
+  one connection `peer` names, and are dropped if it is gone. Browsers never
+  receive a `ctl-*` frame and cannot send one.
+- When a controller disconnects, WispTerm receives `ctl-peer-closed`.
+- A controller receives `peer-status` when it connects and whenever WispTerm
+  connects or disconnects. A WispTerm connection that replaces another is
+  reported as `false` then `true`, because the new one knows none of the old
+  one's control sessions. A frame sent while WispTerm is away is answered with
+  `peer-status` (`false`) instead of being queued.
+- A frame is at most 256 KiB, counted after the relay has written `peer`. A
+  controller that sends a larger one is closed with code `1009`; a larger frame
+  from WispTerm is dropped.
+
+Both deployments share this routing (`src/server/ctl_relay.ts`). A relay built
+before this route existed does not upgrade `/ws/controller`: the Node server
+answers `404`, and the Worker hands the request to the static site. A
+controller should read any answer other than `101` as "this relay has no device
+control".
+
 ## Security Notes
 
 - Do not commit Worker secrets or the Docker `.env` file.
 - Do not load third-party browser scripts into the console page.
 - Replace the Phase 1 password hash format with a slow KDF before production.
 - Add WispTerm device challenge/response before trusting `/ws/wispterm`.
+- `/ws/controller` is as open as `/ws/wispterm`: the session key is all it
+  takes to connect. Device control does not rely on the relay for its security;
+  WispTerm ignores a controller that does not hold a pairing key. What the key
+  does not protect is availability: anyone with the session key can occupy the
+  4 controller slots.
 - The Docker container speaks plain HTTP — never expose its port to the public
   internet directly. Always front it with a TLS terminator (your platform's
   proxy, or your own nginx) so browsers see HTTPS and the `Secure` cookie flag

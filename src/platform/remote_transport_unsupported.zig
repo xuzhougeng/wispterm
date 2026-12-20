@@ -37,6 +37,11 @@ pub fn connect(allocator: std.mem.Allocator, endpoint: Endpoint) !Handles {
     return error.UnsupportedRemoteTransport;
 }
 
+pub fn connectReportingStatus(allocator: std.mem.Allocator, endpoint: Endpoint, http_status: *u16) !Handles {
+    http_status.* = 0;
+    return connect(allocator, endpoint);
+}
+
 pub fn receive(websocket: WebSocketHandle, buffer: []u8) !ReceiveResult {
     _ = websocket;
     _ = buffer;

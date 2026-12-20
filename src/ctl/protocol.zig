@@ -6,7 +6,9 @@ const std = @import("std");
 
 pub const max_request_bytes = 64 * 1024;
 
-pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, job_status, label, events, session_start, session_end };
+/// `remotes` lists the devices this instance can control and the state of each
+/// link. It is answered by the instance asked, never forwarded.
+pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, job_status, label, events, session_start, session_end, remotes };
 
 pub const Provider = enum { claude_code, codex };
 
@@ -75,6 +77,7 @@ pub fn cmdToStr(c: Cmd) []const u8 {
         .session_start => "session-start",
         .session_end => "session-end",
         .spawn_result => "spawn-result",
+        .remotes => "remotes",
     };
 }
 
@@ -84,6 +87,56 @@ pub fn cmdFromStr(s: []const u8) ?Cmd {
         if (std.mem.eql(u8, s, cmdToStr(c))) return c;
     }
     return null;
+}
+
+/// What a remote controller may do. Loopback clients always hold `.write`;
+/// a paired device is granted one of these (docs/agent-control.md,
+/// "Control another device").
+pub const Access = enum(u8) {
+    read = 0,
+    write = 1,
+
+    pub fn label(self: Access) []const u8 {
+        return switch (self) {
+            .read => "read",
+            .write => "write",
+        };
+    }
+
+    pub fn parse(s: []const u8) ?Access {
+        if (std.mem.eql(u8, s, "read")) return .read;
+        if (std.mem.eql(u8, s, "write")) return .write;
+        return null;
+    }
+
+    /// The lower of two grants (a per-device grant capped by the global one).
+    pub fn min(a: Access, b: Access) Access {
+        return if (@backingInt(a) <= @backingInt(b)) a else b;
+    }
+
+    pub fn permits(self: Access, cmd: Cmd) bool {
+        return @backingInt(cmdAccess(cmd)) <= @backingInt(self);
+    }
+};
+
+/// The access a command needs. Exhaustive on purpose: a new `Cmd` does not
+/// compile until it is classified here.
+pub fn cmdAccess(cmd: Cmd) Access {
+    return switch (cmd) {
+        .panes, .get_text, .ui_state, .agent_state, .spawn_result, .job_status, .events, .remotes => .read,
+        .send_text, .send_keys, .spawn, .run, .label, .session_start, .session_end => .write,
+    };
+}
+
+/// Commands that mean something only on the machine they are run on, so they
+/// are neither sent to a paired device nor taken from one: an event stream
+/// holds its connection open, the session hooks speak for an agent in a pane
+/// of this instance, and `remotes` is this instance's own list.
+pub fn localOnly(cmd: Cmd) bool {
+    return switch (cmd) {
+        .events, .session_start, .session_end, .remotes => true,
+        .panes, .get_text, .send_text, .send_keys, .ui_state, .spawn, .agent_state, .spawn_result, .run, .job_status, .label => false,
+    };
 }
 
 /// Where `spawn` puts the new terminal: a new tab, or a split of the active
@@ -128,7 +181,46 @@ pub const Request = struct {
     split: SpawnSplit = .none,
     /// spawn-result: the ticket `spawn` returned.
     ticket: ?u32 = null,
+    /// Name of a paired device to run the command on ("" = this instance).
+    /// A server that cannot forward must refuse a request that names one: it
+    /// must never run it locally instead.
+    remote: []const u8 = "",
+
+    // -- long waits (ctl-over-relay; a paired device holds the request) --
+    /// agent-state / get-text: hold the request for up to this many
+    /// milliseconds, answering as soon as the condition below holds. 0 = answer
+    /// at once. Only a paired device holds a request; the loopback server
+    /// answers at once whatever this says.
+    wait_ms: u32 = 0,
+    /// agent-state wait: the state labels to stop on.
+    until: []const []const u8 = &.{},
+    /// agent-state wait: stop only once this agent is the one identified
+    /// ("" = whichever).
+    app: []const u8 = "",
+    /// get-text wait: the text to stop on, matched like `wait-for` does.
+    pattern: []const u8 = "",
+    /// get-text wait: `pattern` is a regex matched against each line.
+    regex: bool = false,
+    /// get-text wait: only the last N lines are searched.
+    lines: ?u32 = null,
+
+    /// Whether the request asks to be held until a condition is met.
+    pub fn isWait(self: Request) bool {
+        if (self.wait_ms == 0) return false;
+        return switch (self.cmd) {
+            .agent_state => self.until.len != 0,
+            .get_text => self.pattern.len != 0,
+            else => false,
+        };
+    }
 };
+
+/// The longest a request is held. Under the half minute after which proxies
+/// drop a connection that carries nothing.
+pub const max_wait_ms: u32 = 25_000;
+
+/// States in one `until` list. There are fewer states than this.
+pub const max_until: usize = 16;
 
 /// Build one newline-terminated JSON request line. Caller owns the result.
 pub fn encodeRequest(allocator: std.mem.Allocator, req: Request) ![]u8 {
@@ -184,6 +276,29 @@ pub fn encodeRequest(allocator: std.mem.Allocator, req: Request) ![]u8 {
         try out.appendSlice(allocator, ",\"ticket\":");
         try out.print(allocator, "{d}", .{n});
     }
+    if (req.remote.len != 0) {
+        try out.appendSlice(allocator, ",\"remote\":");
+        try writeJsonString(allocator, &out, req.remote);
+    }
+    if (req.wait_ms != 0) try out.print(allocator, ",\"waitMs\":{d}", .{req.wait_ms});
+    if (req.until.len != 0) {
+        try out.appendSlice(allocator, ",\"until\":[");
+        for (req.until, 0..) |state, i| {
+            if (i != 0) try out.append(allocator, ',');
+            try writeJsonString(allocator, &out, state);
+        }
+        try out.append(allocator, ']');
+    }
+    if (req.app.len != 0) {
+        try out.appendSlice(allocator, ",\"app\":");
+        try writeJsonString(allocator, &out, req.app);
+    }
+    if (req.pattern.len != 0) {
+        try out.appendSlice(allocator, ",\"pattern\":");
+        try writeJsonString(allocator, &out, req.pattern);
+    }
+    if (req.regex) try out.appendSlice(allocator, ",\"regex\":true");
+    if (req.lines) |n| try out.print(allocator, ",\"lines\":{d}", .{n});
     try out.appendSlice(allocator, "}\n");
     return out.toOwnedSlice(allocator);
 }
@@ -216,6 +331,7 @@ pub fn parseRequest(allocator: std.mem.Allocator, line: []const u8) !ParsedReque
     req.data = stringField(obj, "data") orelse "";
     req.cwd = stringField(obj, "cwd") orelse "";
     req.kind = stringField(obj, "kind") orelse "";
+    req.remote = stringField(obj, "remote") orelse "";
     if (obj.get("label")) |value| {
         if (value != .string) return error.InvalidRequest;
         req.label = Label.parse(value.string) orelse return error.InvalidRequest;
@@ -242,7 +358,38 @@ pub fn parseRequest(allocator: std.mem.Allocator, line: []const u8) !ParsedReque
         if (v == .integer and v.integer >= 0)
             req.ticket = @intCast(@min(v.integer, @as(i64, std.math.maxInt(u32))));
     }
+    if (obj.get("waitMs")) |v| {
+        // Capped here, so nothing downstream can be made to hold a request
+        // for longer whatever the line says.
+        if (v == .integer and v.integer >= 0)
+            req.wait_ms = @intCast(@min(v.integer, @as(i64, max_wait_ms)));
+    }
+    if (obj.get("until")) |v| {
+        if (v != .array or v.array.items.len > max_until) return error.InvalidRequest;
+        const until = try parsed.arena.allocator().alloc([]const u8, v.array.items.len);
+        for (v.array.items, 0..) |item, i| {
+            if (item != .string) return error.InvalidRequest;
+            until[i] = item.string;
+        }
+        req.until = until;
+    }
+    req.app = stringField(obj, "app") orelse "";
+    req.pattern = stringField(obj, "pattern") orelse "";
+    if (obj.get("regex")) |v| req.regex = v == .bool and v.bool;
+    if (obj.get("lines")) |v| {
+        if (v == .integer and v.integer >= 0)
+            req.lines = @intCast(@min(v.integer, @as(i64, std.math.maxInt(u32))));
+    }
     return .{ .parsed = parsed, .value = req };
+}
+
+/// How long the request in `line` asks to be held (0 for one that does not,
+/// or that cannot be read). For a transport that has to wait that much longer
+/// for the answer.
+pub fn requestHoldMs(allocator: std.mem.Allocator, line: []const u8) u32 {
+    var parsed = parseRequest(allocator, line) catch return 0;
+    defer parsed.deinit();
+    return if (parsed.value.isWait()) parsed.value.wait_ms else 0;
 }
 
 fn stringField(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
@@ -275,6 +422,22 @@ pub fn encodeOkRawJson(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
+/// The answer to a held `get-text`: the text as it is now, and whether it is
+/// what was waited for.
+pub fn encodeOkTextMatched(allocator: std.mem.Allocator, text: []const u8, matched: bool) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "{\"ok\":true,\"result\":");
+    try writeJsonString(allocator, &out, text);
+    try out.print(allocator, ",\"matched\":{}}}\n", .{matched});
+    return out.toOwnedSlice(allocator);
+}
+
+/// The answer to a held `agent-state`. `raw` must already be valid JSON.
+pub fn encodeOkRawJsonMatched(allocator: std.mem.Allocator, raw: []const u8, matched: bool) ![]u8 {
+    return std.fmt.allocPrint(allocator, "{{\"ok\":true,\"result\":{s},\"matched\":{}}}\n", .{ raw, matched });
+}
+
 pub fn encodeError(allocator: std.mem.Allocator, msg: []const u8) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -284,16 +447,50 @@ pub fn encodeError(allocator: std.mem.Allocator, msg: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
+/// Machine-readable kind of a failed request, for the few a client treats
+/// differently (`wisptermctl` exits 2 on a timeout, 1 on any other failure).
+pub const ErrorCode = enum {
+    /// No answer came in time. The command may or may not have run.
+    timeout,
+
+    pub fn label(self: ErrorCode) []const u8 {
+        return switch (self) {
+            .timeout => "timeout",
+        };
+    }
+
+    pub fn parse(s: []const u8) ?ErrorCode {
+        if (std.mem.eql(u8, s, "timeout")) return .timeout;
+        return null;
+    }
+};
+
+/// An error reply that also names its kind (`"code"`).
+pub fn encodeErrorCode(allocator: std.mem.Allocator, msg: []const u8, code: ErrorCode) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "{\"ok\":false,\"error\":");
+    try writeJsonString(allocator, &out, msg);
+    try out.print(allocator, ",\"code\":\"{s}\"}}\n", .{code.label()});
+    return out.toOwnedSlice(allocator);
+}
+
 // --- client response parsing ---
 
 pub const Response = struct {
     parsed: std.json.Parsed(std.json.Value),
     ok: bool,
     error_msg: []const u8 = "", // borrows the arena
+    /// The reply's `code`, when it has one this build knows.
+    error_code: ?ErrorCode = null,
     /// result decoded as a JSON string (get-text), else null. Borrows arena.
     result_text: ?[]const u8 = null,
     /// raw JSON text of `result` (panes object), or "" when absent. Borrows arena.
     result_raw: []const u8 = "",
+    /// A held request's verdict: whether what was waited for was seen. Null
+    /// when the request was not held (not asked to, or answered by something
+    /// that does not hold requests).
+    matched: ?bool = null,
     pub fn deinit(self: *Response) void {
         self.parsed.deinit();
     }
@@ -307,6 +504,10 @@ pub fn parseResponse(allocator: std.mem.Allocator, line: []const u8) !Response {
     const ok = if (obj.get("ok")) |v| (v == .bool and v.bool) else false;
     var resp = Response{ .parsed = parsed, .ok = ok };
     resp.error_msg = stringField(obj, "error") orelse "";
+    if (stringField(obj, "code")) |code| resp.error_code = ErrorCode.parse(code);
+    if (obj.get("matched")) |v| {
+        if (v == .bool) resp.matched = v.bool;
+    }
     if (obj.get("result")) |v| {
         if (v == .string) {
             resp.result_text = v.string;
@@ -482,4 +683,233 @@ test "encodeOk is a bare success line" {
     try t.expect(r.ok);
     try t.expect(r.result_text == null);
     try t.expectEqualStrings("", r.result_raw);
+}
+
+test "remote names the target device and is omitted for a local request" {
+    const line = try encodeRequest(t.allocator, .{ .token = "tok", .cmd = .panes, .remote = "ws-a" });
+    defer t.allocator.free(line);
+    var pr = try parseRequest(t.allocator, line);
+    defer pr.deinit();
+    try t.expectEqualStrings("ws-a", pr.value.remote);
+
+    const local = try encodeRequest(t.allocator, .{ .token = "tok", .cmd = .panes });
+    defer t.allocator.free(local);
+    try t.expect(std.mem.indexOf(u8, local, "remote") == null);
+    var lr = try parseRequest(t.allocator, local);
+    defer lr.deinit();
+    try t.expectEqualStrings("", lr.value.remote);
+}
+
+test "access: read covers the observing commands, write covers everything" {
+    const reads = [_]Cmd{ .panes, .get_text, .ui_state, .agent_state, .spawn_result, .job_status, .events, .remotes };
+    const writes = [_]Cmd{ .send_text, .send_keys, .spawn, .run, .label, .session_start, .session_end };
+    for (reads) |c| {
+        try t.expect(Access.read.permits(c));
+        try t.expect(Access.write.permits(c));
+    }
+    for (writes) |c| {
+        try t.expect(!Access.read.permits(c));
+        try t.expect(Access.write.permits(c));
+    }
+    // Every command is classified (no Cmd falls outside the two lists).
+    try t.expectEqual(@typeInfo(Cmd).@"enum".field_names.len, reads.len + writes.len);
+}
+
+test "access: parse/label round-trip and min picks the lower grant" {
+    try t.expectEqual(Access.read, Access.parse("read").?);
+    try t.expectEqual(Access.write, Access.parse(Access.write.label()).?);
+    try t.expect(Access.parse("admin") == null);
+    try t.expect(Access.parse("") == null);
+    try t.expectEqual(Access.read, Access.min(.write, .read));
+    try t.expectEqual(Access.read, Access.min(.read, .write));
+    try t.expectEqual(Access.write, Access.min(.write, .write));
+}
+
+test "remotes is a read command with a wire name of its own" {
+    try t.expectEqual(Cmd.remotes, cmdFromStr("remotes").?);
+    try t.expectEqual(Access.read, cmdAccess(.remotes));
+
+    const line = try encodeRequest(t.allocator, .{ .token = "x", .cmd = .remotes });
+    defer t.allocator.free(line);
+    var pr = try parseRequest(t.allocator, line);
+    defer pr.deinit();
+    try t.expectEqual(Cmd.remotes, pr.value.cmd);
+}
+
+test "an error reply can name its kind, and an unknown kind is not an error" {
+    const line = try encodeErrorCode(t.allocator, "timed out waiting for the device", .timeout);
+    defer t.allocator.free(line);
+    try t.expect(line[line.len - 1] == '\n');
+    var resp = try parseResponse(t.allocator, line);
+    defer resp.deinit();
+    try t.expect(!resp.ok);
+    try t.expectEqualStrings("timed out waiting for the device", resp.error_msg);
+    try t.expectEqual(@as(?ErrorCode, .timeout), resp.error_code);
+
+    // A plain error, and one with a code from a newer server.
+    var plain = try parseResponse(t.allocator, "{\"ok\":false,\"error\":\"surface not found\"}");
+    defer plain.deinit();
+    try t.expectEqual(@as(?ErrorCode, null), plain.error_code);
+    var newer = try parseResponse(t.allocator, "{\"ok\":false,\"error\":\"x\",\"code\":\"quota\"}");
+    defer newer.deinit();
+    try t.expectEqual(@as(?ErrorCode, null), newer.error_code);
+    try t.expectEqualStrings("x", newer.error_msg);
+}
+
+test "a wait round-trips its time and condition, and is left out of a plain request" {
+    const agent = try encodeRequest(t.allocator, .{
+        .cmd = .agent_state,
+        .id = "s1",
+        .wait_ms = 5000,
+        .until = &.{ "idle", "done" },
+        .app = "codex",
+    });
+    defer t.allocator.free(agent);
+    var pa = try parseRequest(t.allocator, agent);
+    defer pa.deinit();
+    try t.expectEqual(@as(u32, 5000), pa.value.wait_ms);
+    try t.expectEqual(@as(usize, 2), pa.value.until.len);
+    try t.expectEqualStrings("idle", pa.value.until[0]);
+    try t.expectEqualStrings("done", pa.value.until[1]);
+    try t.expectEqualStrings("codex", pa.value.app);
+    try t.expect(pa.value.isWait());
+
+    const text = try encodeRequest(t.allocator, .{
+        .cmd = .get_text,
+        .id = "s1",
+        .wait_ms = 25_000,
+        .pattern = "\\$ $",
+        .regex = true,
+        .lines = 3,
+    });
+    defer t.allocator.free(text);
+    var pt = try parseRequest(t.allocator, text);
+    defer pt.deinit();
+    try t.expectEqual(@as(u32, 25_000), pt.value.wait_ms);
+    try t.expectEqualStrings("\\$ $", pt.value.pattern);
+    try t.expect(pt.value.regex);
+    try t.expectEqual(@as(?u32, 3), pt.value.lines);
+    try t.expect(pt.value.isWait());
+
+    const plain = try encodeRequest(t.allocator, .{ .cmd = .get_text, .id = "s1" });
+    defer t.allocator.free(plain);
+    for ([_][]const u8{ "waitMs", "until", "app", "pattern", "regex", "lines" }) |field| {
+        try t.expect(std.mem.indexOf(u8, plain, field) == null);
+    }
+    var pp = try parseRequest(t.allocator, plain);
+    defer pp.deinit();
+    try t.expect(!pp.value.isWait());
+    try t.expectEqual(@as(u32, 0), pp.value.wait_ms);
+    try t.expectEqual(@as(?u32, null), pp.value.lines);
+    try t.expect(!pp.value.regex);
+}
+
+test "waitMs is capped at the longest hold, and what is not a number is no wait" {
+    var long = try parseRequest(t.allocator, "{\"cmd\":\"agent-state\",\"id\":\"s\",\"waitMs\":25001,\"until\":[\"idle\"]}");
+    defer long.deinit();
+    try t.expectEqual(max_wait_ms, long.value.wait_ms);
+    var huge = try parseRequest(t.allocator, "{\"cmd\":\"agent-state\",\"id\":\"s\",\"waitMs\":9000000000000,\"until\":[\"idle\"]}");
+    defer huge.deinit();
+    try t.expectEqual(max_wait_ms, huge.value.wait_ms);
+    var exact = try parseRequest(t.allocator, "{\"cmd\":\"agent-state\",\"id\":\"s\",\"waitMs\":25000,\"until\":[\"idle\"]}");
+    defer exact.deinit();
+    try t.expectEqual(@as(u32, 25_000), exact.value.wait_ms);
+
+    for ([_][]const u8{
+        "{\"cmd\":\"agent-state\",\"id\":\"s\",\"waitMs\":-5,\"until\":[\"idle\"]}",
+        "{\"cmd\":\"agent-state\",\"id\":\"s\",\"waitMs\":\"5000\",\"until\":[\"idle\"]}",
+        "{\"cmd\":\"agent-state\",\"id\":\"s\",\"waitMs\":1.5,\"until\":[\"idle\"]}",
+    }) |line| {
+        var parsed = try parseRequest(t.allocator, line);
+        defer parsed.deinit();
+        try t.expectEqual(@as(u32, 0), parsed.value.wait_ms);
+        try t.expect(!parsed.value.isWait());
+    }
+
+    // An out-of-range `lines` must not panic either: this runs before auth.
+    var lines = try parseRequest(t.allocator, "{\"cmd\":\"get-text\",\"id\":\"s\",\"lines\":5000000000}");
+    defer lines.deinit();
+    try t.expectEqual(@as(?u32, std.math.maxInt(u32)), lines.value.lines);
+}
+
+test "a wait needs a time, a condition and a command that can be waited on" {
+    const no_time: Request = .{ .cmd = .agent_state, .id = "s", .until = &.{"idle"} };
+    try t.expect(!no_time.isWait());
+    const no_states: Request = .{ .cmd = .agent_state, .id = "s", .wait_ms = 1000, .app = "codex" };
+    try t.expect(!no_states.isWait());
+    const no_pattern: Request = .{ .cmd = .get_text, .id = "s", .wait_ms = 1000, .regex = true };
+    try t.expect(!no_pattern.isWait());
+    // The condition of the other command does not count.
+    const crossed: Request = .{ .cmd = .get_text, .id = "s", .wait_ms = 1000, .until = &.{"idle"} };
+    try t.expect(!crossed.isWait());
+    // Nothing else is ever held, least of all a command that types.
+    const typing: Request = .{ .cmd = .send_text, .id = "s", .data = "x", .wait_ms = 1000, .until = &.{"idle"}, .pattern = "x" };
+    try t.expect(!typing.isWait());
+    const panes: Request = .{ .cmd = .panes, .wait_ms = 1000, .until = &.{"idle"}, .pattern = "x" };
+    try t.expect(!panes.isWait());
+}
+
+test "a malformed until list is a malformed request" {
+    try t.expectError(error.InvalidRequest, parseRequest(t.allocator, "{\"cmd\":\"agent-state\",\"until\":\"idle\"}"));
+    try t.expectError(error.InvalidRequest, parseRequest(t.allocator, "{\"cmd\":\"agent-state\",\"until\":[1]}"));
+    var line: std.ArrayListUnmanaged(u8) = .empty;
+    defer line.deinit(t.allocator);
+    for ([_]usize{ max_until + 1, max_until }) |count| {
+        line.clearRetainingCapacity();
+        try line.appendSlice(t.allocator, "{\"cmd\":\"agent-state\",\"until\":[");
+        for (0..count) |i| {
+            if (i != 0) try line.append(t.allocator, ',');
+            try line.appendSlice(t.allocator, "\"idle\"");
+        }
+        try line.appendSlice(t.allocator, "]}");
+        if (count > max_until) try t.expectError(error.InvalidRequest, parseRequest(t.allocator, line.items));
+    }
+    var parsed = try parseRequest(t.allocator, line.items);
+    defer parsed.deinit();
+    try t.expectEqual(max_until, parsed.value.until.len);
+}
+
+test "requestHoldMs reads how long a line asks to be held" {
+    const held = try encodeRequest(t.allocator, .{ .cmd = .get_text, .id = "s", .wait_ms = 4000, .pattern = "done" });
+    defer t.allocator.free(held);
+    try t.expectEqual(@as(u32, 4000), requestHoldMs(t.allocator, held));
+
+    const plain = try encodeRequest(t.allocator, .{ .cmd = .get_text, .id = "s" });
+    defer t.allocator.free(plain);
+    try t.expectEqual(@as(u32, 0), requestHoldMs(t.allocator, plain));
+
+    // A time without a condition is not a hold, nor is a line that is no request.
+    const idle = try encodeRequest(t.allocator, .{ .cmd = .get_text, .id = "s", .wait_ms = 4000 });
+    defer t.allocator.free(idle);
+    try t.expectEqual(@as(u32, 0), requestHoldMs(t.allocator, idle));
+    try t.expectEqual(@as(u32, 0), requestHoldMs(t.allocator, "not json"));
+}
+
+test "a held request's answer says whether it matched; a plain answer says nothing" {
+    const text = try encodeOkTextMatched(t.allocator, "line \"1\"\n$ ", true);
+    defer t.allocator.free(text);
+    try t.expect(text[text.len - 1] == '\n');
+    var rt = try parseResponse(t.allocator, text);
+    defer rt.deinit();
+    try t.expect(rt.ok);
+    try t.expectEqualStrings("line \"1\"\n$ ", rt.result_text.?);
+    try t.expectEqual(@as(?bool, true), rt.matched);
+
+    const json = try encodeOkRawJsonMatched(t.allocator, "{\"agentState\":\"running\"}", false);
+    defer t.allocator.free(json);
+    try t.expect(json[json.len - 1] == '\n');
+    var rj = try parseResponse(t.allocator, json);
+    defer rj.deinit();
+    try t.expect(rj.ok);
+    try t.expect(std.mem.indexOf(u8, rj.result_raw, "running") != null);
+    try t.expectEqual(@as(?bool, false), rj.matched);
+
+    const plain = try encodeOkText(t.allocator, "screen");
+    defer t.allocator.free(plain);
+    var rp = try parseResponse(t.allocator, plain);
+    defer rp.deinit();
+    try t.expectEqual(@as(?bool, null), rp.matched);
+    var odd = try parseResponse(t.allocator, "{\"ok\":true,\"result\":\"x\",\"matched\":\"yes\"}");
+    defer odd.deinit();
+    try t.expectEqual(@as(?bool, null), odd.matched);
 }

@@ -10,6 +10,7 @@ import { WeixinClient } from "./bridge/weixin/client.js";
 import { WeixinPoller } from "./bridge/weixin/poller.js";
 import { handleWeixinRoute } from "./bridge/weixin/routes.js";
 import { getSession, listSessions } from "./session.js";
+import { handleRelayUpgrade, rejectUpgrade } from "./upgrade.js";
 import { createRelayWebSocketServer } from "./websocket.js";
 
 type SessionPayload = {
@@ -63,7 +64,11 @@ const server = createServer((req, res) => {
 });
 
 server.on("upgrade", (req, socket, head) => {
-  void handleUpgrade(req, socket as Socket, head as Buffer).catch((err) => {
+  void handleRelayUpgrade(req, socket as Socket, head as Buffer, {
+    wss,
+    getSession,
+    isLoggedIn: async (request) => (await readSession(request)) !== null,
+  }).catch((err) => {
     console.error("[remote] upgrade error:", err);
     rejectUpgrade(socket as Socket, 500, "internal error");
   });
@@ -72,39 +77,6 @@ server.on("upgrade", (req, socket, head) => {
 server.listen(PORT, HOST, () => {
   console.log(`[remote] listening on http://${HOST}:${PORT}`);
 });
-
-async function handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): Promise<void> {
-  const url = new URL(req.url ?? "/", "http://localhost");
-  if (url.pathname !== "/ws/browser" && url.pathname !== "/ws/wispterm") {
-    return rejectUpgrade(socket, 404, "not found");
-  }
-
-  const sessionKey = url.searchParams.get("session")?.trim();
-  if (!sessionKey) return rejectUpgrade(socket, 400, "session key required");
-
-  if (url.pathname === "/ws/browser") {
-    const session = await readSession(req);
-    if (!session) return rejectUpgrade(socket, 401, "login required");
-  }
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    const remote = getSession(sessionKey);
-    if (url.pathname === "/ws/wispterm") remote.attachWispTerm(ws);
-    else remote.attachBrowser(ws);
-  });
-}
-
-function rejectUpgrade(socket: Socket, status: number, message: string): void {
-  const statusText = `${status} ${message}`;
-  const body = message;
-  socket.write(
-    `HTTP/1.1 ${statusText}\r\n` +
-      `Content-Type: text/plain; charset=utf-8\r\n` +
-      `Content-Length: ${Buffer.byteLength(body)}\r\n` +
-      `Connection: close\r\n\r\n${body}`,
-  );
-  socket.destroy();
-}
 
 async function routeHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");

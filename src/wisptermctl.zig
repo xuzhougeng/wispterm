@@ -16,6 +16,12 @@
 //!   wisptermctl agent-state -t <surface-id>
 //!   wisptermctl wait-agent  -t <surface-id> [--until STATE]... [--timeout SECONDS]
 //!   wisptermctl prompt      -t <surface-id> "<text>" [--wait] [--until STATE]... [--timeout SECONDS]
+//!   wisptermctl remotes
+//!
+//! `--remote <device>` before or among a command's options runs it on a paired
+//! device instead: the local instance forwards the request through the relay
+//! (ctl/remote_link.zig). The client only names the device; it holds no
+//! pairing key and never talks to the relay itself.
 //!
 //! Lean by design: imports only ctl/* (+ the pure terminal_agents detector and
 //! screen regex) and platform/dirs.zig, so it links without any GUI/SDL
@@ -36,6 +42,8 @@ const WAIT_POLL_MS: u64 = 500;
 /// Agent-state waits poll faster: the server answers from a published mirror,
 /// so a round trip is cheap and the wait returns within ~100 ms of the edge.
 const AGENT_POLL_MS: u64 = 100;
+/// `spawn` on a paired device: how often to ask for the new surface's id.
+const REMOTE_SPAWN_POLL_MS: u64 = 250;
 /// After submitting a prompt, how long to wait for the agent to visibly react
 /// (working or blocked) before reporting `prompt_stalled`.
 const PROMPT_ACTIVITY_WINDOW_MS: i64 = 5000;
@@ -49,6 +57,19 @@ const EXIT_AGENT_BLOCKED: u8 = 3;
 const EXIT_PROMPT_STALLED: u8 = 4;
 const EXIT_AGENT_NOT_READY: u8 = 5;
 
+/// Where requests go: the running instance on this machine and, when `remote`
+/// names one, through it to a paired device.
+const Link = struct {
+    port: u16,
+    token: []const u8,
+    remote: []const u8 = "",
+
+    /// How waits are paced: polled here, held by a paired device.
+    fn pacing(self: Link) client.WaitPacing {
+        return .{ .remote = self.remote.len != 0 };
+    }
+};
+
 pub fn main(context: std.process.Init) !void {
     app_io.init(context);
     const allocator = context.gpa;
@@ -57,7 +78,13 @@ pub fn main(context: std.process.Init) !void {
     defer args_arena.deinit();
     const raw_args = try app_io.args().toSlice(args_arena.allocator());
 
-    const action = client.parseArgs(raw_args[1..]) catch |err| {
+    const split = client.splitRemote(args_arena.allocator(), raw_args[1..]) catch |err| {
+        try stderrPrint(allocator, "wisptermctl: {s}\n\n", .{@errorName(err)});
+        try stderrAll(USAGE);
+        std.process.exit(2);
+    };
+
+    const action = client.parseArgs(split.rest) catch |err| {
         // Unknown command / bad flags: the reason, then usage, to stderr.
         try stderrPrint(allocator, "wisptermctl: {s}\n\n", .{@errorName(err)});
         try stderrAll(USAGE);
@@ -66,6 +93,10 @@ pub fn main(context: std.process.Init) !void {
     if (action == .help) {
         try stdoutAll(USAGE); // explicit help: usage to stdout, exit 0
         return;
+    }
+    if (split.remote.len != 0 and !client.takesRemote(action)) {
+        try stderrPrint(allocator, "wisptermctl: {s} is for this machine only; it does not take --remote\n", .{@tagName(action)});
+        std.process.exit(2);
     }
     if (action == .skill) {
         const result = skill.run(args_arena.allocator(), action.skill) catch |err| {
@@ -79,11 +110,12 @@ pub fn main(context: std.process.Init) !void {
         return;
     }
 
-    const info = (try discovery.read(allocator)) orelse {
+    const found = (try discovery.read(allocator)) orelse {
         try stderrAll("wisptermctl: agent control is not enabled. Set `agent-control-enabled = true` in your WispTerm config and restart.\n");
         std.process.exit(1);
     };
-    defer allocator.free(info.token);
+    defer allocator.free(found.token);
+    const info: Link = .{ .port = found.port, .token = found.token, .remote = split.remote };
 
     switch (action) {
         .skill, .skill_hook => unreachable,
@@ -103,6 +135,7 @@ pub fn main(context: std.process.Init) !void {
             try printAgentState(allocator, final);
         },
         .prompt => |p| try runPrompt(allocator, info, p),
+        .remotes => try runOnce(allocator, info, .{ .token = info.token, .cmd = .remotes }, .raw),
         .help => try stdoutAll(USAGE),
     }
 }
@@ -113,7 +146,8 @@ fn runSessionHook(arena: std.mem.Allocator, provider: protocol.Provider) !void {
     const launch = try env.getAlloc(arena, "WISPTERM_LAUNCH_ID");
     const input = try app_io.readToEndAlloc(.stdin(), arena, protocol.max_request_bytes);
     var request = try session_hook.parse(arena, provider, surface, launch, input);
-    const info = (try discovery.read(arena)) orelse return;
+    const found = (try discovery.read(arena)) orelse return;
+    const info: Link = .{ .port = found.port, .token = found.token };
     request.token = info.token;
     const reply = try requestOnce(arena, info, request);
     var response = try protocol.parseResponse(arena, reply);
@@ -138,10 +172,29 @@ const AgentSnapshot = struct {
     }
 };
 
+/// What a wait asks a paired device to hold an `agent-state` request for.
+const AgentHold = struct {
+    until: client.UntilSet,
+    app: ?client.AgentApp = null,
+    /// 0 = not held: answered at once.
+    ms: u32,
+};
+
 /// One `agent-state` round trip. Exits (1) when the surface is gone or the
-/// server cannot be reached, like every other request.
-fn fetchAgentState(allocator: std.mem.Allocator, info: discovery.Info, id: []const u8) !AgentSnapshot {
-    var resp = try requestChecked(allocator, info, .{ .token = info.token, .cmd = .agent_state, .id = id });
+/// server cannot be reached, like every other request. With `hold`, a paired
+/// device answers when the state is one waited for, or when the time is up:
+/// either way the answer is the state it saw, and the caller checks it.
+fn fetchAgentState(allocator: std.mem.Allocator, info: Link, id: []const u8, hold: ?AgentHold) !AgentSnapshot {
+    var labels: [client.UntilSet.max_labels][]const u8 = undefined;
+    var req: protocol.Request = .{ .token = info.token, .cmd = .agent_state, .id = id };
+    if (hold) |h| {
+        if (h.ms != 0) {
+            req.wait_ms = h.ms;
+            req.until = h.until.labels(&labels);
+            if (h.app) |app| req.app = app.label();
+        }
+    }
+    var resp = try requestChecked(allocator, info, req);
     defer resp.deinit();
     const json = try allocator.dupe(u8, resp.result_raw);
     errdefer allocator.free(json);
@@ -150,17 +203,12 @@ fn fetchAgentState(allocator: std.mem.Allocator, info: discovery.Info, id: []con
     const obj = if (parsed.value == .object) parsed.value.object else return error.MalformedResponse;
     const key = jsonString(obj, "id") orelse return error.MalformedResponse;
     if (key.len != 16) return error.MalformedResponse;
-    const app_label = jsonString(obj, "agentApp") orelse "none";
-    const state_label = jsonString(obj, "agentState") orelse "none";
-    var confidence: u8 = 0;
-    if (obj.get("agentConfidence")) |v| if (v == .integer and v.integer >= 0) {
-        confidence = @intCast(@min(v.integer, 255));
-    };
+    const reading = try client.parseAgentReading(allocator, json);
     return .{
         .id = key[0..16].*,
-        .app = @import("terminal_agents/detector.zig").appFromLabel(app_label) orelse .none,
-        .state = @import("terminal_agents/detector.zig").stateFromLabel(state_label) orelse .none,
-        .confidence = confidence,
+        .app = reading.app,
+        .state = reading.state,
+        .confidence = reading.confidence,
         .json = json,
     };
 }
@@ -178,18 +226,22 @@ fn printAgentState(allocator: std.mem.Allocator, snap: AgentSnapshot) !void {
 
 /// Poll `agent-state` until the state is in `until` (or, when `want_app` is
 /// set, until that agent is identified AND in `until`). Returns the final
-/// snapshot; exits 2 on timeout.
+/// snapshot; exits 2 on timeout. On a paired device each round is held there
+/// instead (see `client.WaitPacing`).
 fn waitAgentState(
     allocator: std.mem.Allocator,
-    info: discovery.Info,
+    info: Link,
     id: []const u8,
     until: client.UntilSet,
     timeout_ms: u32,
     want_app: ?client.AgentApp,
 ) !AgentSnapshot {
+    const pacing = info.pacing();
     const start = app_io.milliTimestamp();
     while (true) {
-        const snap = try fetchAgentState(allocator, info, id);
+        const round_start = app_io.milliTimestamp();
+        const remaining = @as(i64, timeout_ms) - (round_start - start);
+        const snap = try fetchAgentState(allocator, info, id, .{ .until = until, .app = want_app, .ms = pacing.holdMs(remaining) });
         const app_ok = if (want_app) |app| snap.app == app else true;
         if (app_ok and until.contains(snap.state)) return snap;
         snap.deinit(allocator);
@@ -197,11 +249,11 @@ fn waitAgentState(
             try stderrPrint(allocator, "wisptermctl: timed out after {d}ms waiting for agent state\n", .{timeout_ms});
             std.process.exit(EXIT_TIMEOUT);
         }
-        app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+        app_io.sleep(pacing.pauseMs(AGENT_POLL_MS, app_io.milliTimestamp() - round_start) * std.time.ns_per_ms);
     }
 }
 
-fn runSpawn(allocator: std.mem.Allocator, info: discovery.Info, sp: anytype) !void {
+fn runSpawn(allocator: std.mem.Allocator, info: Link, sp: anytype) !void {
     // `--kind` prepends the agent's launcher to the argv tail.
     var parts: std.ArrayListUnmanaged([]const u8) = .empty;
     defer parts.deinit(allocator);
@@ -265,7 +317,7 @@ fn ticketFromResult(allocator: std.mem.Allocator, raw: []const u8) !u32 {
 }
 
 /// Poll `spawn-result` until the UI thread has created the terminal. Owned id.
-fn resolveSpawnTicket(allocator: std.mem.Allocator, info: discovery.Info, ticket: u32) ![]u8 {
+fn resolveSpawnTicket(allocator: std.mem.Allocator, info: Link, ticket: u32) ![]u8 {
     const start = app_io.milliTimestamp();
     while (true) {
         var resp = try requestChecked(allocator, info, .{ .token = info.token, .cmd = .spawn_result, .ticket = ticket });
@@ -284,12 +336,13 @@ fn resolveSpawnTicket(allocator: std.mem.Allocator, info: discovery.Info, ticket
             try stderrAll("wisptermctl: spawn accepted but no terminal appeared in time\n");
             std.process.exit(EXIT_TIMEOUT);
         }
-        app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+        const poll_ms: u64 = if (info.remote.len != 0) REMOTE_SPAWN_POLL_MS else AGENT_POLL_MS;
+        app_io.sleep(poll_ms * std.time.ns_per_ms);
     }
 }
 
 /// One authenticated request and one mailbox item, even for a long prompt.
-fn sendText(a: std.mem.Allocator, info: discovery.Info, id: []const u8, escaped: []const u8, submit: bool) !void {
+fn sendText(a: std.mem.Allocator, info: Link, id: []const u8, escaped: []const u8, submit: bool) !void {
     const data = try client.decodeEscapes(a, escaped);
     defer a.free(data);
     const payload = if (submit) try std.mem.concat(a, u8, &.{ data, "\r" }) else data;
@@ -297,12 +350,14 @@ fn sendText(a: std.mem.Allocator, info: discovery.Info, id: []const u8, escaped:
     try runOnce(a, info, .{ .token = info.token, .cmd = .send_text, .id = id, .data = payload }, .ok_only);
 }
 
-fn waitForExit(a: std.mem.Allocator, info: discovery.Info, target: []const u8, timeout: ?u32) !void {
+fn waitForExit(a: std.mem.Allocator, info: Link, target: []const u8, timeout: ?u32) !void {
+    const pacing = info.pacing();
     const start = app_io.milliTimestamp();
     // Resolve a label exactly once. Reassigning it must not retarget a wait.
     var fixed_id: [16]u8 = undefined;
     var id = target;
     while (true) {
+        const round_start = app_io.milliTimestamp();
         var response = try requestChecked(a, info, .{ .token = info.token, .cmd = .job_status, .id = id });
         defer response.deinit();
         const job = response.parsed.value.object.get("result") orelse return error.MalformedResponse;
@@ -329,13 +384,13 @@ fn waitForExit(a: std.mem.Allocator, info: discovery.Info, target: []const u8, t
                 std.process.exit(EXIT_TIMEOUT);
             }
         }
-        app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+        app_io.sleep(pacing.pauseMs(AGENT_POLL_MS, app_io.milliTimestamp() - round_start) * std.time.ns_per_ms);
     }
 }
 
 /// One long-lived connection. Preserve JSON lines across arbitrary TCP
 /// chunk boundaries and swallow idle keepalives.
-fn streamEvents(a: std.mem.Allocator, info: discovery.Info) !void {
+fn streamEvents(a: std.mem.Allocator, info: Link) !void {
     const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", info.port);
     const stream = try addr.connect(app_io.io(), .{ .mode = .stream });
     defer stream.close(app_io.io());
@@ -378,10 +433,10 @@ fn streamEvents(a: std.mem.Allocator, info: discovery.Info) !void {
     }
 }
 
-fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !void {
+fn runPrompt(allocator: std.mem.Allocator, info: Link, p: anytype) !void {
     // A blocked agent gets no input: the dialog must be answered first
     // (herdr's agent_blocked).
-    const before = try fetchAgentState(allocator, info, p.id);
+    const before = try fetchAgentState(allocator, info, p.id, null);
     defer before.deinit(allocator);
     if (client.UntilSet.blocked.contains(before.state)) {
         try stderrAll("wisptermctl: agent_blocked (the agent is waiting for a decision; answer it with send-text first)\n");
@@ -398,15 +453,19 @@ fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !vo
     // idle→idle would otherwise satisfy the wait immediately).
     const started = app_io.milliTimestamp();
     if (before.state != .running) {
+        const pacing = info.pacing();
+        const reaction = client.UntilSet.blocked.with(.running);
         var reacted = false;
         while (app_io.milliTimestamp() - started < PROMPT_ACTIVITY_WINDOW_MS) {
-            const snap = try fetchAgentState(allocator, info, &before.id);
+            const round_start = app_io.milliTimestamp();
+            const remaining = PROMPT_ACTIVITY_WINDOW_MS - (round_start - started);
+            const snap = try fetchAgentState(allocator, info, &before.id, .{ .until = reaction, .ms = pacing.holdMs(remaining) });
             defer snap.deinit(allocator);
-            if (snap.state == .running or client.UntilSet.blocked.contains(snap.state)) {
+            if (reaction.contains(snap.state)) {
                 reacted = true;
                 break;
             }
-            app_io.sleep(AGENT_POLL_MS * std.time.ns_per_ms);
+            app_io.sleep(pacing.pauseMs(AGENT_POLL_MS, app_io.milliTimestamp() - round_start) * std.time.ns_per_ms);
         }
         if (!reacted) {
             try stderrAll("wisptermctl: prompt_stalled (no working or blocked state was observed after submitting; read the agent before retrying)\n");
@@ -420,7 +479,7 @@ fn runPrompt(allocator: std.mem.Allocator, info: discovery.Info, p: anytype) !vo
 
 /// Send one request and return the parsed response; exits (1) on transport
 /// failure, malformed reply, or a server-side error.
-fn requestChecked(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Request) !protocol.Response {
+fn requestChecked(allocator: std.mem.Allocator, info: Link, req: protocol.Request) !protocol.Response {
     const reply = requestOnce(allocator, info, req) catch |err| {
         try stderrPrint(allocator, "wisptermctl: cannot reach WispTerm on 127.0.0.1:{d} ({s})\n", .{ info.port, @errorName(err) });
         std.process.exit(1);
@@ -432,20 +491,29 @@ fn requestChecked(allocator: std.mem.Allocator, info: discovery.Info, req: proto
     };
     errdefer resp.deinit();
     if (!resp.ok) {
-        try stderrPrint(allocator, "wisptermctl: {s}\n", .{if (resp.error_msg.len != 0) resp.error_msg else "request failed"});
-        std.process.exit(1);
+        try exitRequestFailed(allocator, &resp);
     }
     return resp;
 }
 
+/// A failed request: print its error and exit 1, or 2 when what failed was
+/// the wait for an answer (a paired device that did not reply in time).
+fn exitRequestFailed(allocator: std.mem.Allocator, resp: *const protocol.Response) !noreturn {
+    try stderrPrint(allocator, "wisptermctl: {s}\n", .{if (resp.error_msg.len != 0) resp.error_msg else "request failed"});
+    std.process.exit(if (resp.error_code == .timeout) EXIT_TIMEOUT else 1);
+}
+
 /// Open a fresh loopback connection, send one request, return the owned reply
-/// line (read until newline or EOF — the server replies then closes).
-fn requestOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Request) ![]u8 {
+/// line (read until newline or EOF — the server replies then closes). The
+/// request goes to the paired device `info` names, if it names one.
+fn requestOnce(allocator: std.mem.Allocator, info: Link, req: protocol.Request) ![]u8 {
     const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", info.port);
     var stream = try addr.connect(app_io.io(), .{ .mode = .stream });
     defer stream.close(app_io.io());
 
-    const line = try protocol.encodeRequest(allocator, req);
+    var addressed = req;
+    addressed.remote = info.remote;
+    const line = try protocol.encodeRequest(allocator, addressed);
     defer allocator.free(line);
     if (line.len > protocol.max_request_bytes) {
         try stderrAll("wisptermctl: encoded request exceeds 64 KiB, nothing sent\n");
@@ -470,7 +538,7 @@ fn requestOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol
     return buf.toOwnedSlice(allocator);
 }
 
-fn runOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Request, kind: ResultKind) !void {
+fn runOnce(allocator: std.mem.Allocator, info: Link, req: protocol.Request, kind: ResultKind) !void {
     const reply = requestOnce(allocator, info, req) catch |err| {
         try stderrPrint(allocator, "wisptermctl: cannot reach WispTerm on 127.0.0.1:{d} ({s})\n", .{ info.port, @errorName(err) });
         std.process.exit(1);
@@ -484,8 +552,7 @@ fn runOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Req
     defer resp.deinit();
 
     if (!resp.ok) {
-        try stderrPrint(allocator, "wisptermctl: {s}\n", .{if (resp.error_msg.len != 0) resp.error_msg else "request failed"});
-        std.process.exit(1);
+        try exitRequestFailed(allocator, &resp);
     }
 
     switch (kind) {
@@ -500,10 +567,23 @@ fn runOnce(allocator: std.mem.Allocator, info: discovery.Info, req: protocol.Req
     }
 }
 
-fn runWaitFor(allocator: std.mem.Allocator, info: discovery.Info, w: anytype) !void {
+fn runWaitFor(allocator: std.mem.Allocator, info: Link, w: anytype) !void {
+    const pacing = info.pacing();
     const start = app_io.milliTimestamp();
     while (true) {
-        const reply = requestOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = w.id }) catch |err| {
+        const round_start = app_io.milliTimestamp();
+        // A paired device is asked to hold the request until the text is
+        // there; what comes back is checked here all the same, so a device
+        // that does not hold requests is simply polled.
+        var req: protocol.Request = .{ .token = info.token, .cmd = .get_text, .id = w.id };
+        const hold_ms = pacing.holdMs(@as(i64, w.timeout_ms) - (round_start - start));
+        if (hold_ms != 0) {
+            req.wait_ms = hold_ms;
+            req.pattern = w.pattern;
+            req.regex = w.regex;
+            req.lines = w.lines;
+        }
+        const reply = requestOnce(allocator, info, req) catch |err| {
             try stderrPrint(allocator, "wisptermctl: cannot reach WispTerm on 127.0.0.1:{d} ({s})\n", .{ info.port, @errorName(err) });
             std.process.exit(1);
         };
@@ -516,8 +596,7 @@ fn runWaitFor(allocator: std.mem.Allocator, info: discovery.Info, w: anytype) !v
         defer resp.deinit();
 
         if (!resp.ok) {
-            try stderrPrint(allocator, "wisptermctl: {s}\n", .{if (resp.error_msg.len != 0) resp.error_msg else "request failed"});
-            std.process.exit(1);
+            try exitRequestFailed(allocator, &resp);
         }
         if (resp.result_text) |txt| {
             const matched = client.waitMatchText(allocator, txt, w.pattern, w.regex, w.lines) catch |err| {
@@ -530,7 +609,7 @@ fn runWaitFor(allocator: std.mem.Allocator, info: discovery.Info, w: anytype) !v
             try stderrPrint(allocator, "wisptermctl: wait-for timed out after {d}ms\n", .{w.timeout_ms});
             std.process.exit(EXIT_TIMEOUT);
         }
-        app_io.sleep(WAIT_POLL_MS * std.time.ns_per_ms);
+        app_io.sleep(pacing.pauseMs(WAIT_POLL_MS, app_io.milliTimestamp() - round_start) * std.time.ns_per_ms);
     }
 }
 
@@ -612,8 +691,25 @@ const USAGE =
     \\      without sending when the agent is waiting for a decision. --wait then
     \\      waits like wait-agent; exit 4 (prompt_stalled) if the agent never
     \\      started working.
+    \\  wisptermctl remotes
+    \\      List the devices paired with this instance for control, and the state
+    \\      of the link to each, as JSON.
+    \\
+    \\Options:
+    \\  --remote <device>
+    \\      Run the command on a paired device instead of this instance; <device>
+    \\      is a name from `wisptermctl remotes`. Works with every command but
+    \\      remotes, events and skill; surface ids and labels are that device's
+    \\      (`--remote <device> panes`). A wait (wait-for, wait-agent, prompt
+    \\      --wait, spawn --wait-ready) is held by the device, which looks every
+    \\      100 ms and answers when it is over; `wait` asks once a second. A
+    \\      command that got no answer in time exits 2: it may or may not have
+    \\      run there. Arguments after `--` are quoted for this machine's shell,
+    \\      so keep them plain when the other device runs another OS.
+    \\      Like every option it is read only before a literal `--`.
     \\
     \\Enable in WispTerm config:  agent-control-enabled = true
+    \\On a device to be controlled:  agent-control-remote = read | write
     \\Surface ids come from `wisptermctl panes`.
     \\
 ;

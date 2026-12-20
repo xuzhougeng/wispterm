@@ -16,6 +16,10 @@ pub const Input = struct {
     focus_index: usize,
     row_count: usize,
     category_count: usize,
+    /// The first row the list showed last time, when the caller keeps it: the
+    /// list then moves only as far as the focused row needs. Without it the
+    /// place follows from the focus alone.
+    first_row: ?usize = null,
 };
 
 pub const Rect = struct {
@@ -143,6 +147,17 @@ pub fn firstVisibleRow(focus_index: usize, visible_rows: usize, row_count: usize
     return @min(focus - visible_rows + 1, row_count - visible_rows);
 }
 
+/// The first row to show for a list that keeps still: it starts where it did,
+/// and moves only as far as it takes to bring the focused row back into view.
+pub fn keepRowInView(first_row: usize, focus_index: usize, visible_rows: usize, row_count: usize) usize {
+    if (visible_rows == 0 or row_count <= visible_rows) return 0;
+    const focus = @min(focus_index, row_count - 1);
+    const first = @min(first_row, row_count - visible_rows);
+    if (focus < first) return focus;
+    if (focus >= first + visible_rows) return focus - visible_rows + 1;
+    return first;
+}
+
 /// Strip the decorative symbols from the legacy settings-row value. Rendering
 /// owns the minus/value/plus slots independently so a width limit can never
 /// clip one of the two controls (issue #616).
@@ -196,7 +211,10 @@ pub fn compute(input: Input) Layout {
     const footer_h = ui_patterns.workbenchFooterHeight(input.cell_height);
     const content_h = @max(1.0, page_h - footer_h);
     const visible_rows = rowCapacity(content_h, header_h + bottom_pad, row_h, input.row_count);
-    const scroll = firstVisibleRow(input.focus_index, visible_rows, input.row_count);
+    const scroll = if (input.first_row) |first|
+        keepRowInView(first, input.focus_index, visible_rows, input.row_count)
+    else
+        firstVisibleRow(input.focus_index, visible_rows, input.row_count);
 
     return .{
         .page_x = input.content_x,
@@ -330,4 +348,52 @@ test "settings content remains within the page with narrow rails" {
         try std.testing.expect(l.content_x >= l.page_x + l.nav_w);
         try std.testing.expect(l.content_x + l.content_w <= l.page_x + width);
     }
+}
+
+test "a list that keeps its place moves only when the focused row leaves the view" {
+    // Seven rows, four in view.
+    try std.testing.expectEqual(@as(usize, 0), keepRowInView(0, 3, 4, 7));
+    try std.testing.expectEqual(@as(usize, 1), keepRowInView(0, 4, 4, 7));
+    try std.testing.expectEqual(@as(usize, 3), keepRowInView(0, 6, 4, 7));
+    // Focusing another row that is in view leaves the list where it is: this
+    // is what keeps a row under the pointer between two clicks.
+    try std.testing.expectEqual(@as(usize, 3), keepRowInView(3, 5, 4, 7));
+    try std.testing.expectEqual(@as(usize, 3), keepRowInView(3, 3, 4, 7));
+    try std.testing.expectEqual(@as(usize, 2), keepRowInView(3, 2, 4, 7));
+    // A place past the end (rows were removed) is pulled back.
+    try std.testing.expectEqual(@as(usize, 1), keepRowInView(3, 4, 4, 5));
+    // Everything fits, or nothing shows.
+    try std.testing.expectEqual(@as(usize, 0), keepRowInView(3, 2, 7, 7));
+    try std.testing.expectEqual(@as(usize, 0), keepRowInView(3, 2, 0, 7));
+}
+
+test "compute keeps the list where the caller says it was" {
+    const base = Input{
+        .window_height = 420,
+        .top_offset = 34,
+        .content_x = 0,
+        .content_width = 900,
+        .cell_height = 20,
+        .focus_index = 5,
+        .row_count = 7,
+        .category_count = 4,
+    };
+    const derived = compute(base);
+    try std.testing.expect(derived.visible_rows < 6);
+    try std.testing.expectEqual(5 - derived.visible_rows + 1, derived.scroll);
+
+    var kept = base;
+    kept.first_row = derived.scroll;
+    kept.focus_index = 4;
+    try std.testing.expectEqual(derived.scroll, compute(kept).scroll);
+    try std.testing.expect(compute(kept).scroll != compute(.{
+        .window_height = 420,
+        .top_offset = 34,
+        .content_x = 0,
+        .content_width = 900,
+        .cell_height = 20,
+        .focus_index = 4,
+        .row_count = 7,
+        .category_count = 4,
+    }).scroll);
 }

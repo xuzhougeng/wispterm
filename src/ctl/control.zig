@@ -55,6 +55,15 @@ pub const Control = struct {
         spawn_result: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, ticket: u32) anyerror!?[]u8,
     };
 
+    /// `target` as a surface id: the pane a label names right now, or `target`
+    /// itself. `buf` backs the result.
+    pub fn resolveTarget(self: Control, target: []const u8, buf: *[16]u8) []const u8 {
+        const activity = self.activity orelse return target;
+        const job = activity.lookup(target, false) orelse return target;
+        buf.* = job.id;
+        return buf;
+    }
+
     pub fn listPanes(self: Control, allocator: std.mem.Allocator) anyerror!?[]u8 {
         return self.vtable.list_panes(self.ctx, allocator);
     }

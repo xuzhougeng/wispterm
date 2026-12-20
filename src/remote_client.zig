@@ -3,14 +3,19 @@
 //! One transport on the message hub (`remote_hub.zig`): it ships every hub
 //! message to the relay over a WebSocket and feeds relay commands back into
 //! the hub. Surfaces never talk to it directly.
+//!
+//! It is also the hub's only transport for device control (`ctl-*` frames):
+//! those have their own lane in the send queue (`remote_send_queue.zig`) and
+//! are handed to the hub's control handler instead of the viewer path.
 
 const app_io = @import("runtime.zig");
 const std = @import("std");
+const remote_endpoint = @import("remote_endpoint.zig");
 const remote_hub = @import("remote_hub.zig");
+const remote_send_queue = @import("remote_send_queue.zig");
 const remote_transport = @import("platform/remote_transport.zig");
 const session_lock = @import("platform/session_lock.zig");
 
-const QUEUE_LIMIT = 512;
 const RETRY_DELAY_NS = 2 * std.time.ns_per_s;
 const MAX_INCOMING_MESSAGE_BYTES = 1024 * 1024;
 const HEARTBEAT_INTERVAL_MS: i64 = 25 * 1000;
@@ -36,17 +41,7 @@ pub const AiAgentOpenStatus = remote_hub.AiAgentOpenStatus;
 pub const appendJsonString = remote_hub.appendJsonString;
 pub const nextSurfaceId = remote_hub.nextSurfaceId;
 
-const Endpoint = struct {
-    secure: bool,
-    host: []u8,
-    port: u16,
-    object_name: []u8,
-
-    fn deinit(self: *Endpoint, allocator: std.mem.Allocator) void {
-        allocator.free(self.host);
-        allocator.free(self.object_name);
-    }
-};
+const Endpoint = remote_endpoint.Endpoint;
 
 const SessionKeyReservation = struct {
     lock: ?session_lock.Reservation = null,
@@ -69,7 +64,11 @@ pub const Client = struct {
 
     mutex: app_io.Mutex = .{},
     condition: app_io.Condition = .{},
-    queue: std.ArrayListUnmanaged([]u8) = .empty,
+    queue: remote_send_queue.SendQueue = .{},
+    /// True while a relay connection is up. Control frames are only queued
+    /// then: one left over from a dead connection would reach a controller
+    /// whose session ended with it.
+    link_up: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     stop_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     state: std.atomic.Value(State) = std.atomic.Value(State).init(.disconnected),
     thread: ?std.Thread = null,
@@ -84,7 +83,7 @@ pub const Client = struct {
         const key = try sessionKeyAlloc(allocator, options.session_key, &session_key_reservation);
         errdefer allocator.free(key);
 
-        var endpoint = try buildEndpoint(allocator, options.server_url, key, options.device_name);
+        var endpoint = try remote_endpoint.build(allocator, options.server_url, .wispterm, key, options.device_name);
         errdefer endpoint.deinit(allocator);
 
         const device_name = if (options.device_name) |name| try allocator.dupe(u8, name) else null;
@@ -99,7 +98,7 @@ pub const Client = struct {
             .session_key_reservation = session_key_reservation,
         };
 
-        hub.addTransport(client, transportSend);
+        hub.addCtlTransport(client, transportSend, transportSendCtl);
         errdefer hub.removeTransport(client);
         client.thread = try std.Thread.spawn(.{}, threadMain, .{client});
         return client;
@@ -115,9 +114,6 @@ pub const Client = struct {
         }
 
         self.mutex.lock();
-        while (self.queue.pop()) |message| {
-            self.allocator.free(message);
-        }
         self.queue.deinit(self.allocator);
         self.mutex.unlock();
 
@@ -135,6 +131,13 @@ pub const Client = struct {
 
     pub fn sessionKey(self: *const Client) []const u8 {
         return self.session_key;
+    }
+
+    /// True when the session key is the configured `remote-session-key`
+    /// (possibly with an instance suffix) rather than a random one that
+    /// changes on every start.
+    pub fn hasFixedSessionKey(self: *const Client) bool {
+        return self.session_key_reservation.lock != null;
     }
 
     pub fn loadState(self: *const Client) State {
@@ -156,15 +159,39 @@ pub const Client = struct {
     }
 
     fn enqueueOwnedMessageLocked(self: *Client, message: []u8) void {
-        while (self.queue.items.len >= QUEUE_LIMIT) {
-            const dropped = self.queue.orderedRemove(0);
-            self.allocator.free(dropped);
-        }
-        self.queue.append(self.allocator, message) catch {
-            self.allocator.free(message);
-            return;
-        };
+        self.queue.pushStream(self.allocator, message);
         self.condition.signal();
+    }
+
+    /// Hub control-transport callback: queue one device-control frame ahead
+    /// of terminal output. False when it cannot be sent (no connection, or
+    /// the control lane is full).
+    fn transportSendCtl(ctx: *anyopaque, message: []const u8) bool {
+        const self: *Client = @ptrCast(@alignCast(ctx));
+        if (self.stop_requested.load(.acquire)) return false;
+        const copy = self.allocator.dupe(u8, message) catch return false;
+
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        // Checked under the lock: `endLink` clears the lane under it, so a
+        // frame cannot slip in behind the clear.
+        if (!self.link_up.load(.acquire) or !self.queue.pushCtl(self.allocator, copy)) {
+            self.allocator.free(copy);
+            return false;
+        }
+        self.condition.signal();
+        return true;
+    }
+
+    /// The relay connection is gone and its receive thread has exited: drop
+    /// what was queued for the controllers and tell the control handler that
+    /// their sessions are over.
+    fn endLink(self: *Client) void {
+        self.mutex.lock();
+        self.link_up.store(false, .release);
+        self.queue.clearCtl(self.allocator);
+        self.mutex.unlock();
+        self.hub.ctlLinkDown();
     }
 
     fn replayLastLayout(self: *Client) void {
@@ -175,15 +202,14 @@ pub const Client = struct {
     fn popMessage(self: *Client) ?[]u8 {
         self.mutex.lock();
         defer self.mutex.unlock();
-        if (self.queue.items.len == 0) return null;
-        return self.queue.orderedRemove(0);
+        return self.queue.pop();
     }
 
     fn waitForMessageOrStop(self: *Client, connection_alive: *std.atomic.Value(bool)) bool {
         self.mutex.lock();
         defer self.mutex.unlock();
 
-        while (self.queue.items.len == 0 and
+        while (self.queue.isEmpty() and
             !self.stop_requested.load(.acquire) and
             connection_alive.load(.acquire))
         {
@@ -210,6 +236,9 @@ fn threadMain(client: *Client) void {
         defer handles.close();
 
         var connection_alive = std.atomic.Value(bool).init(true);
+        // Before the receive thread exists: the answer to the first control
+        // frame it delivers must find the link up.
+        client.link_up.store(true, .release);
         const receive_thread = if (handles.websocket) |websocket|
             std.Thread.spawn(.{}, receiveThreadMain, .{ client, websocket, &connection_alive }) catch null
         else
@@ -251,6 +280,9 @@ fn threadMain(client: *Client) void {
         if (receive_thread) |thread| {
             thread.join();
         }
+        // After the join: no frame of this connection can arrive behind the
+        // notice that it is gone.
+        client.endLink();
         if (!client.stop_requested.load(.acquire)) {
             client.state.store(.disconnected, .release);
             sleepUntilRetryOrStop(client);
@@ -262,7 +294,7 @@ fn threadMain(client: *Client) void {
 
 fn receiveThreadMain(client: *Client, websocket: remote_transport.WebSocketHandle, connection_alive: *std.atomic.Value(bool)) void {
     var buf: [remote_transport.io_chunk_size]u8 = undefined;
-    var incoming: IncomingMessageAssembler = .{};
+    var incoming: remote_endpoint.MessageAssembler = .{ .limit = MAX_INCOMING_MESSAGE_BYTES };
     defer incoming.deinit(client.allocator);
 
     while (!client.stop_requested.load(.acquire)) {
@@ -282,7 +314,7 @@ fn receiveThreadMain(client: *Client, websocket: remote_transport.WebSocketHandl
             const maybe_message = incoming.push(
                 client.allocator,
                 buf[0..received.bytes_read],
-                received.buffer_type,
+                received.buffer_type == .utf8_message,
             ) catch continue;
             const message = maybe_message orelse continue;
             defer client.allocator.free(message);
@@ -293,6 +325,7 @@ fn receiveThreadMain(client: *Client, websocket: remote_transport.WebSocketHandl
             }
             if (remote_hub.isJsonMessageType(message, "pong")) continue;
 
+            if (client.hub.routeCtlMessage(message)) continue;
             client.hub.handleIncomingMessage(message);
         }
     }
@@ -350,117 +383,6 @@ fn fixedSessionKeyCandidate(allocator: std.mem.Allocator, base: []const u8, inde
     return allocator.print("{s}_{d}", .{ base, index });
 }
 
-fn buildEndpoint(
-    allocator: std.mem.Allocator,
-    server_url: []const u8,
-    session_key: []const u8,
-    device_name: ?[]const u8,
-) !Endpoint {
-    const uri = try std.Uri.parse(server_url);
-    const host_component = uri.host orelse return error.MissingHost;
-    const host = host_component.percent_encoded;
-    if (host.len == 0) return error.MissingHost;
-
-    const secure = if (std.ascii.eqlIgnoreCase(uri.scheme, "https") or std.ascii.eqlIgnoreCase(uri.scheme, "wss"))
-        true
-    else if (std.ascii.eqlIgnoreCase(uri.scheme, "http") or std.ascii.eqlIgnoreCase(uri.scheme, "ws"))
-        false
-    else
-        return error.UnsupportedScheme;
-
-    const port: u16 = uri.port orelse if (secure) 443 else 80;
-    const owned_host = try allocator.dupe(u8, host);
-    errdefer allocator.free(owned_host);
-
-    var object: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer object.deinit(allocator);
-
-    const base_path = uri.path.percent_encoded;
-    if (base_path.len > 1 and !std.mem.eql(u8, base_path, "/")) {
-        try object.appendSlice(allocator, base_path);
-        if (object.items[object.items.len - 1] == '/') {
-            _ = object.pop();
-        }
-    }
-    try object.appendSlice(allocator, "/ws/wispterm?session=");
-    try appendQueryEscaped(&object, allocator, session_key);
-    if (device_name) |device| {
-        if (device.len > 0) {
-            try object.appendSlice(allocator, "&device=");
-            try appendQueryEscaped(&object, allocator, device);
-        }
-    }
-
-    return .{
-        .secure = secure,
-        .host = owned_host,
-        .port = port,
-        .object_name = try object.toOwnedSlice(allocator),
-    };
-}
-
-fn appendQueryEscaped(out: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, value: []const u8) !void {
-    const hex = "0123456789ABCDEF";
-    for (value) |ch| {
-        if (std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.' or ch == '~') {
-            try out.append(allocator, ch);
-        } else {
-            try out.append(allocator, '%');
-            try out.append(allocator, hex[ch >> 4]);
-            try out.append(allocator, hex[ch & 0x0f]);
-        }
-    }
-}
-
-const IncomingMessageAssembler = struct {
-    pending: std.ArrayListUnmanaged(u8) = .empty,
-
-    fn deinit(self: *IncomingMessageAssembler, allocator: std.mem.Allocator) void {
-        self.pending.deinit(allocator);
-    }
-
-    fn push(
-        self: *IncomingMessageAssembler,
-        allocator: std.mem.Allocator,
-        chunk: []const u8,
-        buffer_type: remote_transport.BufferType,
-    ) !?[]u8 {
-        switch (buffer_type) {
-            .utf8_fragment => {
-                try self.append(allocator, chunk);
-                return null;
-            },
-            .utf8_message => {
-                if (self.pending.items.len == 0) return try allocator.dupe(u8, chunk);
-                try self.append(allocator, chunk);
-                return try self.pending.toOwnedSlice(allocator);
-            },
-            else => return null,
-        }
-    }
-
-    fn append(self: *IncomingMessageAssembler, allocator: std.mem.Allocator, chunk: []const u8) !void {
-        if (self.pending.items.len + chunk.len > MAX_INCOMING_MESSAGE_BYTES) {
-            self.pending.clearRetainingCapacity();
-            return error.MessageTooLarge;
-        }
-        try self.pending.appendSlice(allocator, chunk);
-    }
-};
-
-test "buildEndpoint maps relay URL to WispTerm websocket route" {
-    const allocator = std.testing.allocator;
-    const key = "0123456789abcdef0123456789abcdef";
-
-    var endpoint = try buildEndpoint(allocator, "https://remote.example.com", key, "workstation");
-    defer endpoint.deinit(allocator);
-
-    try std.testing.expect(endpoint.secure);
-    try std.testing.expectEqualStrings("remote.example.com", endpoint.host);
-    try std.testing.expectEqual(@as(u16, 443), endpoint.port);
-    try std.testing.expectEqualStrings("/ws/wispterm?session=0123456789abcdef0123456789abcdef&device=workstation", endpoint.object_name);
-}
-
 test "fixed session key candidates append numeric suffixes after first instance" {
     const allocator = std.testing.allocator;
 
@@ -475,23 +397,4 @@ test "fixed session key candidates append numeric suffixes after first instance"
     const fourth = try fixedSessionKeyCandidate(allocator, "fixed-password", 3);
     defer allocator.free(fourth);
     try std.testing.expectEqualStrings("fixed-password_3", fourth);
-}
-
-test "incoming websocket fragments are reassembled before handling JSON" {
-    const allocator = std.testing.allocator;
-    var assembler: IncomingMessageAssembler = .{};
-    defer assembler.deinit(allocator);
-
-    const prefix = "{\"type\":\"input-bytes\",\"surfaceId\":\"aichat0000000000\",\"encoding\":\"hex\",\"data\":\"";
-    const suffix = "68656c6c6f0d\"}";
-
-    const first = try assembler.push(allocator, prefix, .utf8_fragment);
-    try std.testing.expect(first == null);
-
-    const second = try assembler.push(allocator, suffix, .utf8_message);
-    defer if (second) |message| allocator.free(message);
-    try std.testing.expect(second != null);
-
-    const expected = "{\"type\":\"input-bytes\",\"surfaceId\":\"aichat0000000000\",\"encoding\":\"hex\",\"data\":\"68656c6c6f0d\"}";
-    try std.testing.expectEqualStrings(expected, second.?);
 }

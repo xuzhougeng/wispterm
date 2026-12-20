@@ -8,7 +8,7 @@
 | --- | --- |
 | Configure a terminal | [Configuration and keybindings](configuration.md) · [Tabs, splits and panels](tabs-panels.md) |
 | Inspect files and output | [File explorer and previews](file-explorer.md) · [Images, PDFs and shaders](media.md) |
-| Work across computers | [SSH forwarding](port-forwarding.md) · [Encrypted sync](sync.md) · [Remote console](../remote/README.md) |
+| Work across computers | [SSH forwarding](port-forwarding.md) · [Encrypted sync](sync.md) · [Remote console](../remote/README.md) · [Control another device](agent-control.md#control-another-device) |
 | Connect a model | [Copilot, skills and transcripts](ai-agent.md) · [Magpie](magpie.md) |
 | Automate a workspace | [wisptermctl](agent-control.md) · [Claude Code and Codex hooks](agent-control.md#claude-code-and-codex-integration) · [Program Resume](agent-control.md#program-resume) |
 | Set up or troubleshoot Windows | [Explorer context menu](windows-context-menu.md) · [Diagnostic build](windows-debug-build.md) |
@@ -22,7 +22,7 @@ Start with [building, testing and packaging](development.md). For changes that c
 - **Code organization** — [Source layout](source-layout.md) · [Decoupling guide](decoupling-guide.md) · [Roadmap](../ROADMAP.md)
 - **Windows graphics** — [D3D11 migration history](platform/windows/native-d3d11-roadmap.md) · [Default renderer criteria](platform/windows/native-d3d11-default-gate.md) · [Environment matrix](platform/windows/native-d3d11-environment-matrix.md)
 - **macOS** — [编译和调试排障](platform/macos/build-troubleshooting.md) · [AppKit 与 Metal 开发经验](platform/macos/ui-lessons.md)
-- **Integration protocols** — [飞书长连接协议笔记](protocols/feishu-longconn.md)
+- **Integration protocols** — [Device control](protocols/device-control.md) · [飞书长连接协议笔记](protocols/feishu-longconn.md)
 
 ## Website
 

@@ -28,6 +28,7 @@ const ssh_profile_store = @import("../ssh/profile_store.zig");
 const app_metadata = @import("../app_metadata.zig");
 const command_center_state = @import("../command/center_state.zig");
 const ctl_ui_state = @import("../ctl/ui_state.zig");
+const pair_ui = @import("../ctl/pair_ui.zig");
 const command_palette_history_view = @import("../command/palette_history_view.zig");
 const command_palette_model = @import("../command/palette_model.zig");
 const command_registry = @import("../command/registry.zig");
@@ -56,6 +57,8 @@ const mcp_probe = @import("../assistant/mcp_probe.zig");
 const assistant_profiles = @import("overlays/assistant_profiles.zig");
 const feishu_config = @import("overlays/feishu_config.zig");
 const quick_ai_config = @import("overlays/quick_ai_config.zig");
+const pane_decorations = @import("overlays/pane_decorations.zig");
+const pair_form = @import("../ctl/pair_form.zig");
 const recipe_form_state = @import("../recipe/form_state.zig");
 const recipe_store = @import("../recipe/store.zig");
 const recipe_ui = @import("../recipe/ui_state.zig");
@@ -1079,6 +1082,8 @@ fn executeCommand(action: CommandAction) void {
         },
         .star_repo => openRepoStar(),
         .save_workspace_recipe => openRecipeForm(),
+        .pair_controlling_device => openPairForm(.controller),
+        .add_remote_device => openPairForm(.device),
         .open_recipe => showStatusToast(i18n.s().toast_recipe_open_hint),
         .open_password_store => _ = AppWindow.openPasswordStoreTab(),
         .open_sync => _ = AppWindow.openSyncTab(),
@@ -2815,6 +2820,7 @@ const SessionAction = enum {
     feishu_save,
     feishu_scan,
     recipe_save,
+    pair_row,
     cancel,
 };
 
@@ -2993,6 +2999,7 @@ fn commandCenterStateApply(state: command_center_state.State) void {
     feishuForm().visible = false;
     quickAiForm().visible = false;
     recipe_ui.form().hide();
+    pair_ui.close();
 }
 
 pub fn sessionLauncherOpen() void {
@@ -3264,6 +3271,10 @@ fn mcpProbeDone(ctx: *anyopaque, r: mcp_probe.Result) void {
 
 pub fn sessionLauncherInsertChar(codepoint: u21) void {
     if (codepoint < 0x20 or codepoint == 0x7f) return;
+    if (pair_ui.form().visible) {
+        if (AppWindow.g_allocator) |allocator| pair_ui.insertChar(allocator, codepoint);
+        return AppWindow.applyUiEffect(.{ .needs_rebuild = true });
+    }
     if (recipe_ui.form().visible) {
         var buf: [4]u8 = undefined;
         const n = std.unicode.utf8Encode(codepoint, &buf) catch return;
@@ -3307,6 +3318,11 @@ pub fn sessionLauncherInsertChar(codepoint: u21) void {
 }
 
 pub fn sessionLauncherPasteText(text: []const u8) bool {
+    if (pair_ui.form().visible) {
+        if (AppWindow.g_allocator) |allocator| pair_ui.paste(allocator, text);
+        AppWindow.applyUiEffect(.{ .needs_rebuild = true });
+        return true;
+    }
     if (recipe_ui.form().visible) {
         recipe_ui.form().append(text);
         AppWindow.applyUiEffect(.{ .needs_rebuild = true });
@@ -3383,6 +3399,10 @@ pub fn sessionLauncherHandleKey(ev: input_key.KeyEvent) AppWindow.UiEffect {
 }
 
 fn sessionLauncherHandleKeyImpl(ev: input_key.KeyEvent) void {
+    if (pair_ui.form().visible) {
+        const allocator = AppWindow.g_allocator orelse return;
+        return performPairAction(pair_ui.handleKey(allocator, ev));
+    }
     if (recipe_ui.form().visible) {
         switch (ev.key) {
             .tab, .arrow_down => recipe_ui.form().focusNextRow(),
@@ -3574,6 +3594,7 @@ pub fn sessionLauncherExecuteAt(xpos: f64, ypos: f64, window_width: f32, window_
         .feishu_save => saveFeishuConfig(),
         .feishu_scan => startFeishuRegistration(),
         .recipe_save => submitRecipeForm(),
+        .pair_row => performPairAction(pair_ui.form().activate()),
         .cancel => sessionLauncherBackOrClose(),
     }
     return true;
@@ -4980,6 +5001,60 @@ fn closeQuickAiForm() void {
 }
 
 // ============================================================================
+// Pairing forms (inside the session-launcher box). State, wording and the
+// pairing itself live in ctl/pair_ui.zig; this is the part that needs the app.
+// ============================================================================
+
+fn openPairForm(kind: pair_form.Kind) void {
+    sshState().list_visible = false;
+    sshState().form_visible = false;
+    g_ai_list_visible = false;
+    assistantProfiles().form_visible = false;
+    g_ai_history_source_visible = false;
+    commandPaletteClose(); // the commit closes the pairing form; it is opened below
+    g_session_launcher_visible = true;
+    switch (kind) {
+        .controller => pair_ui.openController(pairHere()),
+        .device => pair_ui.openDevice(),
+    }
+    AppWindow.applyUiEffect(.{ .needs_rebuild = true });
+}
+
+fn pairHere() pair_ui.Here {
+    const app = AppWindow.g_app orelse return .{ .block = .remote_off };
+    return app.agentControlHere();
+}
+
+fn performPairAction(action: pair_form.Action) void {
+    switch (action) {
+        .none => {},
+        .copy => pair_ui.copied(AppWindow.input.copyTextToClipboard(pair_ui.form().code())),
+        .close => {
+            pair_ui.close();
+            g_session_launcher_visible = false;
+        },
+        .submit => if (AppWindow.g_allocator) |allocator| switch (pair_ui.submit(allocator, pairHere())) {
+            .none => {},
+            // A device paired again under a name loses its old key at once.
+            .paired => if (AppWindow.g_app) |app| app.agentControlPairingsChanged(),
+            .added => |toast| {
+                g_session_launcher_visible = false;
+                showStatusToast(toast.text());
+            },
+        },
+    }
+    AppWindow.applyUiEffect(.{ .needs_rebuild = true });
+}
+
+fn renderPairForm(layout: SessionLayout, window_height: f32) void {
+    const st = pair_ui.form();
+    var value_buf: [96]u8 = undefined;
+    for (st.rows(), 0..) |row, index| {
+        renderSessionRow(layout, window_height, index, pair_ui.rowLabel(row), pair_ui.rowValue(row, &value_buf), st.focus == index);
+    }
+}
+
+// ============================================================================
 // Workspace recipe naming form (single-line, inside the session-launcher box)
 // ============================================================================
 
@@ -6039,6 +6114,7 @@ fn sessionTwoColumnWidth(left: []const u8, right: []const u8) f32 {
 }
 
 fn sessionLauncherTitle() []const u8 {
+    if (pair_ui.form().visible) return pair_ui.title();
     if (recipe_ui.form().visible) return i18n.s().recipe_form_title;
     if (feishuForm().visible) return i18n.s().feishu_form_title;
     if (quickAiForm().visible) return i18n.s().quick_ai_form_title;
@@ -6068,6 +6144,7 @@ fn sessionLauncherTitle() []const u8 {
 }
 
 fn sessionLauncherHint() []const u8 {
+    if (pair_ui.form().visible) return pair_ui.hint();
     if (recipe_ui.form().visible) return i18n.s().recipe_form_hint;
     if (feishuForm().visible) return i18n.s().toast_feishu_restart;
     if (g_ai_history_source_visible) return "Choose a source";
@@ -6100,6 +6177,15 @@ fn sessionDesiredBoxWidth() f32 {
     const title = sessionLauncherTitle();
     const hint = sessionLauncherHint();
     var desired = @max(measureTitlebarText(title), measureTitlebarText(hint)) + 48.0;
+    if (pair_ui.form().visible) {
+        // Wide enough for both instruction lines (the strong text needs a
+        // couple of pixels over its measure) and for every row's value.
+        desired = @max(desired, @max(measureTitlebarText(hint), measureTitlebarText(pair_ui.hintMore())) + 56.0);
+        var value_buf: [96]u8 = undefined;
+        for (pair_ui.form().rows()) |row| {
+            desired = @max(desired, sessionTwoColumnWidth(pair_ui.rowLabel(row), pair_ui.rowValue(row, &value_buf)));
+        }
+    }
     if (sshState().list_visible) {
         desired = @max(desired, measureTitlebarText(i18n.s().sl_search_ssh_servers) + 96.0);
     }
@@ -6232,7 +6318,9 @@ fn sessionDesiredBoxWidth() f32 {
 
 /// Total rows in the currently active session-launcher mode.
 fn sessionActiveRowCount() usize {
-    return if (recipe_ui.form().visible)
+    return if (pair_ui.form().visible)
+        pair_ui.form().rowCount()
+    else if (recipe_ui.form().visible)
         recipe_form_state.ROW_COUNT
     else if (feishuForm().visible)
         FEISHU_ROW_COUNT
@@ -6254,7 +6342,9 @@ fn sessionActiveRowCount() usize {
 
 /// Selected/focused row of the currently active session-launcher mode.
 fn sessionActiveSelection() usize {
-    return if (recipe_ui.form().visible)
+    return if (pair_ui.form().visible)
+        pair_ui.form().focus
+    else if (recipe_ui.form().visible)
         recipe_ui.form().focus
     else if (feishuForm().visible)
         feishuConfig().focus
@@ -6276,7 +6366,9 @@ fn sessionActiveSelection() usize {
 
 /// Mutable pointer to the active mode's selection (for the mouse wheel).
 fn sessionActiveSelectionPtr() *usize {
-    return if (recipe_ui.form().visible)
+    return if (pair_ui.form().visible)
+        &pair_ui.form().focus
+    else if (recipe_ui.form().visible)
         &recipe_ui.form().focus
     else if (feishuForm().visible)
         &feishuConfig().focus
@@ -6321,7 +6413,9 @@ fn sessionLayout(window_width: f32, window_height: f32, top_offset: f32) Session
     const min_box_w: f32 = if (sshState().form_visible or sshState().list_visible or assistantProfiles().form_visible or g_ai_list_visible) 460 else 360;
     const box_w = ui_patterns.modalWidth(window_width, min_box_w, sessionDesiredBoxWidth(), 760, 24);
     const row_h = overlayRowHeight(38);
-    const header_h = @round(18 + overlayLineHeight() * 2 + 12);
+    // The pair forms explain themselves in two lines (what "write" allows).
+    const header_lines: f32 = if (pair_ui.form().visible) 3 else 2;
+    const header_h = @round(18 + overlayLineHeight() * header_lines + 12);
     const filter_h = if (sshState().list_visible) overlayControlHeight(42) else 0;
     const filter_gap: f32 = if (sshState().list_visible) 12 else 0;
     const bottom_pad = @round(@max(20.0, overlayTextHeight() * 0.55));
@@ -6355,6 +6449,10 @@ fn sessionHitTest(xpos: f64, ypos: f64, window_width: f32, window_height: f32, t
     const visible_index: usize = @intFromFloat(@floor((y - layout.first_row_top_px) / layout.row_h));
     if (visible_index >= layout.visible_rows) return null;
     const row = visible_index + layout.scroll;
+
+    if (pair_ui.form().visible) {
+        return if (pair_ui.form().click(row)) .pair_row else null;
+    }
 
     if (recipe_ui.form().visible) {
         if (row >= recipe_form_state.ROW_COUNT) return null;
@@ -6699,6 +6797,10 @@ pub fn renderSessionLauncher(window_width: f32, window_height: f32, top_offset: 
     const hint_y = textYFromTop(window_height, layout.box_top_px + 18 + overlayLineHeight());
     renderTitlebarTextStrongLimited(title, layout.box_x + 24, title_y, title_color, layout.box_w - 48);
     renderTitlebarTextStrongLimited(hint, layout.box_x + 24, hint_y, muted_color, layout.box_w - 48);
+    if (pair_ui.form().visible) {
+        const more_y = textYFromTop(window_height, layout.box_top_px + 18 + overlayLineHeight() * 2);
+        renderTitlebarTextStrongLimited(pair_ui.hintMore(), layout.box_x + 24, more_y, muted_color, layout.box_w - 48);
+    }
 
     if (sshState().list_visible and layout.filter_h > 0) {
         const filter_x = @round(layout.box_x + 18);
@@ -6712,6 +6814,8 @@ pub fn renderSessionLauncher(window_width: f32, window_height: f32, top_offset: 
         const color = if (filter.len > 0) fg else dim_color;
         renderTitlebarTextLimited(text, filter_x + 12, rowTextY(filter_box_y, layout.filter_h), color, filter_w - 24);
     }
+
+    if (pair_ui.form().visible) return renderPairForm(layout, window_height);
 
     if (recipe_ui.form().visible) {
         renderRecipeForm(layout, window_height);
@@ -7185,6 +7289,7 @@ pub fn settingsPageOpen() void {
     state.settingsPageOpen();
     commandCenterStateCommit(state);
     settingsState().open();
+    if (AppWindow.g_allocator) |allocator| pair_ui.invalidateDevices(allocator); // read the pairings afresh
     assistantProfiles().list_mode = .manage;
 }
 
@@ -7215,8 +7320,26 @@ pub fn settingsPageDidDeactivate() void {
 
 pub fn settingsPageHandleKey(ev: input_key.KeyEvent) AppWindow.UiEffect {
     if (!settingsPageVisible()) return .none;
+    settingsSyncPaired();
     if (settingsState().handleKey(ev)) |action| executeSettingsAction(action);
     return .repaint;
+}
+
+/// The Remote category lists the paired devices (ctl/pair_ui.zig keeps the
+/// list); tell the page how many there are before it lays out or navigates.
+fn settingsSyncPaired() void {
+    if (AppWindow.g_allocator) |allocator| settingsState().setPairedCount(pair_ui.devices(allocator).len);
+}
+
+fn removePairedDevice(allocator: std.mem.Allocator) void {
+    const state = settingsState();
+    const index = settings_page.pairedIndex(state.focus) orelse return;
+    const removed = pair_ui.removeDevice(allocator, index);
+    state.paired_confirm = null;
+    // Its session, if it has one open, ends now rather than when it goes idle.
+    if (removed == .controller) if (AppWindow.g_app) |app| app.agentControlPairingsChanged();
+    settingsSyncPaired();
+    showStatusToast(pair_ui.removedToast(removed));
 }
 
 pub fn settingsPageInsertChar(cp: u21) bool {
@@ -7294,28 +7417,31 @@ pub fn settingsPageExecuteAt(xpos: f64, ypos: f64, window_height: f32, top_offse
 }
 
 fn settingsRowCapacity(content_height: f32, base_h: f32, row_h: f32) usize {
-    return settings_page_layout.rowCapacity(content_height, base_h, row_h, settings_page.categoryRows(settingsState().category).len);
+    return settings_page_layout.rowCapacity(content_height, base_h, row_h, settingsState().rowCount());
 }
 
 fn settingsFirstVisibleRow(visible_rows: usize) usize {
     const state = settingsState();
-    return settings_page_layout.firstVisibleRow(state.focusIndex(), visible_rows, settings_page.categoryRows(state.category).len);
+    return settings_page_layout.firstVisibleRow(state.focusIndex(), visible_rows, state.rowCount());
 }
 
 fn settingsLayout(window_height: f32, top_offset: f32, content_x: f32, content_width: f32) SettingsLayout {
+    settingsSyncPaired();
     const state = settingsState();
-    const rows = settings_page.categoryRows(state.category);
     const picker_open = state.pickerOpen();
-    return settings_page_layout.compute(.{
+    const layout = settings_page_layout.compute(.{
         .window_height = window_height,
         .top_offset = top_offset,
         .content_x = content_x,
         .content_width = content_width,
         .cell_height = font.g_titlebar_cell_height,
         .focus_index = if (picker_open) state.picker.selected else state.focusIndex(),
-        .row_count = if (picker_open) state.pickerCount() else rows.len,
+        .row_count = if (picker_open) state.pickerCount() else state.rowCount(),
         .category_count = settings_page.categoryCount(),
+        .first_row = if (picker_open) null else state.first_row,
     });
+    if (!picker_open) state.first_row = layout.scroll;
+    return layout;
 }
 
 fn settingsHitTest(xpos: f64, ypos: f64, window_height: f32, top_offset: f32, content_x: f32, content_width: f32) ?SettingsAction {
@@ -7367,6 +7493,7 @@ fn executeSettingsAction(action: SettingsAction) void {
     }
 
     const allocator = AppWindow.g_allocator orelse return;
+    if (action == .remove_paired_device) return removePairedDevice(allocator); // not a config key
     var cfg = Config.load(allocator) catch Config{};
     defer cfg.deinit(allocator);
 
@@ -7413,7 +7540,7 @@ fn executeSettingsAction(action: SettingsAction) void {
         .toggle_startup => shell_integration.setEnabled(allocator, .startup, !shell_integration.isEnabled(allocator, .startup)) catch {},
         .open_raw_config => Config.openConfigInEditor(allocator),
         .restore_defaults => restoreDefaultsConfirmOpen(),
-        .select_general, .select_appearance, .select_ai, .select_remote, .select_system => unreachable,
+        .select_general, .select_appearance, .select_ai, .select_remote, .select_system, .remove_paired_device => unreachable,
     }
     settingsPageReloadCfg();
 
@@ -7609,8 +7736,9 @@ pub fn renderSettingsPage(window_height: f32, top_offset: f32, content_x: f32, c
     const cfg = settingsCfg(allocator);
     const layout = settingsLayout(window_height, top_offset, content_x, content_width);
 
-    var rows_storage: [8]settings_page_renderer.Row = undefined;
+    var rows_storage: [8 + settings_page.MAX_PAIRED_ROWS]settings_page_renderer.Row = undefined;
     var value_buffers: [8][640]u8 = undefined;
+    var paired_detail: [settings_page.MAX_PAIRED_ROWS][192]u8 = undefined;
     var row_count: usize = 0;
 
     if (!state.pickerOpen()) {
@@ -7655,6 +7783,7 @@ pub fn renderSettingsPage(window_height: f32, top_offset: f32, content_x: f32, c
             rows_storage[row_count] = .{ .id = row, .value = value };
             row_count += 1;
         }
+        if (state.category == .remote) row_count += pairedDeviceRows(allocator, state, rows_storage[row_count..], &paired_detail);
     }
 
     var default_shell_buf: [640]u8 = undefined;
@@ -7677,12 +7806,36 @@ pub fn renderSettingsPage(window_height: f32, top_offset: f32, content_x: f32, c
         .picker_current = picker_current,
         .picker_default = if (state.pickerKind() == .font_family) DEFAULT_FONT_FAMILY else "",
         .default_shell_label = shellSettingText("", &default_shell_buf),
+        .footer_notice = if (state.paired_confirm != null) pair_ui.listConfirmFooter() else "",
     }, layout, window_height);
+}
+
+/// The rows that end the Remote category: one per paired device, or one
+/// saying there are none and how to pair. Returns how many it wrote.
+fn pairedDeviceRows(allocator: std.mem.Allocator, state: *const settings_page.State, out: []settings_page_renderer.Row, detail: *[settings_page.MAX_PAIRED_ROWS][192]u8) usize {
+    const list = pair_ui.devices(allocator);
+    const count = @min(list.len, state.paired_count);
+    if (count == 0) {
+        out[0] = .{ .id = settings_page.SETTINGS_PAIRED_NONE_ROW, .value = "", .title = pair_ui.listNoneTitle(), .detail = pair_ui.listNoneDetail() };
+        return 1;
+    }
+    for (list[0..count], 0..) |*entry, index| {
+        const armed = state.paired_confirm == index;
+        out[index] = .{
+            .id = settings_page.SETTINGS_PAIRED_ROW_BASE + index,
+            .value = pair_ui.listRemoveLabel(armed),
+            .title = entry.name(),
+            .detail = pair_ui.deviceDetail(entry, &detail[index]),
+            .danger = armed,
+        };
+    }
+    return count;
 }
 /// Mouse-wheel handling for the settings page. The list scrolls by moving the
 /// focused row (which the view follows), matching the keyboard navigation model.
 /// Positive delta scrolls toward the top, mirroring whatsNewHandleScroll().
 pub fn settingsPageHandleScroll(delta_y: f64) void {
+    settingsSyncPaired();
     settingsState().handleScroll(delta_y);
 }
 
@@ -7772,108 +7925,18 @@ pub fn renderSwapTargetHighlight(width: f32, height: f32) void {
     fillRectOverlay(width - border, 0, border, height, accent, 0.85); // right
 }
 
-/// Render split dividers between panes in the active tab.
-/// If split-divider-color is configured, uses that color (solid).
-/// Otherwise uses scrollbar-style rendering: black with alpha transparency.
+/// Split dividers between the active tab's panes (overlays/pane_decorations.zig).
 pub fn renderSplitDividers(active_tab: *const TabState, content_x: i32, content_y: i32, content_w: i32, content_h: i32, window_height: f32) void {
-    if (!active_tab.tree.isSplit()) return;
-
     const allocator = AppWindow.g_allocator orelse return;
-
-    // Get spatial representation
-    var spatial = active_tab.tree.spatial(allocator) catch return;
-    defer spatial.deinit(allocator);
-
-    // Check if custom color is configured
-    const use_custom_color = g_split_divider_color != null;
-    const custom_color = g_split_divider_color orelse .{ 0, 0, 0 };
-    // Default alpha - similar to scrollbar thumb (0.45) but slightly less prominent
-    const default_alpha: f32 = 0.35;
-
-    // Walk the tree nodes and draw dividers for each split
-    for (active_tab.tree.nodes, 0..) |node, i| {
-        switch (node) {
-            .leaf => {},
-            .split => |s| {
-                const slot = spatial.slots[i];
-                const slot_x: f32 = @as(f32, @floatCast(slot.x)) * @as(f32, @floatFromInt(content_w)) + @as(f32, @floatFromInt(content_x));
-                const slot_y: f32 = @as(f32, @floatCast(slot.y)) * @as(f32, @floatFromInt(content_h)) + @as(f32, @floatFromInt(content_y));
-                const slot_w: f32 = @as(f32, @floatCast(slot.width)) * @as(f32, @floatFromInt(content_w));
-                const slot_h: f32 = @as(f32, @floatCast(slot.height)) * @as(f32, @floatFromInt(content_h));
-
-                switch (s.layout) {
-                    .horizontal => {
-                        // Vertical divider at ratio position
-                        const div_x = slot_x + slot_w * @as(f32, @floatCast(s.ratio)) - @as(f32, @floatFromInt(@divTrunc(SPLIT_DIVIDER_WIDTH, 2)));
-                        const div_y = window_height - slot_y - slot_h;
-                        if (use_custom_color) {
-                            ui_pipeline.fillQuad(div_x, div_y, @floatFromInt(SPLIT_DIVIDER_WIDTH), slot_h, custom_color);
-                        } else {
-                            ui_pipeline.fillQuadAlpha(div_x, div_y, @floatFromInt(SPLIT_DIVIDER_WIDTH), slot_h, .{ 0, 0, 0 }, default_alpha);
-                        }
-                    },
-                    .vertical => {
-                        // Horizontal divider at ratio position
-                        const div_x = slot_x;
-                        const div_y = window_height - slot_y - slot_h * @as(f32, @floatCast(s.ratio)) - @as(f32, @floatFromInt(@divTrunc(SPLIT_DIVIDER_WIDTH, 2)));
-                        if (use_custom_color) {
-                            ui_pipeline.fillQuad(div_x, div_y, slot_w, @floatFromInt(SPLIT_DIVIDER_WIDTH), custom_color);
-                        } else {
-                            ui_pipeline.fillQuadAlpha(div_x, div_y, slot_w, @floatFromInt(SPLIT_DIVIDER_WIDTH), .{ 0, 0, 0 }, default_alpha);
-                        }
-                    },
-                }
-            },
-        }
-    }
+    const content: pane_decorations.Content = .{ .x = content_x, .y = content_y, .w = content_w, .h = content_h, .window_height = window_height };
+    pane_decorations.renderSplitDividers(allocator, active_tab, content, SPLIT_DIVIDER_WIDTH, g_split_divider_color);
 }
 
-/// Draw a small filled dot at the top-right corner of each split pane that has
-/// a visible agent running. The dot is colored by agentBadgeColor(state) and is
-/// additive — it does not replace the existing focused-surface titlebar badge.
-///
-/// Coordinate system: OpenGL Y=0 is bottom. content_x/y/w/h are in framebuffer
-/// pixels (same as renderSplitDividers). window_height is the framebuffer height.
+/// A dot on each split pane with a visible agent (overlays/pane_decorations.zig).
 pub fn renderPaneAgentDots(active_tab: *const TabState, content_x: i32, content_y: i32, content_w: i32, content_h: i32, window_height: f32) void {
-    if (!active_tab.tree.isSplit()) {
-        // Single-pane tab — no per-pane dot needed (focused badge in titlebar covers it).
-        return;
-    }
-
     const allocator = AppWindow.g_allocator orelse return;
-
-    var spatial = active_tab.tree.spatial(allocator) catch return;
-    defer spatial.deinit(allocator);
-
-    const dot_size: f32 = 6; // diameter of the dot square
-    const dot_margin: f32 = 4; // inset from the pane corner
-
-    var it = active_tab.tree.surfaces();
-    while (it.next()) |entry| {
-        const det = entry.surface.agent_detection;
-        if (!det.visible()) continue;
-
-        const idx = @backingInt(entry.handle);
-        if (idx >= spatial.slots.len) continue;
-        const slot = spatial.slots[idx];
-
-        // Convert normalized slot to framebuffer pixel rect.
-        const px: f32 = @as(f32, @floatCast(slot.x)) * @as(f32, @floatFromInt(content_w)) + @as(f32, @floatFromInt(content_x));
-        const py: f32 = @as(f32, @floatCast(slot.y)) * @as(f32, @floatFromInt(content_h)) + @as(f32, @floatFromInt(content_y));
-        const pw: f32 = @as(f32, @floatCast(slot.width)) * @as(f32, @floatFromInt(content_w));
-
-        // Top-right corner in GL coords (Y=0 at bottom). py is top-down from the
-        // framebuffer top, so the pane spans GL-Y [window_height - py - ph,
-        // window_height - py]; its visual top edge is the higher value
-        // (window_height - py). fillQuad's y is the quad's bottom edge (it extends
-        // upward by dot_size), so inset the dot below the top edge by the margin.
-        const gl_pane_top = window_height - py;
-        const dot_x = px + pw - dot_size - dot_margin;
-        const dot_y = gl_pane_top - dot_size - dot_margin;
-
-        const color = titlebar.agentBadgeColor(det.state);
-        ui_pipeline.fillQuad(dot_x, dot_y, dot_size, dot_size, color);
-    }
+    const content: pane_decorations.Content = .{ .x = content_x, .y = content_y, .w = content_w, .h = content_h, .window_height = window_height };
+    pane_decorations.renderPaneAgentDots(allocator, active_tab, content);
 }
 
 // ============================================================================

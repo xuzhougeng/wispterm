@@ -175,6 +175,19 @@ pub const LanStreamSource = enum {
     }
 };
 
+/// Whether paired devices may control this WispTerm through the relay, and how
+/// far: `read` lets them list panes and read text, `write` also lets them type
+/// into terminals and start programs.
+pub const AgentControlRemote = enum {
+    off,
+    read,
+    write,
+
+    pub fn parse(s: []const u8) ?AgentControlRemote {
+        return std.meta.stringToEnum(AgentControlRemote, s);
+    }
+};
+
 pub const FileExplorerPosition = enum {
     /// A tab in the right dock, beside Copilot.
     right,
@@ -512,6 +525,17 @@ language: i18n.LanguageSetting = .auto,
 
 /// Fixed loopback port for the agent control API (0 = let the OS assign one).
 @"agent-control-port": u16 = 0,
+
+/// Let paired devices drive this WispTerm's terminals through the relay
+/// (`wisptermctl --remote`): `off` (default), `read` or `write`. With `write`
+/// a paired device can type into any terminal here, including shells already
+/// logged in to other servers, and can start programs on this machine.
+/// Needs remote-enabled and a fixed remote-session-key; does not need
+/// agent-control-enabled. Devices are paired in
+/// <config-dir>/agent-control-peers.json (0600); a device's own grant and this
+/// setting are combined to the lower of the two. Write commands are recorded
+/// in <config-dir>/agent-control-remote.log.
+@"agent-control-remote": AgentControlRemote = .off,
 
 /// Classify terminal agents (Claude Code, Codex, Gemini CLI, …) from what
 /// they draw on screen when no hook marker is installed, driving the tab
@@ -1211,6 +1235,12 @@ fn applyKeyValue(self: *Config, allocator: std.mem.Allocator, key: []const u8, v
             log.warn("invalid agent-control-port: {s}", .{value});
             return;
         };
+    } else if (std.mem.eql(u8, key, "agent-control-remote")) {
+        if (AgentControlRemote.parse(value)) |mode| {
+            self.@"agent-control-remote" = mode;
+        } else {
+            log.warn("invalid agent-control-remote: {s}", .{value});
+        }
     } else if (std.mem.eql(u8, key, "agent-screen-detection")) {
         if (std.mem.eql(u8, value, "true")) {
             self.@"agent-screen-detection" = true;
@@ -1777,6 +1807,7 @@ pub fn writeHelp(writer: anytype) !void {
         \\  --weixin-notify-forward <bool> Forward agent notifications to the bound WeChat owner
         \\  --agent-control-enabled <bool> Enable the local wisptermctl terminal control API (loopback)
         \\  --agent-control-port <n>     Fixed loopback port for the control API (0 = auto)
+        \\  --agent-control-remote <mode> Let paired devices control this WispTerm through the relay: off (default), read or write
         \\  --agent-screen-detection <bool> Detect terminal agent state from the screen when no hook is installed (default: true)
         \\  --quake-mode <bool>          Enable Quake-style drop-down mode (default: false)
         \\
@@ -2762,6 +2793,29 @@ test "config: remote session key parses" {
 
     cfg.applyKeyValue(allocator, "remote-session-key", "fixed-password", ".");
     try std.testing.expectEqualStrings("fixed-password", cfg.@"remote-session-key".?);
+}
+
+test "config: agent-control-remote is off unless set to read or write" {
+    const allocator = std.testing.allocator;
+    var cfg: Config = .{};
+    defer cfg.deinit(allocator);
+
+    try std.testing.expectEqual(AgentControlRemote.off, cfg.@"agent-control-remote");
+
+    cfg.applyKeyValue(allocator, "agent-control-remote", "write", ".");
+    try std.testing.expectEqual(AgentControlRemote.write, cfg.@"agent-control-remote");
+    cfg.applyKeyValue(allocator, "agent-control-remote", "read", ".");
+    try std.testing.expectEqual(AgentControlRemote.read, cfg.@"agent-control-remote");
+
+    // Anything else is ignored and leaves the setting as it was: a typo must
+    // never widen access, and `true` is not a level.
+    cfg.applyKeyValue(allocator, "agent-control-remote", "true", ".");
+    cfg.applyKeyValue(allocator, "agent-control-remote", "Write", ".");
+    cfg.applyKeyValue(allocator, "agent-control-remote", "", ".");
+    try std.testing.expectEqual(AgentControlRemote.read, cfg.@"agent-control-remote");
+
+    cfg.applyKeyValue(allocator, "agent-control-remote", "off", ".");
+    try std.testing.expectEqual(AgentControlRemote.off, cfg.@"agent-control-remote");
 }
 
 test "config: version flags are special commands" {

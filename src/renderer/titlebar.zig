@@ -24,6 +24,11 @@ const agent_detector = @import("../terminal_agents/detector.zig");
 const mouse_wheel_scroll = @import("../input/mouse_wheel_scroll.zig");
 const update_pill_state = @import("../update_pill_state.zig");
 const i18n = @import("../i18n.zig");
+const control_indicator = @import("../ctl/control_indicator.zig");
+
+/// The "controlled by <device>" title text: an amber that reads as a warning
+/// on dark and light themes alike.
+const remote_control_color = [3]f32{ 0.96, 0.60, 0.18 };
 const primitives = @import("overlays/primitives.zig");
 const Character = font.Character;
 
@@ -640,14 +645,23 @@ pub fn renderTitlebar(window_width: f32, window_height: f32, titlebar_h: f32) vo
             const text_y = layout.top_y + (titlebar_h - font.g_titlebar_cell_height) / 2;
             var latency_buf: [64]u8 = undefined;
             const latency = AppWindow.sshLatencyLabel(&latency_buf);
+            // A paired device with a control session open is named here for
+            // as long as the session lasts, ahead of the latency text.
+            var controlled_buf: [control_indicator.max_label_len]u8 = undefined;
+            const controlled = if (AppWindow.g_app) |app| app.agentControlLabel(&controlled_buf) else "";
+            const status_gap = font.g_titlebar_cell_height / 2;
+            const controlled_w = titlebarTextWidth(controlled);
+            const latency_w = titlebarTextWidth(latency);
             const title_status = titlebar_layout.titleStatusLayout(
                 layout.title_text_x,
                 layout.title_text_max_w,
-                titlebarTextWidth(latency),
-                font.g_titlebar_cell_height / 2,
+                titlebar_layout.statusPairWidth(controlled_w, latency_w, status_gap),
+                status_gap,
             );
+            const status = titlebar_layout.statusSplit(title_status.status_x, title_status.status_width, controlled_w, latency_w, status_gap);
             _ = renderTextLimited(title, layout.title_text_x, text_y, blend(bg, fg, 0.90), title_status.title_width);
-            _ = renderTextLimited(latency, title_status.status_x, text_y, blend(bg, fg, 0.80), title_status.status_width);
+            _ = renderTextLimited(controlled, title_status.status_x, text_y, blend(fg, remote_control_color, 0.85), status.first_width);
+            _ = renderTextLimited(latency, status.second_x, text_y, blend(bg, fg, 0.80), status.second_width);
         }
 
         renderCaptionButton(captionButtonVisual(.minimize, layout.caption_buttons.minimize, top_hovered == .minimize));
