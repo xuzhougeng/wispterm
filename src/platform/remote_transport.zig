@@ -29,6 +29,10 @@ pub const ReceiveResult = impl.ReceiveResult;
 pub const Handles = impl.Handles;
 
 pub const connect = impl.connect;
+/// `connect`, also saying how the server answered when the WebSocket could
+/// not be opened: `http_status.*` is the HTTP status of its answer (404, 429,
+/// a page served with 200, ...), or 0 when no HTTP answer was received at all.
+pub const connectReportingStatus = impl.connectReportingStatus;
 pub const receive = impl.receive;
 pub const sendUtf8 = impl.sendUtf8;
 
@@ -43,6 +47,11 @@ test "platform remote transport exposes websocket API" {
     try std.testing.expectEqual(@as(usize, 2), connect_info.param_types.len);
     try std.testing.expect(connect_info.param_types[0].? == std.mem.Allocator);
     try std.testing.expect(connect_info.param_types[1].? == @This().Endpoint);
+
+    const status_info = @typeInfo(@TypeOf(connectReportingStatus)).@"fn";
+    try std.testing.expectEqual(@as(usize, 3), status_info.param_types.len);
+    try std.testing.expect(status_info.param_types[1].? == @This().Endpoint);
+    try std.testing.expect(status_info.param_types[2].? == *u16);
 
     const send_info = @typeInfo(@TypeOf(sendUtf8)).@"fn";
     try std.testing.expectEqual(@as(usize, 2), send_info.param_types.len);

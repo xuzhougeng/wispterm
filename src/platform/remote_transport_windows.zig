@@ -100,6 +100,15 @@ extern "winhttp" fn WinHttpReceiveResponse(
     lpReserved: ?*anyopaque,
 ) callconv(.winapi) i32;
 
+extern "winhttp" fn WinHttpQueryHeaders(
+    hRequest: HINTERNET,
+    dwInfoLevel: windows.DWORD,
+    pwszName: ?windows.LPCWSTR,
+    lpBuffer: ?*anyopaque,
+    lpdwBufferLength: *windows.DWORD,
+    lpdwIndex: ?*windows.DWORD,
+) callconv(.winapi) i32;
+
 extern "winhttp" fn WinHttpWebSocketCompleteUpgrade(
     hRequest: HINTERNET,
     pContext: usize,
@@ -132,12 +141,22 @@ extern "winhttp" fn WinHttpCloseHandle(hInternet: HINTERNET) callconv(.winapi) i
 const winhttp_access_type_default_proxy: windows.DWORD = 0;
 const winhttp_flag_secure: windows.DWORD = 0x00800000;
 const winhttp_option_upgrade_to_web_socket: windows.DWORD = 114;
+const winhttp_query_status_code: windows.DWORD = 19;
+const winhttp_query_flag_number: windows.DWORD = 0x20000000;
 const winhttp_web_socket_utf8_message_buffer_type: windows.DWORD = 2;
 const winhttp_web_socket_utf8_fragment_buffer_type: windows.DWORD = 3;
 const winhttp_web_socket_close_buffer_type: windows.DWORD = 4;
 const winhttp_web_socket_success_close_status: u16 = 1000;
 
 pub fn connect(allocator: std.mem.Allocator, endpoint: Endpoint) !Handles {
+    var http_status: u16 = 0;
+    return connectReportingStatus(allocator, endpoint, &http_status);
+}
+
+/// `connect`; on failure `http_status.*` is the HTTP status the server
+/// answered the upgrade with, or 0 when it gave no HTTP answer.
+pub fn connectReportingStatus(allocator: std.mem.Allocator, endpoint: Endpoint, http_status: *u16) !Handles {
+    http_status.* = 0;
     var handles: Handles = .{};
     errdefer handles.close();
 
@@ -163,6 +182,19 @@ pub fn connect(allocator: std.mem.Allocator, endpoint: Endpoint) !Handles {
     }
     if (WinHttpReceiveResponse(handles.request.?, null) == 0) {
         return error.WinHttpReceiveResponseFailed;
+    }
+
+    var status: windows.DWORD = 0;
+    var status_len: windows.DWORD = @sizeOf(windows.DWORD);
+    if (WinHttpQueryHeaders(
+        handles.request.?,
+        winhttp_query_status_code | winhttp_query_flag_number,
+        null,
+        &status,
+        &status_len,
+        null,
+    ) != 0 and status <= std.math.maxInt(u16)) {
+        http_status.* = @intCast(status);
     }
 
     handles.websocket = WinHttpWebSocketCompleteUpgrade(handles.request.?, 0) orelse return error.WinHttpCompleteUpgradeFailed;

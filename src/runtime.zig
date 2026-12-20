@@ -26,6 +26,16 @@ pub fn milliTimestamp() i64 {
     return std.Io.Timestamp.now(io(), .real).toMilliseconds();
 }
 
+/// Nanoseconds on a clock that only moves forward, for measuring and timeouts.
+pub fn monotonicNanos() u64 {
+    return @intCast(std.Io.Timestamp.now(io(), .awake).toNanoseconds());
+}
+
+/// Fill `buf` with random bytes fit for keys and nonces.
+pub fn randomBytes(buf: []u8) void {
+    io().randomSecure(buf) catch io().random(buf);
+}
+
 pub fn sleep(ns: u64) void {
     std.Io.sleep(io(), .fromNanoseconds(ns), .awake) catch {};
 }

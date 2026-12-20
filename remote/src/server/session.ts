@@ -1,5 +1,7 @@
 import type { WebSocket } from "ws";
 
+import { CtlRelay, type ControllerAdmission } from "./ctl_relay.js";
+
 export type RelayMessage = {
   type?: string;
   at?: number;
@@ -62,6 +64,19 @@ export class RemoteSession {
   lastLayout: RelayMessage | null = null;
   private layoutListeners = new Set<() => void>();
   private pendingAiAgentOpenRequests = new Map<string, (status: AiAgentOpenResult) => void>();
+  // Device control: other WispTerm instances driving this one. See ctl_relay.ts.
+  private readonly ctl = new CtlRelay<WebSocket>({
+    hostConnected: () => this.isWispTermConnected(),
+    sendToHost: (payload) => sendText(this.wispterm, payload),
+    sendTo: (socket, payload) => sendText(socket, payload),
+    close: (socket, code, reason) => {
+      try {
+        socket.close(code, reason);
+      } catch {
+        // ignore
+      }
+    },
+  });
 
   constructor(key: string) {
     this.key = key;
@@ -203,7 +218,12 @@ export class RemoteSession {
   }
 
   attachWispTerm(socket: WebSocket): void {
-    if (this.wispterm) this.resolvePendingAiAgentOpenRequests("offline");
+    if (this.wispterm) {
+      this.resolvePendingAiAgentOpenRequests("offline");
+      // A replacement may be a restarted app that has forgotten every control
+      // session, so controllers see it go before they see it come back.
+      this.ctl.notifyHostStatus(false);
+    }
     try {
       this.wispterm?.close(1012, "replaced by a new WispTerm connection");
     } catch {
@@ -225,13 +245,15 @@ export class RemoteSession {
     });
 
     socket.on("message", (raw) => {
-      const message = safeJson(raw.toString());
+      const text = raw.toString();
+      const message = safeJson(text);
       if (!message) return;
       if (message.type === "ping") {
         safeSend(socket, pongMessage(message));
         return;
       }
       if (message.type === "pong") return;
+      if (this.ctl.routeFromHost(text, message)) return;
       if (message.type === "open-ai-agent-result") {
         this.handleAiAgentOpenResult(message);
         return;
@@ -307,6 +329,30 @@ export class RemoteSession {
     });
   }
 
+  /** Whether another `/ws/controller` connection fits; checked before the upgrade. */
+  admitController(rawDevice: string | null | undefined): ControllerAdmission {
+    return this.ctl.admit(rawDevice);
+  }
+
+  attachController(socket: WebSocket, device = ""): void {
+    if (this.ctl.add(socket, device) === null) return;
+    trackHeartbeat(socket);
+
+    socket.on("error", (err) => {
+      console.warn(`[remote] controller websocket error: ${socketErrorMessage(err)}`);
+      this.ctl.remove(socket);
+      terminateSocket(socket);
+    });
+
+    socket.on("message", (raw) => {
+      this.ctl.handleControllerMessage(socket, raw.toString());
+    });
+
+    socket.on("close", () => {
+      this.ctl.remove(socket);
+    });
+  }
+
   broadcast(message: RelayMessage): void {
     const payload = JSON.stringify(message);
     for (const browser of this.browsers) {
@@ -323,7 +369,9 @@ export class RemoteSession {
   }
 
   private broadcastPeerStatus(): void {
-    this.broadcast({ type: "peer-status", wisptermConnected: this.isWispTermConnected() });
+    const connected = this.isWispTermConnected();
+    this.broadcast({ type: "peer-status", wisptermConnected: connected });
+    this.ctl.notifyHostStatus(connected);
   }
 }
 
@@ -331,6 +379,16 @@ export function safeSend(socket: WebSocket, message: unknown): boolean {
   if (!isSocketOpen(socket)) return false;
   try {
     socket.send(JSON.stringify(message));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendText(socket: WebSocket | null, payload: string): boolean {
+  if (!isSocketOpen(socket)) return false;
+  try {
+    socket.send(payload);
     return true;
   } catch {
     return false;

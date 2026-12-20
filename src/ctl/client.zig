@@ -43,6 +43,30 @@ pub const UntilSet = struct {
     pub const ready: UntilSet = (UntilSet{}).with(.idle).with(.done).with(.waiting_approval).with(.needs_input);
     pub const blocked: UntilSet = (UntilSet{}).with(.waiting_approval).with(.needs_input);
 
+    /// How many states there are, and so the most labels a set has.
+    pub const max_labels: usize = @typeInfo(AgentState).@"enum".field_names.len;
+
+    /// The set as state labels, the form a request carries it in.
+    pub fn labels(self: UntilSet, buf: *[max_labels][]const u8) []const []const u8 {
+        var count: usize = 0;
+        inline for (@typeInfo(AgentState).@"enum".field_names) |field_name| {
+            const state: AgentState = @field(AgentState, field_name);
+            if (self.contains(state)) {
+                buf[count] = state.label();
+                count += 1;
+            }
+        }
+        return buf[0..count];
+    }
+
+    /// The inverse of `labels`. Null for a label this build does not know:
+    /// a set that could not be matched faithfully is not matched at all.
+    pub fn fromLabels(list: []const []const u8) ?UntilSet {
+        var set = UntilSet{};
+        for (list) |label| set = set.with(agent_detector.stateFromLabel(label) orelse return null);
+        return set;
+    }
+
     /// Parse one `--until` value. Accepts the state labels plus the short
     /// badge spellings (`run`, `ask`, `input`) and `blocked` / `ready`.
     pub fn parseOne(self: UntilSet, word: []const u8) ?UntilSet {
@@ -100,8 +124,51 @@ pub const Action = union(enum) {
         until: UntilSet,
         timeout_ms: u32,
     },
+    /// The paired devices this instance can control.
+    remotes,
     help,
 };
+
+/// Longest device name `--remote` takes (the pairing file's own limit).
+pub const max_remote_name_len: usize = 64;
+
+/// argv with the global `--remote <device>` option taken out.
+pub const RemoteSplit = struct {
+    /// The paired device to run the command on; "" = this instance.
+    remote: []const u8,
+    /// The remaining arguments, in order. Owned by the caller.
+    rest: []const []const u8,
+};
+
+/// Take `--remote <device>` out of `args`, wherever it stands before a literal
+/// `--`. Like every other option, text after `--` is never read as one, so a
+/// body that is itself "--remote" still goes through.
+pub fn splitRemote(allocator: std.mem.Allocator, args: []const []const u8) !RemoteSplit {
+    var rest: std.ArrayListUnmanaged([]const u8) = .empty;
+    errdefer rest.deinit(allocator);
+    var remote: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--")) {
+            try rest.appendSlice(allocator, args[i..]);
+            break;
+        }
+        const inline_value = std.mem.startsWith(u8, args[i], "--remote=");
+        if (!inline_value and !std.mem.eql(u8, args[i], "--remote")) {
+            try rest.append(allocator, args[i]);
+            continue;
+        }
+        if (remote != null) return error.DuplicateRemote;
+        const name = if (inline_value) args[i]["--remote=".len..] else name: {
+            if (i + 1 >= args.len or std.mem.eql(u8, args[i + 1], "--")) return error.MissingFlagValue;
+            i += 1;
+            break :name args[i];
+        };
+        if (name.len == 0 or name.len > max_remote_name_len) return error.InvalidRemote;
+        remote = name;
+    }
+    return .{ .remote = remote orelse "", .rest = try rest.toOwnedSlice(allocator) };
+}
 
 /// Default `spawn --wait-ready` and `wait-agent` timeouts (herdr uses 30 s for
 /// start and no default for waits; we always bound a wait).
@@ -114,6 +181,89 @@ pub fn resolveKind(word: []const u8) ?struct { app: AgentApp, executable: []cons
     const app = agent_detector.appFromProcessName(word);
     if (!app.isTerminalAgent()) return null;
     return .{ .app = app, .executable = app.executable(), .label = app.label() };
+}
+
+/// Whether `--remote <device>` means anything for a command: not for those
+/// about this machine (see also `protocol.localOnly`).
+pub fn takesRemote(action: Action) bool {
+    return switch (action) {
+        .skill, .skill_hook, .events, .remotes => false,
+        .panes, .get_text, .send_text, .label, .wait, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help => true,
+    };
+}
+
+/// How a wait spends its time between looks. On this instance it polls: a
+/// look is a loopback round trip. On a paired device every look would be a
+/// sealed round trip through the relay, so the request itself carries the
+/// condition and the device holds it (long_wait.zig), a round at a time.
+pub const WaitPacing = struct {
+    /// The command runs on a paired device.
+    remote: bool,
+
+    /// The least time between two looks at a paired device, for the rounds
+    /// it does not hold: a device from before long waits, or one already
+    /// holding as many as it takes.
+    pub const remote_poll_ms: u64 = 1000;
+
+    /// How long one request asks a paired device to hold a wait: as long as
+    /// a device will. Other commands for that device do not wait behind it
+    /// (the link carries several requests at once), so a shorter round would
+    /// only add round trips through the relay.
+    pub const remote_hold_ms: u32 = protocol.max_wait_ms;
+
+    /// How long to ask for the next round to be held, with `remaining_ms` of
+    /// the wait left. 0 = not at all (this instance, or no time left).
+    pub fn holdMs(self: WaitPacing, remaining_ms: i64) u32 {
+        if (!self.remote or remaining_ms <= 0) return 0;
+        return @intCast(@min(remaining_ms, @as(i64, remote_hold_ms)));
+    }
+
+    /// How long to sleep after a round that took `spent_ms` and did not find
+    /// what is waited for. This instance: `local_ms`, every time. A paired
+    /// device: what is left of a second, which is nothing after a round the
+    /// device held.
+    pub fn pauseMs(self: WaitPacing, local_ms: u64, spent_ms: i64) u64 {
+        if (!self.remote) return local_ms;
+        const interval = @max(local_ms, remote_poll_ms);
+        if (spent_ms <= 0) return interval;
+        const spent: u64 = @intCast(spent_ms);
+        return if (spent >= interval) 0 else interval - spent;
+    }
+};
+
+/// What an `agent-state` result says, as far as a wait cares.
+pub const AgentReading = struct {
+    app: AgentApp,
+    state: AgentState,
+    confidence: u8,
+
+    /// Whether this is what a wait for `until` (and, when given, for the
+    /// agent `want_app`) is waiting for.
+    pub fn satisfies(self: AgentReading, until: UntilSet, want_app: ?AgentApp) bool {
+        if (want_app) |app| {
+            if (self.app != app) return false;
+        }
+        return until.contains(self.state);
+    }
+};
+
+/// Read the JSON object `agent-state` answers with. A field that is missing
+/// or not understood reads as "none".
+pub fn parseAgentReading(allocator: std.mem.Allocator, json: []const u8) !AgentReading {
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    const obj = if (parsed.value == .object) parsed.value.object else return error.MalformedResponse;
+    var reading: AgentReading = .{ .app = .none, .state = .none, .confidence = 0 };
+    if (obj.get("agentApp")) |v| {
+        if (v == .string) reading.app = agent_detector.appFromLabel(v.string) orelse .none;
+    }
+    if (obj.get("agentState")) |v| {
+        if (v == .string) reading.state = agent_detector.stateFromLabel(v.string) orelse .none;
+    }
+    if (obj.get("agentConfidence")) |v| {
+        if (v == .integer and v.integer >= 0) reading.confidence = @intCast(@min(v.integer, 255));
+    }
+    return reading;
 }
 
 /// `wait-for` matching: substring (default) or per-line regex, optionally
@@ -256,6 +406,7 @@ pub fn parseArgs(args: []const []const u8) !Action {
     }
     if (std.mem.eql(u8, cmd, "panes")) return .panes;
     if (std.mem.eql(u8, cmd, "ui-state")) return .ui_state;
+    if (std.mem.eql(u8, cmd, "remotes")) return .remotes;
     if (std.mem.eql(u8, cmd, "events")) {
         if (args.len != 2 or !std.mem.eql(u8, args[1], "--json")) return error.ExpectedJson;
         return .events;
@@ -643,4 +794,194 @@ test "parseArgs: -- lets a body equal to a reserved flag through" {
     const s = try parseArgs(&.{ "send-text", "-t", "s1", "--", "--timeout" });
     try t.expectEqualStrings("s1", s.send_text.id);
     try t.expectEqualStrings("--timeout", s.send_text.data);
+}
+
+test "splitRemote takes --remote out wherever it stands before --" {
+    {
+        const split = try splitRemote(t.allocator, &.{ "--remote", "ws-a", "get-text", "-t", "s1", "--recent", "5" });
+        defer t.allocator.free(split.rest);
+        try t.expectEqualStrings("ws-a", split.remote);
+        const a = try parseArgs(split.rest);
+        try t.expectEqualStrings("s1", a.get_text.id);
+        try t.expectEqual(@as(?u32, 5), a.get_text.recent);
+    }
+    {
+        // After the command, between its own flags: the text is not mistaken
+        // for the device, nor the device for the text.
+        const split = try splitRemote(t.allocator, &.{ "send-text", "-t", "s1", "--remote", "ws-a", "ls\\n" });
+        defer t.allocator.free(split.rest);
+        try t.expectEqualStrings("ws-a", split.remote);
+        const a = try parseArgs(split.rest);
+        try t.expectEqualStrings("s1", a.send_text.id);
+        try t.expectEqualStrings("ls\\n", a.send_text.data);
+    }
+    {
+        const split = try splitRemote(t.allocator, &.{"panes"});
+        defer t.allocator.free(split.rest);
+        try t.expectEqualStrings("", split.remote);
+        try t.expectEqual(@as(usize, 1), split.rest.len);
+    }
+}
+
+test "splitRemote leaves everything after -- alone" {
+    {
+        // A program of one's own that has a --remote flag.
+        const split = try splitRemote(t.allocator, &.{ "--remote", "ws-a", "spawn", "--", "ssh", "--remote", "x" });
+        defer t.allocator.free(split.rest);
+        try t.expectEqualStrings("ws-a", split.remote);
+        const a = try parseArgs(split.rest);
+        try t.expectEqual(@as(usize, 3), a.spawn.command.len);
+        try t.expectEqualStrings("--remote", a.spawn.command[1]);
+    }
+    {
+        // The literal text "--remote", sent to a local terminal.
+        const split = try splitRemote(t.allocator, &.{ "send-text", "-t", "s1", "--", "--remote" });
+        defer t.allocator.free(split.rest);
+        try t.expectEqualStrings("", split.remote);
+        const a = try parseArgs(split.rest);
+        try t.expectEqualStrings("--remote", a.send_text.data);
+    }
+}
+
+test "splitRemote refuses a missing, empty, overlong or repeated device" {
+    try t.expectError(error.MissingFlagValue, splitRemote(t.allocator, &.{ "panes", "--remote" }));
+    // Never swallow the `--` (and with it the text) as the device name.
+    try t.expectError(error.MissingFlagValue, splitRemote(t.allocator, &.{ "send-text", "-t", "s1", "--remote", "--", "rm -rf x" }));
+    try t.expectError(error.InvalidRemote, splitRemote(t.allocator, &.{ "--remote", "", "panes" }));
+    const overlong: [max_remote_name_len + 1]u8 = @splat('x');
+    try t.expectError(error.InvalidRemote, splitRemote(t.allocator, &.{ "--remote", &overlong, "panes" }));
+    try t.expectError(error.DuplicateRemote, splitRemote(t.allocator, &.{ "--remote", "a", "--remote", "b", "panes" }));
+}
+
+test "splitRemote also takes the name after an equals sign" {
+    const split = try splitRemote(t.allocator, &.{ "get-text", "--remote=ws-a", "-t", "s1" });
+    defer t.allocator.free(split.rest);
+    try t.expectEqualStrings("ws-a", split.remote);
+    try t.expectEqual(@as(usize, 3), split.rest.len);
+
+    // An empty name is an error, never "this machine".
+    try t.expectError(error.InvalidRemote, splitRemote(t.allocator, &.{ "panes", "--remote=" }));
+    try t.expectError(error.DuplicateRemote, splitRemote(t.allocator, &.{ "panes", "--remote=a", "--remote", "b" }));
+    // After `--` it belongs to the child.
+    const child = try splitRemote(t.allocator, &.{ "run", "--", "tool", "--remote=x" });
+    defer t.allocator.free(child.rest);
+    try t.expectEqualStrings("", child.remote);
+    try t.expectEqual(@as(usize, 4), child.rest.len);
+}
+
+test "commands about this machine do not take a remote device" {
+    for ([_][]const []const u8{
+        &.{"remotes"},
+        &.{ "events", "--json" },
+        &.{ "skill", "status" },
+    }) |args| try t.expect(!takesRemote(try parseArgs(args)));
+    for ([_][]const []const u8{
+        &.{"panes"},
+        &.{ "run", "--", "make" },
+        &.{ "wait", "tests" },
+        &.{ "label", "-t", "tests", "unit" },
+    }) |args| try t.expect(takesRemote(try parseArgs(args)));
+}
+
+test "parseArgs maps remotes to its no-arg action" {
+    try t.expect((try parseArgs(&.{"remotes"})) == .remotes);
+}
+
+test "an until set goes to state labels and back" {
+    var buf: [UntilSet.max_labels][]const u8 = undefined;
+    for ([_]UntilSet{
+        UntilSet.ready,
+        UntilSet.blocked,
+        (UntilSet{}).with(.running),
+        (UntilSet{}).with(.none).with(.halted).with(.failed),
+        UntilSet{},
+    }) |set| {
+        const list = set.labels(&buf);
+        try std.testing.expectEqual(@as(usize, @popCount(set.bits)), list.len);
+        try std.testing.expectEqual(set.bits, UntilSet.fromLabels(list).?.bits);
+    }
+    const ready = UntilSet.ready.labels(&buf);
+    try std.testing.expectEqual(@as(usize, 4), ready.len);
+    try std.testing.expectEqualStrings("idle", ready[0]);
+    try std.testing.expectEqualStrings("done", ready[3]);
+
+    // Every state at once fits the buffer.
+    var all = UntilSet{};
+    inline for (@typeInfo(AgentState).@"enum".field_names) |field_name| all = all.with(@field(AgentState, field_name));
+    try std.testing.expectEqual(UntilSet.max_labels, all.labels(&buf).len);
+}
+
+test "an until list with a label this build does not know is no set" {
+    try std.testing.expect(UntilSet.fromLabels(&.{ "idle", "pondering" }) == null);
+    // The CLI's shorthands are not wire labels.
+    try std.testing.expect(UntilSet.fromLabels(&.{"ready"}) == null);
+    try std.testing.expectEqual(@as(u16, 0), UntilSet.fromLabels(&.{}).?.bits);
+}
+
+test "an agent-state result is read into app, state and confidence" {
+    const a = std.testing.allocator;
+    const full = try parseAgentReading(a, "{\"agentApp\":\"codex\",\"agentState\":\"running\",\"agentBadge\":\"run\",\"agentConfidence\":80}");
+    try std.testing.expectEqual(AgentApp.codex, full.app);
+    try std.testing.expectEqual(AgentState.running, full.state);
+    try std.testing.expectEqual(@as(u8, 80), full.confidence);
+
+    const bare = try parseAgentReading(a, "{}");
+    try std.testing.expectEqual(AgentApp.none, bare.app);
+    try std.testing.expectEqual(AgentState.none, bare.state);
+    try std.testing.expectEqual(@as(u8, 0), bare.confidence);
+
+    const odd = try parseAgentReading(a, "{\"agentApp\":7,\"agentState\":\"pondering\",\"agentConfidence\":9000}");
+    try std.testing.expectEqual(AgentApp.none, odd.app);
+    try std.testing.expectEqual(AgentState.none, odd.state);
+    try std.testing.expectEqual(@as(u8, 255), odd.confidence);
+
+    try std.testing.expectError(error.MalformedResponse, parseAgentReading(a, "[]"));
+    try std.testing.expect(std.meta.isError(parseAgentReading(a, "not json")));
+}
+
+test "a reading satisfies a wait by state, and by agent when one is asked for" {
+    const idle_codex: AgentReading = .{ .app = .codex, .state = .idle, .confidence = 0 };
+    try std.testing.expect(idle_codex.satisfies(UntilSet.ready, null));
+    try std.testing.expect(idle_codex.satisfies(UntilSet.ready, .codex));
+    try std.testing.expect(!idle_codex.satisfies(UntilSet.ready, .claude_code));
+    try std.testing.expect(!idle_codex.satisfies((UntilSet{}).with(.running), null));
+    try std.testing.expect(!idle_codex.satisfies((UntilSet{}).with(.running), .codex));
+    // A shell before the agent has started: ready-looking, but not the agent.
+    const shell: AgentReading = .{ .app = .none, .state = .idle, .confidence = 0 };
+    try std.testing.expect(!shell.satisfies(UntilSet.ready, .codex));
+}
+
+test "a wait on this instance polls at its own interval and never asks to be held" {
+    const local: WaitPacing = .{ .remote = false };
+    try std.testing.expectEqual(@as(u32, 0), local.holdMs(60_000));
+    try std.testing.expectEqual(@as(u32, 0), local.holdMs(0));
+    try std.testing.expectEqual(@as(u64, 100), local.pauseMs(100, 0));
+    try std.testing.expectEqual(@as(u64, 100), local.pauseMs(100, 5000));
+    try std.testing.expectEqual(@as(u64, 500), local.pauseMs(500, 499));
+}
+
+test "a wait on a paired device is held a round at a time, never past what is left" {
+    const remote: WaitPacing = .{ .remote = true };
+    // A round is as long as a device will hold a request, and no longer.
+    try std.testing.expectEqual(@as(u32, 25_000), WaitPacing.remote_hold_ms);
+    try std.testing.expectEqual(protocol.max_wait_ms, WaitPacing.remote_hold_ms);
+    try std.testing.expectEqual(@as(u32, 25_000), remote.holdMs(60_000));
+    try std.testing.expectEqual(@as(u32, 25_000), remote.holdMs(25_000));
+    try std.testing.expectEqual(@as(u32, 24_999), remote.holdMs(24_999));
+    try std.testing.expectEqual(@as(u32, 1), remote.holdMs(1));
+    try std.testing.expectEqual(@as(u32, 0), remote.holdMs(0));
+    try std.testing.expectEqual(@as(u32, 0), remote.holdMs(-250));
+}
+
+test "after a round the device held there is no pause; after one it did not, the rest of a second" {
+    const remote: WaitPacing = .{ .remote = true };
+    try std.testing.expectEqual(@as(u64, 0), remote.pauseMs(100, 25_000));
+    try std.testing.expectEqual(@as(u64, 0), remote.pauseMs(100, 1000));
+    try std.testing.expectEqual(@as(u64, 1), remote.pauseMs(100, 999));
+    try std.testing.expectEqual(@as(u64, 960), remote.pauseMs(100, 40));
+    try std.testing.expectEqual(@as(u64, 1000), remote.pauseMs(100, 0));
+    // A clock that went backwards does not turn into a huge sleep.
+    try std.testing.expectEqual(@as(u64, 1000), remote.pauseMs(500, -30));
+    // A local interval longer than a second is kept.
+    try std.testing.expectEqual(@as(u64, 1500), remote.pauseMs(2000, 500));
 }

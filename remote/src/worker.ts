@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { WorkerRelaySession, type RelayRole } from "./worker_session";
+
 type Env = {
   ASSETS: Fetcher;
   REMOTE_SESSION: DurableObjectNamespace<RemoteSession>;
@@ -13,23 +15,11 @@ type LoginBody = {
   password?: string;
 };
 
-type RelayMessage = {
-  type?: string;
-  at?: number;
-  data?: string;
-  encoding?: string;
-  surfaceId?: string;
-  message?: string;
-  wisptermConnected?: boolean;
-};
-
 const COOKIE_NAME = "wispterm_remote";
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
 
 export class RemoteSession extends DurableObject<Env> {
-  private wispterm: WebSocket | null = null;
-  private browsers = new Set<WebSocket>();
-  private lastLayout: RelayMessage | null = null;
+  private readonly relay = new WorkerRelaySession();
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -38,8 +28,15 @@ export class RemoteSession extends DurableObject<Env> {
     }
 
     const role = url.searchParams.get("role");
-    if (role !== "browser" && role !== "wispterm") {
+    if (role !== "browser" && role !== "wispterm" && role !== "controller") {
       return json({ error: "invalid role" }, 400);
+    }
+
+    let device = "";
+    if (role === "controller") {
+      const admission = this.relay.admitController(url.searchParams.get("device"));
+      if (!admission.ok) return json({ error: admission.error }, admission.status);
+      device = admission.device;
     }
 
     const pair = new WebSocketPair();
@@ -47,117 +44,15 @@ export class RemoteSession extends DurableObject<Env> {
     server.accept();
 
     if (role === "wispterm") {
-      this.attachWispTerm(server);
+      this.relay.attachWispTerm(server);
+    } else if (role === "controller") {
+      this.relay.attachController(server, device);
     } else {
-      this.attachBrowser(server);
+      this.relay.attachBrowser(server);
     }
 
     return new Response(null, { status: 101, webSocket: client });
   }
-
-  private attachWispTerm(socket: WebSocket): void {
-    this.wispterm?.close(1012, "replaced by a new WispTerm connection");
-    this.wispterm = socket;
-    this.broadcast({ type: "notice", message: "WispTerm connected" });
-    this.broadcastPeerStatus();
-
-    socket.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-      const message = safeJson(event.data);
-      if (!message) return;
-
-      if (message.type === "ping") {
-        try { socket.send(JSON.stringify(pongMessage(message))); } catch { /* ignore */ }
-        return;
-      }
-      if (message.type === "pong") return;
-
-      if (message.type === "output" && typeof message.data === "string") {
-        this.broadcast({ type: "output", data: message.data });
-      } else if (message.type === "output-bytes" && typeof message.data === "string") {
-        this.broadcast({
-          type: "output-bytes",
-          surfaceId: message.surfaceId,
-          encoding: message.encoding,
-          data: message.data,
-        });
-      } else if (message.type === "layout") {
-        this.lastLayout = message;
-        this.broadcast(message);
-      }
-    });
-
-    socket.addEventListener("close", () => {
-      if (this.wispterm !== socket) return;
-      this.wispterm = null;
-      this.broadcast({ type: "notice", message: "WispTerm disconnected" });
-      this.broadcastPeerStatus();
-    });
-  }
-
-  private attachBrowser(socket: WebSocket): void {
-    this.browsers.add(socket);
-    socket.send(JSON.stringify({ type: "notice", message: "Browser paired; input enabled" }));
-    // Cached layout first, peer status last (see server/session.ts): a stale
-    // layout must not leave an offline host looking connected.
-    if (this.lastLayout) socket.send(JSON.stringify(this.lastLayout));
-    if (this.wispterm) socket.send(JSON.stringify({ type: "notice", message: "WispTerm connected" }));
-    this.sendPeerStatus(socket);
-
-    socket.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-      const message = safeJson(event.data);
-      if (!message) return;
-
-      if (message.type === "ping") {
-        try { socket.send(JSON.stringify(pongMessage(message))); } catch { /* ignore */ }
-        return;
-      }
-      if (message.type === "pong") return;
-
-      if (
-        message.type === "input-bytes" &&
-        typeof message.surfaceId === "string" &&
-        typeof message.data === "string"
-      ) {
-        this.wispterm?.send(
-          JSON.stringify({
-            type: "input-bytes",
-            surfaceId: message.surfaceId,
-            encoding: message.encoding,
-            data: message.data,
-          }),
-        );
-      }
-    });
-
-    socket.addEventListener("close", () => {
-      this.browsers.delete(socket);
-    });
-  }
-
-  private broadcast(message: RelayMessage): void {
-    const data = JSON.stringify(message);
-    for (const browser of this.browsers) {
-      try {
-        browser.send(data);
-      } catch {
-        this.browsers.delete(browser);
-      }
-    }
-  }
-
-  private sendPeerStatus(socket: WebSocket): void {
-    socket.send(JSON.stringify({ type: "peer-status", wisptermConnected: this.wispterm !== null }));
-  }
-
-  private broadcastPeerStatus(): void {
-    this.broadcast({ type: "peer-status", wisptermConnected: this.wispterm !== null });
-  }
-}
-
-function pongMessage(message: RelayMessage): RelayMessage {
-  return typeof message.at === "number" ? { type: "pong", at: message.at } : { type: "pong" };
 }
 
 export default {
@@ -183,6 +78,12 @@ export default {
       // Phase 1 scaffold: the future WispTerm client must add device
       // challenge/response before this route is trusted for production.
       return routeWebSocket(request, env, "wispterm");
+    }
+    if (url.pathname === "/ws/controller") {
+      // Device control: another WispTerm driving the one on `/ws/wispterm`.
+      // The two apps authenticate each other end to end with a pairing key;
+      // the relay only routes their sealed frames.
+      return routeWebSocket(request, env, "controller");
     }
 
     return env.ASSETS.fetch(request);
@@ -226,7 +127,7 @@ function logout(): Response {
   );
 }
 
-async function routeWebSocket(request: Request, env: Env, role: "browser" | "wispterm"): Promise<Response> {
+async function routeWebSocket(request: Request, env: Env, role: RelayRole): Promise<Response> {
   if (request.headers.get("upgrade") !== "websocket") {
     return json({ error: "websocket required" }, 426);
   }
@@ -325,14 +226,6 @@ function decodeBase64Url(value: string): string {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return new TextDecoder().decode(bytes);
-}
-
-function safeJson(data: string): RelayMessage | null {
-  try {
-    return JSON.parse(data) as RelayMessage;
-  } catch {
-    return null;
-  }
 }
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {

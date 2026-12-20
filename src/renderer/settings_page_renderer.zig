@@ -23,6 +23,12 @@ pub const DrawContext = struct {
 pub const Row = struct {
     id: usize,
     value: []const u8,
+    /// Rows that are not fixed settings (a paired device) bring their own
+    /// text; the others are looked up by id.
+    title: ?[]const u8 = null,
+    detail: ?[]const u8 = null,
+    /// The value is a removal waiting to be confirmed.
+    danger: bool = false,
 };
 
 pub const View = struct {
@@ -32,6 +38,8 @@ pub const View = struct {
     // Font picker only: the built-in family, tagged so it can be found again.
     picker_default: []const u8 = "",
     default_shell_label: []const u8 = "",
+    /// Replaces the usual footer hint, e.g. while a removal waits for Enter.
+    footer_notice: []const u8 = "",
 };
 
 pub fn render(draw: DrawContext, view: View, layout: settings_page_layout.Layout, window_height: f32) void {
@@ -82,7 +90,7 @@ pub fn render(draw: DrawContext, view: View, layout: settings_page_layout.Layout
 
     const item_count = if (picker_open) state.pickerCount() else view.rows.len;
     renderScrollbar(draw, layout, window_height, item_count);
-    renderFooter(draw, layout, window_height, picker_open, state, muted, border);
+    renderFooter(draw, layout, window_height, picker_open, state, view.footer_notice, muted, border);
 }
 
 fn renderRow(draw: DrawContext, category: settings_page.Category, layout: settings_page_layout.Layout, window_height: f32, row: Row, row_index: usize, selected: bool) void {
@@ -100,7 +108,7 @@ fn renderRow(draw: DrawContext, category: settings_page.Category, layout: settin
         const kind = controlKind(row.id);
         const control_h = if (kind == .toggle) 24.0 else @round(@max(32.0, draw.cell_h + 10.0));
         const pill_y = title_y - @round((control_h - draw.cell_h) / 2);
-        const value_color = if (selected) draw.accent else mixColor(draw.bg, draw.fg, 0.82);
+        const value_color = if (row.danger) dangerColor() else if (selected) draw.accent else mixColor(draw.bg, draw.fg, 0.82);
         if (kind == .adjuster) {
             const adjuster = layout.font_adjuster;
             renderCentered(draw, "-", adjuster.minus, pill_y, control_h, value_color);
@@ -126,7 +134,7 @@ fn renderRow(draw: DrawContext, category: settings_page.Category, layout: settin
                 .adjuster => unreachable,
             };
             const desired_w = if (kind == .toggle) 46.0 else @min(max_value_w, @max(min_value_w, draw.measureText(row.value) + 24 + trailing_w));
-            const value_w = ui_patterns.textColumns(right_edge - title_x, draw.measureText(rowTitle(row.id)), desired_w, 18).right_w;
+            const value_w = ui_patterns.textColumns(right_edge - title_x, draw.measureText(row.title orelse rowTitle(row.id)), desired_w, 18).right_w;
             const value_x = @round(right_edge - value_w);
             const is_on = std.mem.eql(u8, row.value, i18n.s().settings_value_on);
             if (kind == .toggle) {
@@ -143,8 +151,12 @@ fn renderRow(draw: DrawContext, category: settings_page.Category, layout: settin
     }
 
     if (visible.visible_index > 0) draw.fillQuadAlpha(x + 18, visible.gl_y + layout.row_h - 1, w - 36, 1, mixColor(draw.bg, draw.fg, 0.14), 0.62);
-    _ = draw.renderTextLimited(rowTitle(row.id), title_x, title_y, if (selected) mixColor(draw.fg, draw.accent, 0.16) else draw.fg, title_max_w);
-    _ = draw.renderTextLimited(rowDescription(category, row.id), title_x, detail_y, mixColor(draw.bg, draw.fg, 0.56), @max(0, right_edge - title_x));
+    _ = draw.renderTextLimited(row.title orelse rowTitle(row.id), title_x, title_y, if (selected) mixColor(draw.fg, draw.accent, 0.16) else draw.fg, title_max_w);
+    _ = draw.renderTextLimited(row.detail orelse rowDescription(category, row.id), title_x, detail_y, mixColor(draw.bg, draw.fg, 0.56), @max(0, right_edge - title_x));
+}
+
+fn dangerColor() [3]f32 {
+    return .{ 0.95, 0.38, 0.34 };
 }
 
 fn renderCentered(draw: DrawContext, text: []const u8, slot: settings_page_layout.HorizontalSlot, y: f32, h: f32, color: [3]f32) void {
@@ -203,7 +215,7 @@ fn renderScrollbar(draw: DrawContext, layout: settings_page_layout.Layout, windo
     draw.fillQuadAlpha(sb_x, @round(window_height - (layout.row_top_px + offset) - thumb_h), 3, thumb_h, draw.accent, 0.55);
 }
 
-fn renderFooter(draw: DrawContext, layout: settings_page_layout.Layout, window_height: f32, picker_open: bool, state: *const settings_page.State, muted: [3]f32, border: [3]f32) void {
+fn renderFooter(draw: DrawContext, layout: settings_page_layout.Layout, window_height: f32, picker_open: bool, state: *const settings_page.State, notice: []const u8, muted: [3]f32, border: [3]f32) void {
     const proxy_editing = state.proxy_editing;
     const proxy_invalid = state.proxy_draft_invalid;
     const research_proxy_editing = state.research_proxy_editing;
@@ -216,6 +228,8 @@ fn renderFooter(draw: DrawContext, layout: settings_page_layout.Layout, window_h
     const zh = i18n.lang() == .zh_CN;
     const text = if (picker_open)
         (if (zh) "↑/↓ 选择  ·  Enter 应用  ·  Esc 返回" else "↑/↓ choose  ·  Enter apply  ·  Esc back")
+    else if (notice.len > 0)
+        notice
     else if (state.remote_editing) |field|
         remoteEditHint(field, state.remote_draft_invalid)
     else if (research_proxy_editing and research_proxy_invalid)
@@ -278,14 +292,14 @@ fn categoryDescription(category: settings_page.Category) []const u8 {
             .general => "Startup, language, and configuration",
             .appearance => "Typography, theme, and cursor behavior",
             .ai => "Profiles and assistant integrations",
-            .remote => "Relay access and LAN streaming; changes apply after a restart",
+            .remote => "Relay, LAN streaming and paired devices; relay changes need a restart",
             .system => "Desktop integration and startup behavior",
         },
         .zh_CN => switch (category) {
             .general => "启动、语言与配置管理",
             .appearance => "字体、主题与光标行为",
             .ai => "配置文件与智能助手集成",
-            .remote => "远程中继与局域网串流，修改后重启生效",
+            .remote => "远程中继、局域网串流与已配对设备；中继修改重启后生效",
             .system => "桌面集成与启动方式",
         },
     };
@@ -424,4 +438,74 @@ test "long setting values stay in the row and leave descriptions their own line"
         try std.testing.expect(!Probe.out_of_bounds);
         try std.testing.expectApproxEqAbs(l.content_w - 38, Probe.description_width, 0.01);
     }
+}
+
+test "a paired device row draws its own name and detail, in red while its removal waits, with the footer saying how" {
+    const Probe = struct {
+        var seen: [8]struct { text: []const u8, color: [3]f32 } = undefined;
+        var count: usize = 0;
+        fn quad(_: f32, _: f32, _: f32, _: f32, _: [3]f32, _: f32) void {}
+        fn rounded(_: f32, _: f32, _: f32, _: f32, _: f32, _: [3]f32, _: f32) void {}
+        fn measure(value: []const u8) f32 {
+            return @floatFromInt(value.len * 10);
+        }
+        fn text(s: []const u8, x: f32, _: f32, color: [3]f32, max_w: f32) f32 {
+            if (count < seen.len) {
+                seen[count] = .{ .text = s, .color = color };
+                count += 1;
+            }
+            return x + @min(@max(0, max_w), measure(s));
+        }
+        fn colorOf(wanted: []const u8) ?[3]f32 {
+            for (seen[0..count]) |entry| {
+                if (std.mem.eql(u8, entry.text, wanted)) return entry.color;
+            }
+            return null;
+        }
+    };
+    const draw = DrawContext{
+        .bg = .{ 0, 0, 0 },
+        .fg = .{ 1, 1, 1 },
+        .accent = .{ 1, 1, 0 },
+        .cell_h = 20,
+        .fillQuadAlpha = Probe.quad,
+        .roundedQuadAlpha = Probe.rounded,
+        .renderTextLimited = Probe.text,
+        .measureText = Probe.measure,
+    };
+    const l = settings_page_layout.compute(.{
+        .window_height = 600,
+        .top_offset = 34,
+        .content_x = 220,
+        .content_width = 900,
+        .cell_height = 20,
+        .focus_index = 0,
+        .row_count = 1,
+        .category_count = 4,
+    });
+    const id = settings_page.SETTINGS_PAIRED_ROW_BASE;
+
+    Probe.count = 0;
+    renderRow(draw, .remote, l, 600, .{ .id = id, .value = "Remove", .title = "laptop-b", .detail = "may control this computer" }, 0, true);
+    try std.testing.expect(Probe.colorOf("laptop-b") != null);
+    try std.testing.expect(Probe.colorOf("may control this computer") != null);
+    try std.testing.expectEqual(draw.accent, Probe.colorOf("Remove").?);
+
+    Probe.count = 0;
+    renderRow(draw, .remote, l, 600, .{ .id = id, .value = "Enter again", .title = "laptop-b", .detail = "x", .danger = true }, 0, true);
+    try std.testing.expectEqual(dangerColor(), Probe.colorOf("Enter again").?);
+
+    // The row that says nothing is paired has no control to draw.
+    Probe.count = 0;
+    renderRow(draw, .remote, l, 600, .{ .id = settings_page.SETTINGS_PAIRED_NONE_ROW, .value = "", .title = "Paired devices", .detail = "None yet" }, 0, false);
+    try std.testing.expectEqual(@as(usize, 2), Probe.count);
+
+    var state = settings_page.State{ .visible = true };
+    const muted = [3]f32{ 0.5, 0.5, 0.5 };
+    Probe.count = 0;
+    renderFooter(draw, l, 600, false, &state, "Enter removes this pairing", muted, muted);
+    try std.testing.expect(Probe.colorOf("Enter removes this pairing") != null);
+    Probe.count = 0;
+    renderFooter(draw, l, 600, false, &state, "", muted, muted);
+    try std.testing.expect(Probe.colorOf(i18n.s().settings_workbench_footer) != null);
 }

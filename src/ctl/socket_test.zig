@@ -221,3 +221,187 @@ test "ctl server shutdown does not hang on a stalled (newline-less) connection" 
     // it returns within the recv timeout.
     srv.destroy();
 }
+
+const StubControl = struct {
+    fn list_panes(_: *anyopaque, a: std.mem.Allocator) anyerror!?[]u8 {
+        return try a.dupe(u8, "{\"local\":true}");
+    }
+    fn get_text(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: ?u32) anyerror!?[]u8 {
+        return null;
+    }
+    fn send_keys(_: *anyopaque, _: []const u8, _: []const control_mod.key_names.Spec) control_mod.SendKeysResult {
+        return .ok;
+    }
+    fn send_text(_: *anyopaque, _: []const u8, _: []const u8) bool {
+        return false;
+    }
+    fn ui_state(_: *anyopaque, _: std.mem.Allocator) anyerror!?[]u8 {
+        return null;
+    }
+    fn spawn(_: *anyopaque, _: []const u8, _: []const u8, _: control_mod.SpawnOptions) ?u32 {
+        return null;
+    }
+    fn agent_state(_: *anyopaque, _: std.mem.Allocator, _: []const u8) anyerror!?[]u8 {
+        return null;
+    }
+    fn spawn_result(_: *anyopaque, _: std.mem.Allocator, _: u32) anyerror!?[]u8 {
+        return null;
+    }
+    var dummy: u8 = 0;
+    fn iface() control_mod.Control {
+        return .{ .ctx = &dummy, .vtable = &.{ .list_panes = list_panes, .get_text = get_text, .send_text = send_text, .send_keys = send_keys, .ui_state = ui_state, .spawn = spawn, .agent_state = agent_state, .spawn_result = spawn_result } };
+    }
+};
+
+// A device that does not answer until the gate opens.
+const Gate = struct {
+    mutex: app_io.Mutex = .{},
+    changed: app_io.Condition = .{},
+    waiting: u32 = 0,
+    open: bool = false,
+
+    fn forward(ctx: *anyopaque, a: std.mem.Allocator, remote: []const u8, _: []const u8) error{OutOfMemory}![]u8 {
+        const self: *@This() = @ptrCast(@alignCast(ctx));
+        {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            self.waiting += 1;
+            self.changed.broadcast();
+            while (!self.open) self.changed.wait(&self.mutex);
+        }
+        return a.print("{{\"ok\":true,\"result\":\"from {s}\"}}\n", .{remote});
+    }
+    fn list(_: *anyopaque, _: std.mem.Allocator) error{OutOfMemory}!?[]u8 {
+        return null;
+    }
+    fn waitFor(self: *@This(), n: u32) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        while (self.waiting < n) self.changed.wait(&self.mutex);
+    }
+    fn release(self: *@This()) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.open = true;
+        self.changed.broadcast();
+    }
+};
+
+const TestClient = struct {
+    fn send(a: std.mem.Allocator, ad: std.Io.net.IpAddress, req: protocol.Request) !std.Io.net.Stream {
+        const stream = try ad.connect(app_io.io(), .{ .mode = .stream });
+        errdefer stream.close(app_io.io());
+        const line = try protocol.encodeRequest(a, req);
+        defer a.free(line);
+        try transport.sendAll(stream.socket.handle, line);
+        return stream;
+    }
+    fn readReply(a: std.mem.Allocator, stream: std.Io.net.Stream) ![]u8 {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(a);
+        var chunk: [4096]u8 = undefined;
+        while (std.mem.indexOfScalar(u8, out.items, '\n') == null) {
+            const n = transport.recv(stream.socket.handle, &chunk) catch break;
+            if (n == 0) break;
+            try out.appendSlice(a, chunk[0..n]);
+        }
+        return out.toOwnedSlice(a);
+    }
+};
+
+test "requests for a paired device wait on worker threads; local requests are not held up, and one too many is told busy" {
+    const alloc = std.testing.allocator;
+
+    var gate: Gate = .{};
+
+    const srv = try ctl_server.Server.create(alloc, StubControl.iface(), "tok", 0);
+    defer srv.destroy();
+    srv.forwarder = .{ .ctx = &gate, .vtable = &.{ .forward = Gate.forward, .list = Gate.list } };
+    try srv.start();
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", srv.port);
+
+    // As many requests for the device as there are workers, all waiting on it.
+    var waiting: [ctl_server.max_remote_requests]std.Io.net.Stream = undefined;
+    for (&waiting) |*stream| stream.* = try TestClient.send(alloc, addr, .{ .token = "tok", .cmd = .panes, .remote = "ws-a" });
+    var open_streams: usize = waiting.len;
+    defer for (waiting[0..open_streams]) |stream| stream.close(app_io.io());
+    gate.waitFor(ctl_server.max_remote_requests);
+
+    // One more is refused at once rather than queued behind them.
+    {
+        const stream = try TestClient.send(alloc, addr, .{ .token = "tok", .cmd = .panes, .remote = "ws-a" });
+        defer stream.close(app_io.io());
+        const reply = try TestClient.readReply(alloc, stream);
+        defer alloc.free(reply);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "\"ok\":false") != null);
+        try std.testing.expect(std.mem.indexOf(u8, reply, "busy") != null);
+    }
+
+    // A request for this instance is answered while they wait.
+    {
+        const stream = try TestClient.send(alloc, addr, .{ .token = "tok", .cmd = .panes });
+        defer stream.close(app_io.io());
+        const reply = try TestClient.readReply(alloc, stream);
+        defer alloc.free(reply);
+        try std.testing.expectEqualStrings("{\"ok\":true,\"result\":{\"local\":true}}\n", reply);
+    }
+
+    gate.release();
+    while (open_streams > 0) {
+        const stream = waiting[open_streams - 1];
+        const reply = try TestClient.readReply(alloc, stream);
+        defer alloc.free(reply);
+        try std.testing.expectEqualStrings("{\"ok\":true,\"result\":\"from ws-a\"}\n", reply);
+        stream.close(app_io.io());
+        open_streams -= 1;
+    }
+
+    // With the workers free again, the device can be reached once more.
+    {
+        const stream = try TestClient.send(alloc, addr, .{ .token = "tok", .cmd = .panes, .remote = "ws-a" });
+        defer stream.close(app_io.io());
+        const reply = try TestClient.readReply(alloc, stream);
+        defer alloc.free(reply);
+        try std.testing.expectEqualStrings("{\"ok\":true,\"result\":\"from ws-a\"}\n", reply);
+    }
+}
+
+test "stopping the server waits for a request that is still out on a device" {
+    const alloc = std.testing.allocator;
+    var gate: Gate = .{};
+
+    const srv = try ctl_server.Server.create(alloc, StubControl.iface(), "tok", 0);
+    defer srv.destroy();
+    srv.forwarder = .{ .ctx = &gate, .vtable = &.{ .forward = Gate.forward, .list = Gate.list } };
+    try srv.start();
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", srv.port);
+
+    const stream = try TestClient.send(alloc, addr, .{ .token = "tok", .cmd = .panes, .remote = "ws-a" });
+    defer stream.close(app_io.io());
+    gate.waitFor(1);
+
+    const Stopper = struct {
+        done: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This(), server: *ctl_server.Server) void {
+            server.stop();
+            self.done.store(true, .release);
+        }
+    };
+    var stopper: Stopper = .{};
+    const thread = try std.Thread.spawn(.{}, Stopper.run, .{ &stopper, srv });
+
+    // The worker still holds the server and its forwarder: neither may be
+    // freed under it, so stop must not return yet.
+    app_io.sleep(150 * std.time.ns_per_ms);
+    try std.testing.expect(!stopper.done.load(.acquire));
+
+    gate.release();
+    thread.join();
+    try std.testing.expect(stopper.done.load(.acquire));
+
+    // And the request it waited for was answered.
+    const reply = try TestClient.readReply(alloc, stream);
+    defer alloc.free(reply);
+    try std.testing.expectEqualStrings("{\"ok\":true,\"result\":\"from ws-a\"}\n", reply);
+}

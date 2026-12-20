@@ -32,6 +32,12 @@ const feishu_types = @import("feishu/types.zig");
 const feishu_binding = @import("feishu/binding.zig");
 const ctl_server = @import("ctl/server.zig");
 const ctl_discovery = @import("ctl/discovery.zig");
+const ctl_remote_host = @import("ctl/remote_host.zig");
+const ctl_remote_link = @import("ctl/remote_link.zig");
+const ctl_remote_wire = @import("ctl/remote_wire.zig");
+const ctl_pair_ui = @import("ctl/pair_ui.zig");
+const ctl_control_indicator = @import("ctl/control_indicator.zig");
+const i18n = @import("i18n.zig");
 const lan_stream = @import("lan_stream.zig");
 const port_forward_manager_mod = @import("port_forward/manager.zig");
 const platform_dirs = @import("platform/dirs.zig");
@@ -124,6 +130,20 @@ feishu_controller: ?*feishu.Controller = null,
 
 // Local agent terminal control API (wisptermctl). Created by startAgentControl().
 agent_control_server: ?*ctl_server.Server = null,
+
+// Links to the paired devices this instance controls (wisptermctl --remote):
+// the control server forwards to them. Created with the server; the dialer
+// is what their relay connections share and must stay where it is.
+agent_control_links: ?*ctl_remote_link.Manager = null,
+agent_control_dialer: ctl_remote_wire.Dialer = .{},
+
+// Device control through the relay (wisptermctl --remote on a paired device).
+// Created by startAgentControlRemote() whenever the relay client runs, with
+// the mode `agent-control-remote` asks for; a config reload changes the mode.
+agent_control_remote_host: ?*ctl_remote_host.Host = null,
+/// The relay address the remote host was started on, for pairing strings.
+/// Written once, before any window runs; freed at exit.
+agent_control_relay_url: ?[]u8 = null,
 
 // LAN screen stream for the phone app. Created by startLanStream().
 lan_stream_server: ?*lan_stream.Server = null,
@@ -539,15 +559,159 @@ pub fn startAgentControl(self: *App, cfg: *const Config) void {
         server.destroy();
         return;
     };
+    // Before the listener starts: the server reads its forwarder unlocked.
+    const links = self.createAgentControlLinks(cfg);
+    if (links) |manager| server.forwarder = manager.forwarder();
     server.start() catch |err| {
         std.debug.print("agent-control listener failed to start: {}\n", .{err});
         ctl_discovery.remove(self.allocator);
         server.destroy();
+        if (links) |manager| manager.destroy();
         return;
     };
     self.agent_control_server = server;
+    self.agent_control_links = links;
     AppWindow.enableAgentControl();
     std.debug.print("agent-control listening on 127.0.0.1:{d}\n", .{server.port});
+}
+
+/// The controller side of device control: what `wisptermctl --remote <device>`
+/// is forwarded through. Nothing is dialled until a request names a device, so
+/// this costs an idle thread when no device is paired. Null (and `--remote`
+/// answers "not available") if it cannot be set up.
+fn createAgentControlLinks(self: *App, cfg: *const Config) ?*ctl_remote_link.Manager {
+    var name_buf: [host_name_max]u8 = undefined;
+    self.agent_control_dialer = ctl_remote_wire.Dialer.init(self.localDeviceName(cfg, &name_buf));
+    const manager = ctl_remote_link.Manager.create(self.allocator, .{
+        .wires = self.agent_control_dialer.factory(),
+    }) catch |err| {
+        std.debug.print("agent-control: remote devices unavailable: {}\n", .{err});
+        return null;
+    };
+    manager.start() catch |err| {
+        std.debug.print("agent-control: remote devices unavailable: {}\n", .{err});
+        manager.destroy();
+        return null;
+    };
+    return manager;
+}
+
+/// Starts the device-control host: paired devices reach this WispTerm's
+/// terminals through the relay (`agent-control-remote`). Call once, after App
+/// is at its final address and after startAgentControl (see main.zig).
+///
+/// The host is created whenever the relay client runs, even with the setting
+/// off, so that changing `agent-control-remote` applies on a config reload;
+/// while it is off the host answers nothing. `remote-enabled` itself still
+/// takes a restart, as it does for the relay client.
+pub fn startAgentControlRemote(self: *App, cfg: *const Config) void {
+    const hub = self.remote_hub orelse return;
+    if (self.remote_client == null) return;
+
+    const mode = self.agentControlRemoteMode(cfg);
+    var name_buf: [host_name_max]u8 = undefined;
+    const host = ctl_remote_host.Host.create(self.allocator, hub, AppWindow.agentControl(), .{
+        .device_name = self.localDeviceName(cfg, &name_buf),
+        .mode = mode,
+        // The title bar shows who is in control; each window redraws when it
+        // sees `agentControlChangeCount` move, so the worker only wakes them.
+        .on_change = .{ .notify_fn = wakeWindows },
+    }) catch |err| {
+        std.debug.print("agent-control-remote disabled: {}\n", .{err});
+        return;
+    };
+    self.agent_control_remote_host = host;
+    if (cfg.@"remote-server-url") |url| {
+        self.agent_control_relay_url = self.allocator.dupe(u8, std.mem.trim(u8, url, " \t\r\n")) catch null;
+    }
+    if (mode != .off) {
+        // The Control answers from snapshots the UI publishes only once agent
+        // control is enabled; the loopback server need not be running.
+        AppWindow.enableAgentControl();
+        std.debug.print("agent-control-remote: accepting paired devices ({s})\n", .{@tagName(mode)});
+    }
+}
+
+fn wakeWindows(_: ?*anyopaque) void {
+    window_backend.postWakeup();
+}
+
+/// Where this instance stands as a device to be controlled, for the pairing
+/// form: the relay address, session key and name a pairing string must carry,
+/// or why there is none. What it returns stays valid while the app runs.
+pub fn agentControlHere(self: *const App) ctl_pair_ui.Here {
+    const host = self.agent_control_remote_host orelse return .{ .block = .remote_off };
+    const client = self.remote_client orelse return .{ .block = .remote_off };
+    const url = self.agent_control_relay_url orelse return .{ .block = .remote_off };
+    return .{
+        .block = if (client.hasFixedSessionKey()) null else .no_fixed_key,
+        .local = .{ .server_url = url, .session_key = client.sessionKey(), .device_name = host.deviceName() },
+        .mode = host.currentMode().access(),
+    };
+}
+
+/// The pairing file changed: a device that was removed, or paired again,
+/// loses the session it has open.
+pub fn agentControlPairingsChanged(self: *App) void {
+    if (self.agent_control_remote_host) |host| host.pairingsChanged();
+}
+
+/// The devices controlling this instance right now.
+pub fn agentControlControllers(self: *App, out: *[ctl_remote_host.max_sessions]ctl_remote_host.ControllerInfo) usize {
+    const host = self.agent_control_remote_host orelse return 0;
+    return host.controllers(out);
+}
+
+/// The title bar's "Controlled by <device>", or "" when nobody is in control.
+pub fn agentControlLabel(self: *App, buf: []u8) []const u8 {
+    var infos: [ctl_remote_host.max_sessions]ctl_remote_host.ControllerInfo = undefined;
+    const count = self.agentControlControllers(&infos);
+    return ctl_control_indicator.label(buf, infos[0..count], switch (i18n.lang()) {
+        .en => .en,
+        .zh_CN => .zh_CN,
+    });
+}
+
+/// Moves whenever `agentControlControllers` would answer differently.
+pub fn agentControlChangeCount(self: *const App) u64 {
+    const host = self.agent_control_remote_host orelse return 0;
+    return host.changeCount();
+}
+
+/// What `agent-control-remote` amounts to right now. A controller finds this
+/// device by its session key, so without a fixed one the setting cannot work
+/// and is treated as off.
+fn agentControlRemoteMode(self: *const App, cfg: *const Config) ctl_remote_host.Mode {
+    const requested: ctl_remote_host.Mode = switch (cfg.@"agent-control-remote") {
+        .off => return .off,
+        .read => .read,
+        .write => .write,
+    };
+    const client = self.remote_client orelse return .off;
+    if (!client.hasFixedSessionKey()) {
+        std.debug.print("agent-control-remote ignored: remote-session-key must be set (restart after setting it)\n", .{});
+        return .off;
+    }
+    return requested;
+}
+
+const host_name_max = if (builtin.os.tag == .windows) 256 else std.posix.HOST_NAME_MAX;
+
+/// The name a controller sees for this device: `remote-device-name`, else the
+/// machine's host name.
+fn localDeviceName(self: *const App, cfg: *const Config, buf: *[host_name_max]u8) []const u8 {
+    if (cfg.@"remote-device-name") |raw| {
+        const name = std.mem.trim(u8, raw, " \t\r\n");
+        if (name.len != 0) return name;
+    }
+    if (comptime builtin.os.tag == .windows) {
+        const name = app_io.environ().getAlloc(self.allocator, "COMPUTERNAME") catch return "WispTerm";
+        defer self.allocator.free(name);
+        if (name.len == 0 or name.len > buf.len) return "WispTerm";
+        @memcpy(buf[0..name.len], name);
+        return buf[0..name.len];
+    }
+    return std.posix.gethostname(buf) catch "WispTerm";
 }
 
 /// Starts the LAN screen stream (Bonjour `_wispterm._tcp`) when enabled. The
@@ -684,6 +848,11 @@ pub fn updateConfig(self: *App, cfg: *const Config) void {
     self.replaceOptStr(&self.remote_server_fingerprint, cfg.@"remote-server-fingerprint");
     self.replaceOptStr(&self.remote_device_name, cfg.@"remote-device-name");
     self.replaceOptStr(&self.remote_session_key, cfg.@"remote-session-key");
+    if (self.agent_control_remote_host) |host| {
+        const mode = self.agentControlRemoteMode(cfg);
+        if (mode != .off) AppWindow.enableAgentControl();
+        host.setMode(mode);
+    }
     self.replaceOptStr(&self.title, cfg.title);
     self.quake_mode = cfg.@"quake-mode";
     self.keybinds = cfg.keybinds;
@@ -1399,10 +1568,31 @@ pub fn deinit(self: *App) void {
         self.remote_client = null;
     }
 
+    // After the relay client (nothing delivers control frames any more),
+    // before the hub it is registered with.
+    if (self.agent_control_remote_host) |host| {
+        host.destroy();
+        self.agent_control_remote_host = null;
+    }
+    if (self.agent_control_relay_url) |url| {
+        self.allocator.free(url);
+        self.agent_control_relay_url = null;
+    }
+
+    // Cut short the requests waiting on a paired device, so the server's
+    // workers come back at once instead of after their own timeouts.
+    if (self.agent_control_links) |links| links.beginShutdown();
+
     if (self.agent_control_server) |server| {
         server.destroy(); // stops + joins the accept thread, frees the listener
         self.agent_control_server = null;
         ctl_discovery.remove(self.allocator);
+    }
+
+    // After the server: none of its workers is inside a link any more.
+    if (self.agent_control_links) |links| {
+        links.destroy();
+        self.agent_control_links = null;
     }
 
     if (self.lan_stream_server) |server| {

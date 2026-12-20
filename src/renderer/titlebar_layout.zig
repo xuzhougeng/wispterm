@@ -20,6 +20,64 @@ pub fn titleStatusLayout(x: f32, available_width: f32, status_width: f32, gap: f
     };
 }
 
+pub const StatusSplit = struct {
+    first_width: f32,
+    second_x: f32,
+    second_width: f32,
+};
+
+/// Two status texts side by side in the space `titleStatusLayout` gave, the
+/// first one first: when there is not room for both, the second gives way.
+pub fn statusSplit(status_x: f32, status_width: f32, first_width: f32, second_width: f32, gap: f32) StatusSplit {
+    const available = @max(0, status_width);
+    const first = @min(available, @max(0, first_width));
+    const used = if (first > 0) first + gap else 0;
+    return .{
+        .first_width = first,
+        .second_x = status_x + @min(available, used),
+        .second_width = @min(@max(0, second_width), @max(0, available - used)),
+    };
+}
+
+/// The width two status texts need together.
+pub fn statusPairWidth(first_width: f32, second_width: f32, gap: f32) f32 {
+    const first = @max(0, first_width);
+    const second = @max(0, second_width);
+    return first + second + (if (first > 0 and second > 0) gap else 0);
+}
+
+test "two status texts share the status space; the first keeps its room when it is short" {
+    // Room for both.
+    try std.testing.expectEqual(@as(f32, 212), statusPairWidth(150, 50, 12));
+    const both = statusSplit(500, 212, 150, 50, 12);
+    try std.testing.expectEqual(@as(f32, 150), both.first_width);
+    try std.testing.expectEqual(@as(f32, 662), both.second_x);
+    try std.testing.expectEqual(@as(f32, 50), both.second_width);
+
+    // Only one of them: no gap is charged for the other.
+    try std.testing.expectEqual(@as(f32, 50), statusPairWidth(0, 50, 12));
+    try std.testing.expectEqual(@as(f32, 150), statusPairWidth(150, 0, 12));
+    const only_second = statusSplit(500, 50, 0, 50, 12);
+    try std.testing.expectEqual(@as(f32, 0), only_second.first_width);
+    try std.testing.expectEqual(@as(f32, 500), only_second.second_x);
+    try std.testing.expectEqual(@as(f32, 50), only_second.second_width);
+
+    // Squeezed: the second shrinks, then goes; the first is cut last.
+    const tight = statusSplit(500, 180, 150, 50, 12);
+    try std.testing.expectEqual(@as(f32, 150), tight.first_width);
+    try std.testing.expectEqual(@as(f32, 18), tight.second_width);
+    const tighter = statusSplit(500, 155, 150, 50, 12);
+    try std.testing.expectEqual(@as(f32, 150), tighter.first_width);
+    try std.testing.expectEqual(@as(f32, 0), tighter.second_width);
+    try std.testing.expect(tighter.second_x <= 500 + 155);
+    const cut = statusSplit(500, 90, 150, 50, 12);
+    try std.testing.expectEqual(@as(f32, 90), cut.first_width);
+    try std.testing.expectEqual(@as(f32, 0), cut.second_width);
+    const none = statusSplit(500, 0, 150, 50, 12);
+    try std.testing.expectEqual(@as(f32, 0), none.first_width);
+    try std.testing.expectEqual(@as(f32, 0), none.second_width);
+}
+
 test "title status fits its allocated space at narrow and wide sizes" {
     for ([_]f32{ 0, 20, 100, 1000 }) |width| {
         const layout = titleStatusLayout(46, width, 130, 12);
