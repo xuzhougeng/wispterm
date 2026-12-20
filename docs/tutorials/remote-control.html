@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>在笔记本上操作工作站的终端 — WispTerm 教程</title>
+  <meta name="description" content="WispTerm 1.50 远程控制教程：配对两台电脑，用 wisptermctl --remote 在工作站上跑测试、取退出码、读输出，再让副驾远程修好一个失败的测试。">
+  <meta property="og:title" content="在笔记本上操作工作站的终端">
+  <meta property="og:description" content="配对两台电脑，远程跑测试、读输出，再让副驾接手。附实机截图。">
+  <meta property="og:image" content="../assets/tutorials/remote-control/06-workstation-tests.jpg">
+  <meta property="og:type" content="article">
+  <meta name="theme-color" content="#1b1e28">
+  <link rel="icon" href="../assets/favicon.ico">
+  <script src="../theme.js?v=2"></script>
+  <link rel="stylesheet" href="../style.css?v=11">
+  <link rel="stylesheet" href="../tutorial.css?v=3">
+  <link rel="stylesheet" href="tutorials.css?v=1">
+</head>
+<body class="tutorial-page">
+  <a class="skip-link" href="#guide-content">跳到教程正文</a>
+  <header class="site-header">
+    <div class="container nav">
+      <a class="brand" href="../zh.html"><img src="../assets/wispterm.png" alt="" width="28" height="28"><span>WispTerm</span></a>
+      <nav class="nav-links" aria-label="网站导航">
+        <button class="theme-toggle" type="button" data-theme-toggle hidden>Theme</button>
+        <a href="../zh.html">首页</a>
+        <a class="tutorial-link active-link" href="./">教程</a>
+        <a href="../ai.zh.html">AI</a>
+        <a href="../use-cases.zh.html">案例</a>
+        <a href="../themes.html">主题</a>
+        <a class="github" href="https://github.com/xuzhougeng/wispterm">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container guide-layout">
+    <aside class="guide-sidebar" aria-label="本文目录">
+      <p class="guide-nav-title">本文目录</p>
+      <nav aria-label="章节导航">
+        <a href="#prepare"><span>0</span>准备</a>
+        <a href="#host"><span>1</span>设置工作站</a>
+        <a href="#pair"><span>2</span>配对两台电脑</a>
+        <a href="#run"><span>3</span>远程跑一次测试</a>
+        <a href="#copilot"><span>4</span>交给副驾</a>
+        <a href="#revoke"><span>5</span>收紧和收回权限</a>
+        <a href="#review"><span>6</span>回顾与排错</a>
+      </nav>
+      <a class="guide-download" href="./">全部教程 <span aria-hidden="true">→</span></a>
+    </aside>
+
+    <main id="guide-content" class="guide-content">
+      <header class="guide-intro">
+        <p class="crumbs"><a href="./">教程</a> / v1.50 新功能</p>
+        <h1>在笔记本上操作工作站的终端</h1>
+        <p class="guide-lead">代码、数据和测试环境都在工作站上，你手边只有笔记本。WispTerm 1.50 可以把两台电脑配成一对，之后在笔记本上敲命令，就能让工作站开面板、跑测试、把输出读回来。AI 也能用同样的命令。</p>
+        <dl class="tut-facts">
+          <div><dt>做什么</dt><dd>远程跑一个会失败的测试，读到原因，让副驾改好并重跑，最后收回权限。</dd></div>
+          <div><dt>需要</dt><dd>两台电脑都装 WispTerm 1.50 或更新版本，以及一个自己部署的 WispTerm Remote 中继。第 4 步还需要配好模型的副驾。</dd></div>
+          <div><dt>用时</dt><dd>中继已经能用的话，约 15 分钟。</dd></div>
+        </dl>
+      </header>
+
+      <section id="prepare" class="guide-section">
+        <h2>准备</h2>
+        <p>文中把被控制的电脑叫<strong>工作站</strong>，把你手边的电脑叫<strong>笔记本</strong>。它们都主动连到中继，所以哪一台都不用开放端口。</p>
+        <ol class="guide-steps">
+          <li><strong>中继。</strong>可以部署在 Cloudflare，也可以用 Docker 放在自己的服务器上，步骤见 <a href="https://github.com/xuzhougeng/wispterm/blob/main/remote/README.md">中继部署说明</a>。以前部署过的，要用 1.50 的代码重新部署，旧版中继不支持这个功能。</li>
+          <li><strong>wisptermctl。</strong>在笔记本上从 <a href="https://github.com/xuzhougeng/wispterm/releases/latest">发布页</a>下载 <code>wisptermctl</code> 压缩包，取出对应系统的那一个文件，放进 <code>PATH</code> 里的目录。它不随安装包附带。</li>
+        </ol>
+        <div class="guide-note"><strong>先想清楚再配对。</strong>拿到「可写」权限的设备，能在工作站上启动程序，也能往任何已打开的终端里输入，包括已经登录到其他服务器的终端。只配对你自己的、信得过的电脑。</div>
+      </section>
+
+      <section id="host" class="guide-section">
+        <p class="guide-number">第 1 步</p>
+        <h2>设置工作站</h2>
+        <p class="tut-who">在工作站上</p>
+        <p>打开<strong>设置 → 常规 → 原始配置文件</strong>，加入这四行，把中继地址换成你自己的：</p>
+        <pre><code>remote-enabled = true
+remote-server-url = https://remote.example.com
+remote-session-key = Workstation
+agent-control-remote = write</code></pre>
+        <p><code>remote-session-key</code> 必须填一个固定值，留空时每次启动都会变，没法配对。示例用了好认的名字；中继在公网上时，请换成别人猜不到的一串。<code>agent-control-remote</code> 默认是 <code>off</code>，只想让对方查看就写 <code>read</code>。</p>
+        <p>保存后重启 WispTerm，回到<strong>设置 → 远程</strong>核对。</p>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/01-settings-remote.jpg"><img src="../assets/tutorials/remote-control/01-settings-remote.jpg" width="1572" height="832" alt="设置的远程页面，启用远程访问已打开，列出中继服务器地址、设备名称、会话密钥，最下面是已配对的 laptop"></a><figcaption>图 1　设置 → 远程。这张图是配对之后拍的，所以最下面已经有一台 laptop。演示的中继跑在本机，地址是 127.0.0.1。</figcaption></figure>
+        <p class="guide-result"><strong>看到什么算成功：</strong>窗口右下角出现绿色的 <code>Remote connected</code>。</p>
+      </section>
+
+      <section id="pair" class="guide-section">
+        <p class="guide-number">第 2 步</p>
+        <h2>配对两台电脑</h2>
+        <h3>在工作站上生成配对码</h3>
+        <p>按 <kbd>Ctrl+Shift+P</kbd>（macOS：<kbd>Cmd+Shift+P</kbd>）打开命令中心，输入「配对」，选<strong>配对控制设备</strong>。</p>
+        <figure class="guide-shot tut-dialog"><a href="../assets/tutorials/remote-control/02-find-pair.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/02-find-pair.jpg" width="732" height="250" alt="命令中心里搜索配对，列出配对控制设备和添加远程设备"></a><figcaption>图 2　两个入口都能搜到。工作站选上面那个，笔记本稍后选下面那个。</figcaption></figure>
+        <p>给对方起个名字，这里填 <code>laptop</code>。把<strong>权限</strong>切到<strong>可写</strong>，再选<strong>生成配对码</strong>。</p>
+        <figure class="guide-shot tut-dialog"><a href="../assets/tutorials/remote-control/03-pair-write.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/03-pair-write.jpg" width="732" height="380" alt="配对控制设备窗口，对方设备名称为 laptop，权限为可写"></a><figcaption>图 3　选「可写」时，窗口会说明对方能做什么。用左右方向键切换权限。</figcaption></figure>
+        <figure class="guide-shot tut-dialog"><a href="../assets/tutorials/remote-control/04-pair-code.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/04-pair-code.jpg" width="892" height="340" alt="配对码窗口，提示配对码等同于密码，只显示这一次"></a><figcaption>图 4　配对码只显示这一次。图里是本机演示用的码，拍完已经删除配对。</figcaption></figure>
+        <p>选<strong>复制配对码</strong>，用你信得过的方式带到笔记本上，比如密码管理器。谁拿到这个码，谁就能控制这台工作站，所以不要发到群里。</p>
+
+        <h3>在笔记本上添加工作站</h3>
+        <p>笔记本的配置文件只需要一行，保存后重启。中继信息在配对码里，不用再填：</p>
+        <pre><code>agent-control-enabled = true</code></pre>
+        <p>打开命令中心，选<strong>添加远程设备</strong>，粘贴配对码。<strong>在本机的名称</strong>是以后命令里要写的名字，取短一点，这里用 <code>ws</code>。</p>
+        <figure class="guide-shot tut-dialog"><a href="../assets/tutorials/remote-control/05-add-device.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/05-add-device.jpg" width="772" height="380" alt="添加远程设备窗口，识别出设备 Workstation，配对码显示为已粘贴 165 个字符，在本机的名称为 ws"></a><figcaption>图 5　粘贴后先核对第一行的设备名和中继地址，再选「添加设备」。</figcaption></figure>
+      </section>
+
+      <section id="run" class="guide-section">
+        <p class="guide-number">第 3 步</p>
+        <h2>远程跑一次测试</h2>
+        <p class="tut-who">在笔记本上</p>
+        <p>演示用的项目叫 <code>orders-api</code>，只有一个算价格的文件和三个测试，其中一个会失败。工作站的终端已经停在项目目录里。你可以换成自己项目的测试命令。</p>
+        <ol class="guide-steps">
+          <li>看看有哪些配对设备，再列出工作站的面板：
+            <pre><code>wisptermctl remotes
+wisptermctl --remote ws panes</code></pre>
+            刚添加时状态是 <code>idle</code>，发过一条命令就会变成 <code>connected</code>。</li>
+          <li>在工作站当前面板的下方开一个新面板跑测试，并给它起名 <code>tests</code>：
+            <pre><code>wisptermctl --remote ws run --label tests --split below -- python3 -m unittest -v</code></pre></li>
+          <li>等它跑完。这条命令会把测试的退出码带回来：
+            <pre><code>wisptermctl --remote ws wait tests</code></pre></li>
+          <li>读输出，不用走到工作站前面：
+            <pre><code>wisptermctl --remote ws get-text -t tests</code></pre></li>
+        </ol>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/07-laptop-result.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/07-laptop-result.jpg" width="1572" height="832" alt="笔记本终端，依次执行 remotes、run、wait 和 get-text，退出码为 1，输出显示 85 不等于 84"></a><figcaption>图 6　笔记本这边。退出码是 1，三个测试里有一个失败：期望 84，得到 85。图中加了 <code>echo</code> 显示退出码，并用 <code>grep</code> 去掉空行。</figcaption></figure>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/06-workstation-tests.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/06-workstation-tests.jpg" width="1572" height="832" alt="工作站窗口，下方多出一个面板显示测试失败，右上角写着被 laptop 远程控制"></a><figcaption>图 7　同一时刻的工作站。下方多了一个面板，右上角一直写着「被 laptop 远程控制」。</figcaption></figure>
+        <p>图 6 中间那行 <code>[WispTerm] Process exited with code 1</code> 插在了测试输出当中。程序退出的提示比最后几行输出先显示，我们实测时就是这样。判断结果请看 <code>wait</code> 的退出码和末尾的统计。</p>
+      </section>
+
+      <section id="copilot" class="guide-section">
+        <p class="guide-number">第 4 步</p>
+        <h2>把修复交给副驾</h2>
+        <p class="tut-who">在笔记本上</p>
+        <p>副驾也能运行 <code>wisptermctl</code>。新建一个副驾对话，权限保持 <strong>Ask</strong>，让它每一步都先问你，然后说清楚在哪台机器、看哪个面板、只许改哪个文件：</p>
+        <div class="guide-example">用 wisptermctl --remote ws 操作我的工作站。那边有个名叫 tests 的面板，测试刚失败。请读它的输出，查明原因，只改 ~/orders-api/pricing.py，再在工作站上重跑一次测试，告诉我退出码。</div>
+        <p>演示用的模型是 <code>deepseek/deepseek-flash</code>，通过 Magpie 接入。它先看了两遍 <code>wisptermctl --help</code>，再列出面板、读失败输出、打印两个源文件，然后提出修改。</p>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/08-approve-fix.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/08-approve-fix.jpg" width="1572" height="832" alt="副驾请求运行一条 send-text 命令，用 sed 修改 pricing.py，等待允许或拒绝"></a><figcaption>图 8　会改文件的这一步，值得多看一眼。确认框里的命令太长会截断，完整内容在它上方的工具调用里。按 Enter 或 Y 允许，按 Esc 或 N 拒绝。</figcaption></figure>
+        <div class="guide-note"><strong>确认框写的是「本地命令」，改动却发生在工作站上。</strong>只要命令里有 <code>--remote ws</code>，就按「在工作站上执行」来审。</div>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/09-copilot-done.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/09-copilot-done.jpg" width="1572" height="832" alt="副驾回答：折扣被当成金额直接相减，改为按百分比计算，三个测试全部通过，退出码 0"></a><figcaption>图 9　一共 11 步，含等待确认的时间用了 154.5 秒。原因是 20% 的折扣被当成了直接减 20。</figcaption></figure>
+        <p>别只听它说。到工作站上看一眼，或者自己再跑一次第 3 步：</p>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/10-workstation-fixed.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/10-workstation-fixed.jpg" width="1572" height="832" alt="工作站上方面板显示三个测试都是 ok，EXIT_CODE=0；下方仍是之前失败的输出"></a><figcaption>图 10　它在上方的面板里重跑了测试，三个都通过，退出码 0。下方是第一次失败留下的输出。</figcaption></figure>
+      </section>
+
+      <section id="revoke" class="guide-section">
+        <p class="guide-number">第 5 步</p>
+        <h2>收紧和收回权限</h2>
+        <p class="tut-who">在工作站上</p>
+        <h3>临时改成只读</h3>
+        <p>把配置里的 <code>agent-control-remote</code> 改成 <code>read</code> 并保存，不用重启。对方的实际权限取这一项和配对权限中较低的那个。</p>
+        <figure class="guide-shot"><a href="../assets/tutorials/remote-control/11-read-only.jpg"><img loading="lazy" src="../assets/tutorials/remote-control/11-read-only.jpg" width="1572" height="832" alt="工作站标题栏变为被 laptop 远程控制（只读）"></a><figcaption>图 11　标题栏马上变成「被 laptop 远程控制（只读）」。</figcaption></figure>
+        <p>这时在笔记本上还能读输出，再想输入就会被拒绝：</p>
+        <pre><code>wisptermctl: forbidden: remote access is read-only</code></pre>
+        <p>实测时，笔记本上的 <code>wisptermctl remotes</code> 仍然显示 <code>write</code>。要看当前的实际权限，以工作站的标题栏为准。</p>
+        <div class="guide-table"><table>
+          <thead><tr><th scope="col">权限</th><th scope="col">能做什么</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">只读 <code>read</code></th><td>列出面板、读输出、查看智能体状态、等待命令结束</td></tr>
+            <tr><th scope="row">可写 <code>write</code></th><td>以上全部，再加上输入文字和按键、给智能体发消息、开面板运行命令、给面板改名</td></tr>
+          </tbody>
+        </table></div>
+
+        <h3>查看做过什么</h3>
+        <p>配置目录下的 <code>agent-control-remote.log</code> 记着每次连接和每个会改动东西的命令。输入的内容不会写进去，只记长度：</p>
+        <pre><code>{"time":"2026-12-20T09:12:12Z","device":"laptop","event":"session","access":"write"}
+{"time":"2026-12-20T09:12:24Z","device":"laptop","event":"run","bytes":22,"result":"ok"}
+{"time":"2026-12-20T09:14:55Z","device":"laptop","event":"send-text","surface":"0000000000000001","bytes":147,"result":"ok"}
+{"time":"2026-12-20T09:16:01Z","device":"laptop","event":"send-text","surface":"0000000000000001","bytes":8,"result":"denied"}</code></pre>
+        <p>第三行就是副驾改文件的那一步，最后一行是改成只读后被拒绝的输入。</p>
+
+        <h3>删除配对</h3>
+        <p>打开<strong>设置 → 远程</strong>，选中最下面的 <code>laptop</code>，按两次 <kbd>Enter</kbd>。连接会立刻断开，标题栏的提示消失，笔记本再发命令会报错。换电脑或怀疑配对码泄露时，就这样处理，再重新配对。</p>
+      </section>
+
+      <section id="review" class="guide-section">
+        <p class="guide-number">第 6 步</p>
+        <h2>回顾与排错</h2>
+        <ul class="tut-check">
+          <li>工作站显示 <code>Remote connected</code>，笔记本连上后标题栏写着谁在控制。</li>
+          <li><code>run</code> 开面板，<code>wait</code> 拿退出码，<code>get-text</code> 读输出，三条命令能跑完一个来回。</li>
+          <li>副驾的每条命令都看过目标机器和内容再允许。</li>
+          <li>知道怎么改成只读、怎么看记录、怎么删除配对。</li>
+        </ul>
+        <p><strong>练习：</strong>重新配对一次，这回选只读。试试哪些命令还能用，再对照上面的权限表。</p>
+        <details class="guide-detail"><summary>命令超时或连接断了，它执行了没有？</summary><p>都有可能。超时的退出码是 2，连接中断是 1，WispTerm 不会自动重发。先用 <code>panes</code> 和 <code>get-text</code> 看看工作站上的情况，再决定要不要再来一次。</p></details>
+        <details class="guide-detail"><summary>中继能看到我的命令和输出吗？</summary><p>请求和回复用只有这两台电脑持有的密钥加密，中继读不到内容，也伪造不了命令。</p></details>
+        <details class="guide-detail"><summary>笔记本是 Windows，工作站是 Linux 或 macOS，能用吗？</summary><p>可以配对，但 <code>run</code> 和 <code>spawn</code> 会按笔记本系统的规则处理引号。参数尽量写简单，复杂的命令先在工作站上存成脚本，再远程运行脚本。</p></details>
+        <details class="guide-detail"><summary>笔记本没有开 WispTerm，命令能用吗？</summary><p>不能。<code>wisptermctl</code> 通过笔记本上正在运行的 WispTerm 连接工作站，两边都要开着。</p></details>
+        <div class="guide-next"><h3>制作信息</h3><p>WispTerm 1.50.0，macOS，2026 年 12 月 20 日实际操作并截图。为了不暴露真实环境，「工作站」和「笔记本」是同一台 Mac 上两份独立运行的 WispTerm，通过本机中继连接；两台真实电脑之间和 Windows 上目前只有自动测试。图 2 至图 5 裁掉了四周空白，没有其他修改。遇到问题请<a href="https://github.com/xuzhougeng/wispterm/issues">告诉我们</a>。</p><p>完整命令见 <a href="https://github.com/xuzhougeng/wispterm/blob/main/docs/agent-control.md#control-another-device">wisptermctl 说明（英文）</a>。</p><a href="./">← 回到全部教程</a></div>
+      </section>
+    </main>
+  </div>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><img src="../assets/wispterm.png" alt="" width="20" height="20"><span>WispTerm · MIT 协议</span></div>
+      <div class="footer-links"><a href="../zh.html">首页</a><a href="./">全部教程</a><a href="https://github.com/xuzhougeng/wispterm/issues">问题反馈</a><a href="#guide-content">回到顶部 ↑</a></div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WispTerm 教程 — 从一件具体的事开始</title>
+  <meta name="description" content="WispTerm 中文教程目录：远程控制另一台电脑的终端、连接服务器、分屏与预览、配置 AI 和副驾。每篇讲完一件能自己验证的事。">
+  <meta property="og:title" content="WispTerm 教程">
+  <meta property="og:description" content="从一件具体的事开始，每篇都有步骤和验证方法。">
+  <meta property="og:image" content="../assets/tutorials/remote-control/06-workstation-tests.jpg">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#1b1e28">
+  <link rel="icon" href="../assets/favicon.ico">
+  <script src="../theme.js?v=2"></script>
+  <link rel="stylesheet" href="../style.css?v=11">
+  <link rel="stylesheet" href="../tutorial.css?v=3">
+  <link rel="stylesheet" href="tutorials.css?v=1">
+</head>
+<body class="tutorial-page">
+  <a class="skip-link" href="#tutorials">跳到教程列表</a>
+  <header class="site-header">
+    <div class="container nav">
+      <a class="brand" href="../zh.html"><img src="../assets/wispterm.png" alt="" width="28" height="28"><span>WispTerm</span></a>
+      <nav class="nav-links" aria-label="网站导航">
+        <button class="theme-toggle" type="button" data-theme-toggle hidden>Theme</button>
+        <a href="../zh.html">首页</a>
+        <a class="tutorial-link active-link" href="./" aria-current="page">教程</a>
+        <a href="../ai.zh.html">AI</a>
+        <a href="../use-cases.zh.html">案例</a>
+        <a href="../themes.html">主题</a>
+        <a class="github" href="https://github.com/xuzhougeng/wispterm">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="tutorials" class="container">
+    <header class="hub-intro">
+      <h1>从一件具体的事开始</h1>
+      <p>每篇教程只做一件事，写清要准备什么、按什么顺序做、看到什么算成功。照着做一遍，再换成你自己的项目。</p>
+      <dl class="hub-guide">
+        <div><dt>第一次用</dt><dd>从 <a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/01-first-look">E01</a> 开始，只要一台电脑，不用会命令行。</dd></div>
+        <div><dt>想查某个功能</dt><dd>看<a href="../tutorial.zh.html">使用手册</a>，按功能讲清 AI 配置、SSH、记忆、端口转发和文件预览。</dd></div>
+        <div><dt>想用 AI</dt><dd>先按 <a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/07-setup-ai">E07</a> 配好一个模型。没标「已配好的 AI」的教程都不需要它。</dd></div>
+      </dl>
+    </header>
+
+    <section class="hub-feature" data-feature aria-labelledby="feature-title">
+      <div>
+        <span class="hub-tag">v1.50 新功能</span>
+        <h2 id="feature-title"><a href="remote-control.html">在笔记本上操作工作站的终端</a></h2>
+        <p>配对两台电脑，远程开面板、跑测试、读输出，再让副驾把失败的测试修好。最后收紧权限、查看记录、删除配对。</p>
+        <p>需要：两台电脑、自己的中继。约 15 分钟。</p>
+        <a class="cta primary small" href="remote-control.html">开始阅读</a>
+      </div>
+      <a href="remote-control.html" tabindex="-1" aria-hidden="true"><img src="../assets/tutorials/remote-control/06-workstation-tests.jpg" width="1572" height="832" alt=""></a>
+    </section>
+
+    <div class="hub-tools" data-tools hidden>
+      <input class="hub-search" type="search" data-search placeholder="搜索：分屏、服务器、报错…" aria-label="搜索教程">
+      <div class="hub-filters" role="group" aria-label="按主题筛选">
+          <button type="button" data-filter="all" aria-pressed="true">全部 22</button>
+          <button type="button" data-filter="start" aria-pressed="false">上手与习惯 4</button>
+          <button type="button" data-filter="panel" aria-pressed="false">面板与布局 4</button>
+          <button type="button" data-filter="server" aria-pressed="false">服务器 4</button>
+          <button type="button" data-filter="ai" aria-pressed="false">AI 与智能体 9</button>
+          <button type="button" data-filter="remote" aria-pressed="false">多台电脑 1</button>
+      </div>
+      <p class="hub-count" data-count role="status"></p>
+    </div>
+
+      <section class="hub-group" aria-labelledby="g-new">
+        <h2 id="g-new">多台电脑</h2>
+        <p>让一台电脑上的命令或 AI，操作另一台电脑上的终端。</p>
+        <ol class="hub-list">
+          <li class="hub-item" data-tag="remote">
+            <span class="hub-no">P01</span>
+            <div><h3><a href="remote-control.html">在笔记本上操作工作站的终端</a></h3><p>配对、远程跑测试、取退出码、让副驾接手修复，再收回权限。</p></div>
+            <div class="hub-meta"><span>需要：两台电脑、中继，AI 可选</span><span><a href="remote-control.html" aria-label="P01 图文">图文</a> · 约 15 分钟</span></div>
+          </li>
+        </ol>
+      </section>
+      <section class="hub-group" aria-labelledby="g-basics">
+        <h2 id="g-basics">入门：终端、服务器和文件</h2>
+        <p>不需要 AI。以生物信息学的数据为例，步骤对别的工作同样适用。</p>
+        <ol class="hub-list">
+          <li class="hub-item" data-tag="start">
+            <span class="hub-no">E01</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/01-first-look">从安装到点开第一张火山图</a></h3><p>第一次打开终端不知道从哪下手。装好软件，认识三个入口，点一下文件路径就看到图和表格。</p></div>
+            <div class="hub-meta"><span>需要：一台电脑</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/01-first-look" aria-label="E01 图文">图文</a> · <a href="https://www.bilibili.com/video/BV18sUAzYEJt/" aria-label="E01 视频，05:25">视频 05:25</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="server">
+            <span class="hub-no">E02</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/02-connect-server">第一次连实验室服务器，怎么知道连对了</a></h3><p>主机、端口、密钥分不清。把服务器存成一条配置，以后选中按回车就能登录。</p></div>
+            <div class="hub-meta"><span>需要：服务器账号</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/02-connect-server" aria-label="E02 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1iZUNzUEMZ/" aria-label="E02 视频，05:13">视频 05:13</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="server">
+            <span class="hub-no">E03</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/03-transfer-files">服务器上的图怎么预览、下载和回传</a></h3><p>不用先下载再打开。直接在服务器上看图片、PDF 和表格，点一下下载，选个文件夹上传。</p></div>
+            <div class="hub-meta"><span>需要：服务器账号</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/03-transfer-files" aria-label="E03 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1LZUNzUEEX/" aria-label="E03 视频，05:14">视频 05:14</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="server">
+            <span class="hub-no">E04</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/04-keep-running">用 tmux 验证断线后任务还在跑</a></h3><p>笔记本断网了，远程任务还在不在？亲手断一次，再接回来，用时间戳核对进度。</p></div>
+            <div class="hub-meta"><span>需要：服务器账号、tmux</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/04-keep-running" aria-label="E04 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1joUNzJEG3/" aria-label="E04 视频，05:17">视频 05:17</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="panel">
+            <span class="hub-no">E05</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/05-workbench">把脚本、结果和进度摆在同一屏</a></h3><p>在一个标签页里分屏，摆好三个面板，把布局存下来，下次一键恢复。</p></div>
+            <div class="hub-meta"><span>需要：演示项目</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/05-workbench" aria-label="E05 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1joUNzJEwY/" aria-label="E05 视频，05:18">视频 05:18</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="server">
+            <span class="hub-no">E06</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/06-jupyter-forward">本机打开远程 JupyterLab</a></h3><p>Jupyter 跑在服务器上，本机浏览器打不开。点一下它打印的地址，或建一条固定的转发规则。</p></div>
+            <div class="hub-meta"><span>需要：服务器账号、JupyterLab</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s1-basics/06-jupyter-forward" aria-label="E06 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1joUNzJEUg/" aria-label="E06 视频，05:22">视频 05:22</a></span></div>
+          </li>
+        </ol>
+      </section>
+      <section class="hub-group" aria-labelledby="g-ai">
+        <h2 id="g-ai">入门：让 AI 帮忙</h2>
+        <p>先配好一个模型，再从问一个报错开始。</p>
+        <ol class="hub-list">
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">E07</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/07-setup-ai">配好终端 AI，发出第一个问题</a></h3><p>弄清 API、Base URL 和模型 ID，配好一个模型，打开副驾问出第一句。</p></div>
+            <div class="hub-meta"><span>需要：模型 API Key</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/07-setup-ai" aria-label="E07 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1ioUNzJEhe/" aria-label="E07 视频，05:22">视频 05:22</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">E08</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/08-ask-copilot">看不懂 R 报错？选中两行问副驾</a></h3><p>在终端里选中报错，一步发给 AI，让它结合上下文解释原因。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/08-ask-copilot" aria-label="E08 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1VcUKz2EoF/" aria-label="E08 视频，05:21">视频 05:21</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">E09</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/09-agent-qc">让 Agent 统计样本，先审再写</a></h3><p>一句话交代任务，看懂它每一步要做什么，该允许的允许，该拒绝的拒绝。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI、演示项目</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/09-agent-qc" aria-label="E09 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1ecUKz2EkV/" aria-label="E09 视频，05:20">视频 05:20</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">E10</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/10-history-memory">找回对话，让 AI 记住项目约定</a></h3><p>不想每次重新交代项目背景。用记忆中心保存约定，用对话中心接着上周的对话做。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/10-history-memory" aria-label="E10 图文">图文</a> · <a href="https://www.bilibili.com/video/BV15cUKzmEaF/" aria-label="E10 视频，05:15">视频 05:15</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">E11</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/11-distill-skill">把做过的流程存成可复用的技能</a></h3><p>同样的分析换一批样本，不用从头说起。把一次成功的对话整理成技能。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/11-distill-skill" aria-label="E11 图文">图文</a> · <a href="https://www.bilibili.com/video/BV1VcUKz1EQj/" aria-label="E11 视频，05:21">视频 05:21</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">E12</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/12-pubmed">用 PubMed 核对论文编号</a></h3><p>一句话检索 PubMed，拿到带编号的文献清单，再自己核对原文。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/s2-ai/12-pubmed" aria-label="E12 图文">图文</a> · <a href="https://www.bilibili.com/video/BV15cUKz2EVB/" aria-label="E12 视频，05:26">视频 05:26</a></span></div>
+          </li>
+        </ol>
+      </section>
+      <section class="hub-group" aria-labelledby="g-tips">
+        <h2 id="g-tips">实用技巧</h2>
+        <p>日常开发和办公都用得上，不需要生信背景。以视频为主，配有练习步骤。</p>
+        <ol class="hub-list">
+          <li class="hub-item" data-tag="start">
+            <span class="hub-no">T01</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/01-quick-terminal">写到一半怎么随手调出终端</a></h3><p>边写文档边查版本。用下拉终端保留刚才的输出，用命令中心找平时记不住的操作。</p></div>
+            <div class="hub-meta"><span>需要：本地终端</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/01-quick-terminal" aria-label="T01 练习">练习</a> · <a href="https://www.bilibili.com/video/BV179UNzHEB4/" aria-label="T01 视频，05:29">视频 05:29</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="panel">
+            <span class="hub-no">T02</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/02-undo-close">关错分屏，撤销能找回什么</a></h3><p>亲手关掉两个分屏，看布局、目录和旧输出分别能不能回来，再把常用布局存成工作区。</p></div>
+            <div class="hub-meta"><span>需要：本地终端</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/02-undo-close" aria-label="T02 练习">练习</a> · <a href="https://www.bilibili.com/video/BV179UNzHE8j/" aria-label="T02 视频，05:20">视频 05:20</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="panel">
+            <span class="hub-no">T03</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/03-preview">不用来回切窗口，对照说明和两张表</a></h3><p>用一份周报和两张表试出预览规则，再用系统应用打开原文件。</p></div>
+            <div class="hub-meta"><span>需要：本地终端</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/03-preview" aria-label="T03 练习">练习</a> · <a href="https://www.bilibili.com/video/BV1B9UNzHETA/" aria-label="T03 视频，05:32">视频 05:32</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">T04</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/04-sessions">开了好几个 Codex，怎么找到昨天那一条</a></h3><p>分清正在运行的智能体、编程助手的历史和自带副驾，预览确认后再决定导出还是继续。</p></div>
+            <div class="hub-meta"><span>需要：Codex 或 Claude Code</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/04-sessions" aria-label="T04 练习">练习</a> · <a href="https://www.bilibili.com/video/BV1E9UNzHEV6/" aria-label="T04 视频，05:35">视频 05:35</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">T05</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/05-handoff">用副驾整理交接记录，导出前先挑错</a></h3><p>框选可以分享的内容，让副驾只整理文字，再核对数字、待办和导出范围。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/05-handoff" aria-label="T05 练习">练习</a> · <a href="https://www.bilibili.com/video/BV179UNzHE5y/" aria-label="T05 视频，05:29">视频 05:29</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="panel">
+            <span class="hub-no">T06</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/06-tabs">终端开了一排，怎样把日志换到大窗</a></h3><p>给标签起名、排序，把挤在分屏小格里的日志换到大格，弄清移动的是标签、面板还是焦点。</p></div>
+            <div class="hub-meta"><span>需要：本地终端</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/06-tabs" aria-label="T06 练习">练习</a> · <a href="https://www.bilibili.com/video/BV13KUKzVEaW/" aria-label="T06 视频，06:04">视频 06:04</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="start">
+            <span class="hub-no">T07</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/07-snippets">常用命令存一次，为什么有时会自己运行</a></h3><p>做一个能搜索的命令片段，对比「插入文字」和「直接执行」的区别。</p></div>
+            <div class="hub-meta"><span>需要：本地终端</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/07-snippets" aria-label="T07 练习">练习</a> · <a href="https://www.bilibili.com/video/BV1teUNzNE3N/" aria-label="T07 视频，05:41">视频 05:41</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="start">
+            <span class="hub-no">T08</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/08-keybind">给侧栏换个快捷键，原来的按键还管用吗</a></h3><p>改一行配置换快捷键，看按键冲突时谁会保留，再还原。</p></div>
+            <div class="hub-meta"><span>需要：本地终端</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/08-keybind" aria-label="T08 练习">练习</a> · <a href="https://www.bilibili.com/video/BV14eUNzNEvN/" aria-label="T08 视频，05:49">视频 05:49</a></span></div>
+          </li>
+          <li class="hub-item" data-tag="ai">
+            <span class="hub-no">T09</span>
+            <div><h3><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/09-schedule">让副驾定时出题，怎么只问两次就停</a></h3><p>读懂任务编号和剩余次数，学会提前取消，分清间隔、每天和指定日期三种安排。</p></div>
+            <div class="hub-meta"><span>需要：已配好的 AI</span><span><a href="https://github.com/xuzhougeng/wispterm/tree/main/tutorials/tips/09-schedule" aria-label="T09 练习">练习</a> · <a href="https://www.bilibili.com/video/BV1taUNziEZF/" aria-label="T09 视频，05:50">视频 05:50</a></span></div>
+          </li>
+        </ol>
+      </section>
+    <p class="hub-empty" data-empty hidden>没有找到相关教程。换个词试试，或者查<a href="../tutorial.zh.html">使用手册</a>。</p>
+    <p class="hub-end">喜欢连着看视频，可以打开 B 站合集：<a href="https://space.bilibili.com/249108235/lists/9810425?type=season">生信入门</a>、<a href="https://space.bilibili.com/249108235/lists/8423637?type=season">实用技巧</a>。想看哪个功能的教程，<a href="https://github.com/xuzhougeng/wispterm/issues">告诉我们</a>。</p>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><img src="../assets/wispterm.png" alt="" width="20" height="20"><span>WispTerm · MIT 协议</span></div>
+      <div class="footer-links"><a href="../zh.html">首页</a><a href="../tutorial.zh.html">使用手册</a><a href="https://github.com/xuzhougeng/wispterm/issues">问题反馈</a><a href="#tutorials">回到顶部 ↑</a></div>
+    </div>
+  </footer>
+  <script>
+    (() => {
+      const $ = s => document.querySelector(s);
+      const items = [...document.querySelectorAll('.hub-item')];
+      const groups = [...document.querySelectorAll('.hub-group')];
+      const buttons = [...document.querySelectorAll('[data-filter]')];
+      const search = $('[data-search]');
+      const text = new Map(items.map(i => [i, i.textContent.toLowerCase()]));
+      let tag = 'all';
+      function apply() {
+        const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+        let shown = 0;
+        for (const i of items) {
+          const ok = (tag === 'all' || i.dataset.tag === tag) && words.every(w => text.get(i).includes(w));
+          i.hidden = !ok;
+          if (ok) shown++;
+        }
+        for (const g of groups) g.hidden = !g.querySelector('.hub-item:not([hidden])');
+        for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.filter === tag));
+        $('[data-count]').textContent = shown === items.length ? `共 ${shown} 篇` : `找到 ${shown} 篇`;
+        $('[data-empty]').hidden = shown > 0;
+      }
+      buttons.forEach(b => b.addEventListener('click', () => { tag = b.dataset.filter; apply(); }));
+      search.addEventListener('input', apply);
+      $('[data-tools]').hidden = false;
+      apply();
+    })();
+  </script>
+</body>
+</html>
