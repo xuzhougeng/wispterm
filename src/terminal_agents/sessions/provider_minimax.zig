@@ -11,6 +11,12 @@ const types = @import("types.zig");
 
 pub const ParseError = error{OutOfMemory};
 
+/// How much of llm-call.json the scanners read. The runtime writes it as
+/// canonical JSON (keys sorted), so `systemPrompt` precedes the tool schemas
+/// that make up most of its size (up to 4 MiB); the working-directory line
+/// sits in the prompt's Environment section, about 15 KiB in.
+pub const LLM_CALL_PREFIX_BYTES: usize = 256 * 1024;
+
 pub fn parseMetadata(
     allocator: std.mem.Allocator,
     source_path: []const u8,
@@ -145,22 +151,40 @@ fn parseManifestMetadata(allocator: std.mem.Allocator, manifest_json: []const u8
     updateTimestamp(meta, objectInt(obj, "updatedAtMs"));
 }
 
+/// Takes the project folder from the `- Primary working directory: <path>`
+/// line of llm-call.json's systemPrompt. `llm_call_json` may be only a prefix
+/// of the file, so the line is found in the raw JSON text instead of parsing
+/// the whole document; the value is then decoded as a JSON string.
 fn parseLlmCallProjectDir(allocator: std.mem.Allocator, llm_call_json: []const u8, meta: *types.SessionMeta) ParseError!void {
-    const trimmed = std.mem.trim(u8, llm_call_json, " \t\r\n");
-    if (trimmed.len == 0) return;
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, trimmed, .{}) catch |err| switch (err) {
+    const key = "\"systemPrompt\"";
+    const key_idx = std.mem.indexOf(u8, llm_call_json, key) orelse return;
+    const marker = "- Primary working directory: ";
+    const after_key = llm_call_json[key_idx + key.len ..];
+    const start = (std.mem.indexOf(u8, after_key, marker) orelse return) + marker.len;
+    const rest = after_key[start..];
+
+    // The value ends at an escaped line break or at the string's closing quote.
+    var i: usize = 0;
+    const end: usize = while (i < rest.len) {
+        switch (rest[i]) {
+            '"' => break i,
+            '\\' => {
+                if (i + 1 >= rest.len) return; // prefix cut inside an escape
+                if (rest[i + 1] == 'n' or rest[i + 1] == 'r') break i;
+                i += 2;
+            },
+            else => i += 1,
+        }
+    } else return; // prefix cut before the line ended
+
+    const quoted = try std.mem.concat(allocator, u8, &.{ "\"", rest[0..end], "\"" });
+    defer allocator.free(quoted);
+    var parsed = std.json.parseFromSlice([]const u8, allocator, quoted, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return,
     };
     defer parsed.deinit();
-    if (parsed.value != .object) return;
-
-    const prompt = objectString(parsed.value.object, "systemPrompt") orelse return;
-    const marker = "- Primary working directory: ";
-    const start = (std.mem.indexOf(u8, prompt, marker) orelse return) + marker.len;
-    const rest = prompt[start..];
-    const end = std.mem.indexOfAny(u8, rest, "\r\n") orelse rest.len;
-    const cwd = std.mem.trim(u8, rest[0..end], " \t");
+    const cwd = std.mem.trim(u8, parsed.value, " \t");
     if (cwd.len > 0) try replaceOwned(allocator, &meta.project_dir, cwd);
 }
 
@@ -265,46 +289,102 @@ fn countAssistantItems(value: std.json.Value) u32 {
     };
 }
 
+/// What the user typed in a user message, following the runtime's own
+/// `readGenuineUserQueryText`: `genuineUserQueryText` when present, else the
+/// `canonicalTextRange` slice of the message's single text block. The range is
+/// in UTF-16 code units (JavaScript string offsets), not UTF-8 bytes. Without
+/// either, the text with every `<system-reminder>` block removed.
 fn ownedUserText(
     allocator: std.mem.Allocator,
     content: std.json.Value,
     message: std.json.ObjectMap,
 ) ParseError!?[]u8 {
-    const raw = (try ownedTextContent(allocator, content)) orelse return null;
-    defer allocator.free(raw);
-
-    if (canonicalSlice(raw, message)) |slice| {
-        const trimmed = std.mem.trim(u8, slice, " \t\r\n");
+    if (objectString(message, "genuineUserQueryText")) |genuine| {
+        const trimmed = std.mem.trim(u8, genuine, " \t\r\n");
         if (trimmed.len > 0) return try allocator.dupe(u8, trimmed);
     }
 
-    const stripped = stripSystemReminders(raw);
-    if (stripped.len == 0) return null;
-    return try allocator.dupe(u8, stripped);
+    if (singleText(content)) |text| {
+        if (canonicalSlice(text, message)) |slice| {
+            const trimmed = std.mem.trim(u8, slice, " \t\r\n");
+            if (trimmed.len > 0) return try allocator.dupe(u8, trimmed);
+        }
+    }
+
+    const raw = (try ownedTextContent(allocator, content)) orelse return null;
+    defer allocator.free(raw);
+    return try ownedWithoutSystemReminders(allocator, raw);
 }
 
-fn canonicalSlice(raw: []const u8, message: std.json.ObjectMap) ?[]const u8 {
+/// The text of a content value holding exactly one text block, as the runtime
+/// requires before it applies `canonicalTextRange`.
+fn singleText(value: std.json.Value) ?[]const u8 {
+    return switch (value) {
+        .string => |text| text,
+        .array => |items| blk: {
+            var found: ?[]const u8 = null;
+            for (items.items) |item| {
+                if (item != .object) continue;
+                if (!std.mem.eql(u8, objectString(item.object, "type") orelse "", "text")) continue;
+                if (found != null) break :blk null;
+                found = objectString(item.object, "text") orelse break :blk null;
+            }
+            break :blk found;
+        },
+        else => null,
+    };
+}
+
+fn canonicalSlice(text: []const u8, message: std.json.ObjectMap) ?[]const u8 {
     const range = objectObject(message, "canonicalTextRange") orelse return null;
     const start_i = objectInt(range, "startOffset");
     const end_i = objectInt(range, "endOffset");
     if (start_i < 0 or end_i <= start_i) return null;
-    const start: usize = @intCast(start_i);
-    const end: usize = @intCast(end_i);
-    if (end > raw.len) return null;
-    const slice = raw[start..end];
-    if (!std.unicode.utf8ValidateSlice(slice)) return null;
-    return slice;
+    const start = utf16OffsetToByte(text, @intCast(start_i)) orelse return null;
+    const end = utf16OffsetToByte(text, @intCast(end_i)) orelse return null;
+    return text[start..end];
 }
 
-fn stripSystemReminders(raw: []const u8) []const u8 {
-    var rest = std.mem.trimStart(u8, raw, " \t\r\n");
+/// The UTF-8 byte index of a UTF-16 code-unit offset into `text`, or null when
+/// the offset is past the end, splits a surrogate pair, or `text` is not UTF-8.
+fn utf16OffsetToByte(text: []const u8, offset: usize) ?usize {
+    var units: usize = 0;
+    var i: usize = 0;
+    while (units < offset) {
+        if (i >= text.len) return null;
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch return null;
+        if (i + len > text.len) return null;
+        const cp = std.unicode.utf8Decode(text[i..][0..len]) catch return null;
+        units += if (cp >= 0x10000) 2 else 1;
+        i += len;
+    }
+    return if (units == offset) i else null;
+}
+
+/// `raw` without its `<system-reminder>…</system-reminder>` blocks (the runtime
+/// puts them before the query and appends more after it), trimmed; null when
+/// nothing is left. An unclosed reminder is dropped to the end of the text.
+fn ownedWithoutSystemReminders(allocator: std.mem.Allocator, raw: []const u8) ParseError!?[]u8 {
     const open_tag = "<system-reminder>";
     const close_tag = "</system-reminder>";
-    while (std.mem.startsWith(u8, rest, open_tag)) {
-        const close_idx = std.mem.indexOf(u8, rest, close_tag) orelse break;
-        rest = std.mem.trimStart(u8, rest[close_idx + close_tag.len ..], " \t\r\n");
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(allocator);
+
+    var rest = raw;
+    while (std.mem.indexOf(u8, rest, open_tag)) |open_idx| {
+        try out.appendSlice(allocator, rest[0..open_idx]);
+        const after_open = rest[open_idx + open_tag.len ..];
+        const close_idx = std.mem.indexOf(u8, after_open, close_tag) orelse {
+            rest = "";
+            break;
+        };
+        rest = after_open[close_idx + close_tag.len ..];
     }
-    return std.mem.trim(u8, rest, " \t\r\n");
+    try out.appendSlice(allocator, rest);
+
+    const trimmed = std.mem.trim(u8, out.items, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    return try allocator.dupe(u8, trimmed);
 }
 
 fn appendBorrowed(
@@ -522,4 +602,73 @@ test "provider_minimax: decodes fallback session id from path and strips system 
     try std.testing.expectEqualStrings("mvs_bd88bb3a6ea84d43927a3bbdde3f82f5", meta.session_id);
     try std.testing.expectEqualStrings("Fix parser", meta.title);
     try std.testing.expectEqual(@as(u32, 1), meta.message_count);
+}
+
+test "provider_minimax: canonicalTextRange counts UTF-16 code units, not bytes" {
+    const allocator = std.testing.allocator;
+    // "<system-reminder>日期</system-reminder>\n\n" is 39 UTF-16 units but 43
+    // bytes, so a byte slice of 39..51 would cut the reminder, not the query.
+    const jsonl =
+        \\{"message_id":"m1","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>日期</system-reminder>\n\n检查 hello.txt"}],"timestamp":1000,"canonicalTextRange":{"startOffset":39,"endOffset":51}}}
+    ;
+    const messages = try parseTranscript(allocator, jsonl);
+    defer freeTranscript(allocator, messages);
+    try std.testing.expectEqual(@as(usize, 1), messages.len);
+    try std.testing.expectEqualStrings("检查 hello.txt", messages[0].content);
+
+    const meta = try parseMetadata(allocator, "/s/2026/12/21/x-session_abc/messages.jsonl", jsonl, "", "");
+    defer freeMetadata(allocator, meta);
+    try std.testing.expectEqualStrings("检查 hello.txt", meta.title);
+}
+
+test "provider_minimax: utf16 offsets reject split surrogate pairs and overruns" {
+    const text = "a😀b"; // 'a' = 1 unit, the emoji = 2 units, 'b' = 1 unit
+    try std.testing.expectEqual(@as(?usize, 0), utf16OffsetToByte(text, 0));
+    try std.testing.expectEqual(@as(?usize, 1), utf16OffsetToByte(text, 1));
+    try std.testing.expectEqual(@as(?usize, null), utf16OffsetToByte(text, 2));
+    try std.testing.expectEqual(@as(?usize, 5), utf16OffsetToByte(text, 3));
+    try std.testing.expectEqual(@as(?usize, 6), utf16OffsetToByte(text, 4));
+    try std.testing.expectEqual(@as(?usize, null), utf16OffsetToByte(text, 5));
+}
+
+test "provider_minimax: prefers genuineUserQueryText and strips trailing reminders" {
+    const allocator = std.testing.allocator;
+    const jsonl =
+        \\{"message_id":"m1","message":{"role":"user","content":[{"type":"text","text":"<envelope>Ship it</envelope>"}],"timestamp":1000,"canonicalTextRange":{"startOffset":0,"endOffset":0},"genuineUserQueryText":"Ship it"}}
+        \\{"message_id":"m2","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>a</system-reminder>\n修复解析器\n<system-reminder>b</system-reminder>"}],"timestamp":2000}}
+    ;
+    const messages = try parseTranscript(allocator, jsonl);
+    defer freeTranscript(allocator, messages);
+    try std.testing.expectEqual(@as(usize, 2), messages.len);
+    try std.testing.expectEqualStrings("Ship it", messages[0].content);
+    try std.testing.expectEqualStrings("修复解析器", messages[1].content);
+}
+
+test "provider_minimax: project dir comes from a prefix of llm-call.json" {
+    const allocator = std.testing.allocator;
+    const path = "/s/2026/12/21/x-session_abc/messages.jsonl";
+
+    // Escaped Windows path, followed by large tool schemas the prefix never reaches.
+    const windows =
+        \\{"api":"anthropic-messages","model":"m","systemPrompt":"# Environment\n- Primary working directory: C:\\Users\\me\\项目 \"x\"\n- Platform: win32","tools":[{"name":"run_code","description":"- Primary working directory: /wrong"
+    ;
+    const meta = try parseMetadata(allocator, path, "", "", windows);
+    defer freeMetadata(allocator, meta);
+    try std.testing.expectEqualStrings("C:\\Users\\me\\项目 \"x\"", meta.project_dir);
+
+    // A prefix cut inside the path leaves the folder unknown rather than wrong.
+    const cut =
+        \\{"model":"m","systemPrompt":"- Primary working directory: /home/me/wo
+    ;
+    const cut_meta = try parseMetadata(allocator, path, "", "", cut);
+    defer freeMetadata(allocator, cut_meta);
+    try std.testing.expectEqualStrings("", cut_meta.project_dir);
+
+    // The working-directory line is the last line of the prompt.
+    const last_line =
+        \\{"model":"m","systemPrompt":"x\n- Primary working directory: /home/me/work"}
+    ;
+    const last_meta = try parseMetadata(allocator, path, "", "", last_line);
+    defer freeMetadata(allocator, last_meta);
+    try std.testing.expectEqualStrings("/home/me/work", last_meta.project_dir);
 }

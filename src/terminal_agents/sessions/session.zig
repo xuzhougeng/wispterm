@@ -1251,6 +1251,28 @@ pub fn remoteHeadCommand(path: []const u8, byte_count: usize, out: []u8) ![]cons
     return std.mem.print(out, "head -c {d} {s}", .{ byte_count, quoted }) catch error.CommandTooLong;
 }
 
+/// Whether a cache record keyed on the transcript's own size and mtime still
+/// describes the session. Kimi metadata also depends on state.json and
+/// session_index.jsonl, so a wire-only stamp can never prove it current.
+/// MiniMax Code takes the project folder from llm-call.json, which the runtime
+/// writes after the first messages.jsonl line (and removes on compaction or
+/// rewind until the next model call), so a record cached without a project
+/// folder is parsed again; once found, the folder never changes for a session.
+fn cachedMetadataUsable(provider: types.ProviderId, meta: types.SessionMeta) bool {
+    return switch (provider) {
+        .kimi => false,
+        .minimax => meta.project_dir.len > 0,
+        .codex, .claude, .opencode, .pi => true,
+    };
+}
+
+/// `head -c` of a file that may be missing: prints nothing instead of failing.
+pub fn remoteOptionalHeadCommand(path: []const u8, byte_count: usize, out: []u8) ![]const u8 {
+    var quoted_buf: [1024]u8 = undefined;
+    const quoted = remote_file.shellQuote(&quoted_buf, path) orelse return error.CommandTooLong;
+    return std.mem.print(out, "head -c {d} {s} 2>/dev/null || true", .{ byte_count, quoted }) catch error.CommandTooLong;
+}
+
 pub fn remoteOptionalCatCommand(path: []const u8, out: []u8) ![]const u8 {
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, path) orelse return error.CommandTooLong;
@@ -1670,11 +1692,9 @@ const LocalScan = struct {
 
     fn scanCandidate(self: *LocalScan, candidate: Candidate) !void {
         const stamp: ai_history_cache.FileStamp = .{ .size = candidate.size, .mtime_ns = candidate.mtime };
-        // Kimi metadata also depends on state.json and session_index.jsonl, so a
-        // wire-only cache stamp cannot prove that its cached metadata is current.
-        if (candidate.provider != .kimi) {
-            if (self.cache) |cache| {
-                if (ai_history_cache.findRecord(cache, self.source.id, candidate.provider, candidate.path, stamp)) |record| {
+        if (self.cache) |cache| {
+            if (ai_history_cache.findRecord(cache, self.source.id, candidate.provider, candidate.path, stamp)) |record| {
+                if (cachedMetadataUsable(candidate.provider, record.meta)) {
                     const cached_meta = try cloneMetadata(self.allocator, record.meta);
                     {
                         errdefer freeMetadata(self.allocator, cached_meta);
@@ -1753,9 +1773,12 @@ const LocalScan = struct {
         } else try self.allocator.alloc(u8, 0);
         defer self.allocator.free(manifest_bytes);
 
+        // Only the start of llm-call.json is read: the runtime writes it with
+        // sorted keys, so systemPrompt (and its working-directory line) comes
+        // before the tool schemas that make the file large.
         const llm_call_bytes = if (try minimax_provider.siblingPath(self.allocator, candidate.path, "llm-call.json")) |p| blk: {
             defer self.allocator.free(p);
-            break :blk try self.readKimiFile(p);
+            break :blk try self.readFilePrefix(p, minimax_provider.LLM_CALL_PREFIX_BYTES);
         } else try self.allocator.alloc(u8, 0);
         defer self.allocator.free(llm_call_bytes);
 
@@ -1783,6 +1806,25 @@ const LocalScan = struct {
         const bytes = try self.readKimiFile(index_path);
         self.kimi_index = bytes;
         return bytes;
+    }
+
+    /// The first `max_bytes` of an optional file; empty when it is missing or unreadable.
+    fn readFilePrefix(self: *LocalScan, path: []const u8, max_bytes: usize) ![]u8 {
+        const file = std.Io.Dir.openFileAbsolute(app_io.io(), path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return try self.allocator.alloc(u8, 0),
+            else => {
+                self.warning_count += 1;
+                return try self.allocator.alloc(u8, 0);
+            },
+        };
+        defer file.close(app_io.io());
+        const buffer = try self.allocator.alloc(u8, max_bytes);
+        defer self.allocator.free(buffer);
+        const read_len = file.readPositionalAll(app_io.io(), buffer, 0) catch {
+            self.warning_count += 1;
+            return try self.allocator.alloc(u8, 0);
+        };
+        return try self.allocator.dupe(u8, buffer[0..read_len]);
     }
 
     fn readKimiFile(self: *LocalScan, path: []const u8) ![]u8 {
@@ -1900,10 +1942,9 @@ const RemoteScan = struct {
     }
 
     fn scanPath(self: *RemoteScan, provider: types.ProviderId, path: []const u8, stamp: ai_history_cache.FileStamp) !void {
-        // See LocalScan.scanCandidate: Kimi's sidecars must be merged again.
-        if (provider != .kimi) {
-            if (self.cache) |cache| {
-                if (ai_history_cache.findRecord(cache, self.source.id, provider, path, stamp)) |record| {
+        if (self.cache) |cache| {
+            if (ai_history_cache.findRecord(cache, self.source.id, provider, path, stamp)) |record| {
+                if (cachedMetadataUsable(provider, record.meta)) {
                     const cached_meta = try cloneMetadata(self.allocator, record.meta);
                     {
                         errdefer freeMetadata(self.allocator, cached_meta);
@@ -1989,9 +2030,10 @@ const RemoteScan = struct {
         } else try self.allocator.alloc(u8, 0);
         defer self.allocator.free(manifest_bytes);
 
+        // See LocalScan.parseMinimaxMetadata: only the head of llm-call.json.
         const llm_call_bytes = if (try minimax_provider.siblingPath(self.allocator, path, "llm-call.json")) |p| blk: {
             defer self.allocator.free(p);
-            break :blk try self.readKimiFile(p);
+            break :blk try self.readFilePrefix(p, minimax_provider.LLM_CALL_PREFIX_BYTES);
         } else try self.allocator.alloc(u8, 0);
         defer self.allocator.free(llm_call_bytes);
 
@@ -2019,6 +2061,22 @@ const RemoteScan = struct {
         const bytes = try self.readKimiFile(index_path);
         self.kimi_index = bytes;
         return bytes;
+    }
+
+    /// The first `max_bytes` of an optional remote file; empty when it is missing.
+    fn readFilePrefix(self: *RemoteScan, path: []const u8, max_bytes: usize) ![]u8 {
+        var command_buf: [2048]u8 = undefined;
+        const command = remoteOptionalHeadCommand(path, max_bytes, &command_buf) catch {
+            self.warning_count += 1;
+            return try self.allocator.alloc(u8, 0);
+        };
+        return self.host.exec(self.host.ctx, self.allocator, command) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => {
+                self.warning_count += 1;
+                return try self.allocator.alloc(u8, 0);
+            },
+        };
     }
 
     fn readKimiFile(self: *RemoteScan, path: []const u8) ![]u8 {
@@ -3184,6 +3242,99 @@ test "ai_history_session: scanLocalFilesystem discovers MiniMax Code sessions an
     try std.testing.expectEqual(@as(usize, 2), transcript.len);
     try std.testing.expectEqualStrings("Check hello.txt", transcript[0].content);
     try std.testing.expectEqualStrings("FOUND", transcript[1].content);
+}
+
+test "ai_history_session: MiniMax cache record without a project folder is parsed again" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const session_rel = ".minimax/v2/sessions/2026/12/21/04-21-13-849-session_bXZzXzg4ODZkZGJjYTExMjRkODlhZGZjZTVlOTg2ODQ5Mzc5";
+    try tmp.dir.createDirPath(app_io.io(), session_rel);
+    try tmp.dir.writeFile(app_io.io(), .{
+        .sub_path = session_rel ++ "/messages.jsonl",
+        .data =
+        \\{"message_id":"m1","message":{"role":"user","content":[{"type":"text","text":"Check hello.txt"}],"timestamp":1797826874000}}
+        \\
+        ,
+    });
+
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
+    const source: source_mod.Source = .{
+        .id = "local",
+        .name = "Local",
+        .target = .local,
+        .providers = .{ .codex = false, .claude = false, .kimi = false, .opencode = false, .pi = false },
+    };
+
+    // First scan: the model has not been called yet, so llm-call.json is absent.
+    const first = try scanLocalFilesystemWithCache(allocator, source, home, .{}, null);
+    defer freeScanResult(allocator, first);
+    try std.testing.expectEqual(@as(usize, 1), first.cache_update.records.len);
+    try std.testing.expectEqualStrings("", first.cache_update.records[0].meta.project_dir);
+
+    // The runtime then writes llm-call.json; messages.jsonl keeps its stamp.
+    try tmp.dir.writeFile(app_io.io(), .{
+        .sub_path = session_rel ++ "/llm-call.json",
+        .data =
+        \\{"model":"m","systemPrompt":"# Environment\n- Primary working directory: /tmp/demo-proj\n","tools":[]}
+        ,
+    });
+    const second = try scanLocalFilesystemWithCache(allocator, source, home, .{}, .{ .records = first.cache_update.records });
+    defer freeScanResult(allocator, second);
+    try std.testing.expectEqual(@as(usize, 1), second.rows.len);
+    try std.testing.expectEqualStrings("/tmp/demo-proj", second.rows[0].project_dir);
+
+    // Once the folder is known the cached record is reused: a changed
+    // llm-call.json is not read again while messages.jsonl is unchanged.
+    try tmp.dir.writeFile(app_io.io(), .{
+        .sub_path = session_rel ++ "/llm-call.json",
+        .data =
+        \\{"model":"m","systemPrompt":"- Primary working directory: /tmp/other\n"}
+        ,
+    });
+    const third = try scanLocalFilesystemWithCache(allocator, source, home, .{}, .{ .records = second.cache_update.records });
+    defer freeScanResult(allocator, third);
+    try std.testing.expectEqual(@as(usize, 1), third.rows.len);
+    try std.testing.expectEqualStrings("/tmp/demo-proj", third.rows[0].project_dir);
+}
+
+test "ai_history_session: remote MiniMax scan reads only the head of llm-call.json" {
+    const allocator = std.testing.allocator;
+    const Host = struct {
+        fn exec(_: *anyopaque, alloc: std.mem.Allocator, command: []const u8) anyerror![]u8 {
+            if (std.mem.eql(u8, command, remote_file.wslHomeCommand())) return try alloc.dupe(u8, "/home/me\n");
+            if (std.mem.startsWith(u8, command, "find")) {
+                if (std.mem.indexOf(u8, command, "/home/me/.minimax/v2/sessions") != null)
+                    return try alloc.dupe(u8, "/home/me/.minimax/v2/sessions/2026/12/21/x-session_abc/messages.jsonl\n");
+                return try alloc.dupe(u8, "");
+            }
+            if (std.mem.indexOf(u8, command, "llm-call.json") != null) {
+                if (!std.mem.startsWith(u8, command, "head -c ")) return error.UnboundedRead;
+                return try alloc.dupe(u8,
+                    \\{"model":"m","systemPrompt":"- Primary working directory: /home/me/work\n- Platform: linux","tools":[
+                );
+            }
+            if (std.mem.indexOf(u8, command, "manifest.json") != null) return try alloc.dupe(u8, "");
+            return try alloc.dupe(u8,
+                \\{"message_id":"m1","message":{"role":"user","content":"Fix it","timestamp":5000}}
+            );
+        }
+    };
+    var host_byte: u8 = 0;
+    const host = RemoteExecHost{ .ctx = &host_byte, .exec = Host.exec };
+    const result = try scanRemoteFilesystemSink(allocator, .{
+        .id = "wsl",
+        .name = "WSL",
+        .target = .{ .wsl = .{} },
+        .providers = .{ .codex = false, .claude = false, .kimi = false, .opencode = false, .pi = false },
+    }, host, null, null);
+    defer freeScanResult(allocator, result);
+
+    try std.testing.expectEqual(@as(usize, 1), result.rows.len);
+    try std.testing.expectEqualStrings("/home/me/work", result.rows[0].project_dir);
+    try std.testing.expectEqualStrings("Fix it", result.rows[0].title);
 }
 
 test "ai_history_session: scanLocalFilesystem keeps oversized codex metadata from prefix" {
