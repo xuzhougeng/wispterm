@@ -293,7 +293,11 @@ pub const Controller = struct {
             self.outcome = .stage_failed;
         }
         self.mutex.unlock();
-        update_pill_state.setReady(ok);
+        if (ok) {
+            update_pill_state.setReadyWithVersion(true, self.tag_buf[0..self.tag_len]);
+        } else {
+            update_pill_state.setReady(false);
+        }
         self.wake();
     }
 

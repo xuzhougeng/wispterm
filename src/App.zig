@@ -184,6 +184,11 @@ update_asset_download_url_buf: [update_check.asset_download_url_buffer_len]u8,
 update_asset_digest_buf: [update_check.asset_digest_buffer_len]u8,
 available_update: update_check.CheckResult,
 available_update_package: update_check.ReleasePackage,
+available_latest_version_buf: [32]u8,
+available_release_url_buf: [256]u8,
+available_asset_name_buf: [update_check.asset_name_buffer_len]u8,
+available_asset_download_url_buf: [update_check.asset_download_url_buffer_len]u8,
+available_asset_digest_buf: [update_check.asset_digest_buffer_len]u8,
 pending_download_update: update_check.CheckResult,
 pending_download_package: update_check.ReleasePackage,
 download_latest_version_buf: [32]u8,
@@ -381,6 +386,11 @@ pub fn init(allocator: std.mem.Allocator, cfg: Config) !App {
         .update_asset_digest_buf = undefined,
         .available_update = .{ .state = .idle },
         .available_update_package = update_install.defaultPackage(),
+        .available_latest_version_buf = undefined,
+        .available_release_url_buf = undefined,
+        .available_asset_name_buf = undefined,
+        .available_asset_download_url_buf = undefined,
+        .available_asset_digest_buf = undefined,
         .pending_download_update = .{ .state = .idle },
         .pending_download_package = update_install.defaultPackage(),
         .download_latest_version_buf = undefined,
@@ -959,6 +969,10 @@ fn updateCheckThreadMain(app: *App, show_failures: bool) void {
     if (!show_failures and result.state != .update_available and result.release_url.len == 0) {
         result = .{ .state = .idle };
     }
+    // Keep the release metadata available even while an automatic staging
+    // worker is running. If staging fails, the user can retry through
+    // "Download Update" instead of losing the asset after the failure toast.
+    if (result.state == .update_available) app.rememberAvailableUpdate(result, package);
     // `auto-update = download` on an install that can replace itself: stage
     // it quietly; the titlebar pill appears once it is verified. A manual
     // check still says so.
@@ -1011,10 +1025,41 @@ fn storeUpdateResult(self: *App, result: update_check.CheckResult, package: upda
     );
     self.update_result = copied;
     if (copied.state == .update_available) {
+        const available = update_check.copyResult(
+            result,
+            .{
+                .latest_version = &self.available_latest_version_buf,
+                .release_url = &self.available_release_url_buf,
+                .asset_name = &self.available_asset_name_buf,
+                .asset_download_url = &self.available_asset_download_url_buf,
+                .asset_digest = &self.available_asset_digest_buf,
+            },
+        );
+        if (available.state == .update_available) {
+            self.available_update = available;
+            self.available_update_package = package;
+        }
+    }
+    self.update_check_in_flight = false;
+}
+
+fn rememberAvailableUpdate(self: *App, result: update_check.CheckResult, package: update_check.ReleasePackage) void {
+    self.update_mutex.lock();
+    defer self.update_mutex.unlock();
+    const copied = update_check.copyResult(
+        result,
+        .{
+            .latest_version = &self.available_latest_version_buf,
+            .release_url = &self.available_release_url_buf,
+            .asset_name = &self.available_asset_name_buf,
+            .asset_download_url = &self.available_asset_download_url_buf,
+            .asset_digest = &self.available_asset_digest_buf,
+        },
+    );
+    if (copied.state == .update_available) {
         self.available_update = copied;
         self.available_update_package = package;
     }
-    self.update_check_in_flight = false;
 }
 
 pub fn consumeUpdateResult(self: *App) update_check.CheckResult {
@@ -1772,6 +1817,36 @@ test "app: pending download snapshot remains stable when update buffers change" 
     try testing.expectEqualStrings("selected-update.zip", app.pending_download_update.asset_name);
     try testing.expectEqualStrings("https://example.test/selected-update.zip", app.pending_download_update.asset_download_url);
     try testing.expectEqual(@as(u64, 28), app.pending_download_update.asset_size);
+}
+
+test "app: retryable update metadata survives a later failed check" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    var app = try App.init(allocator, .{});
+    defer app.deinit();
+
+    app.storeUpdateResult(.{
+        .state = .update_available,
+        .latest_version = "v0.28.0",
+        .release_url = "https://example.test/releases/v0.28.0",
+        .asset_name = "selected-update.zip",
+        .asset_download_url = "https://example.test/selected-update.zip",
+        .asset_size = 28,
+    }, update_install.runtimePackage(true, true));
+
+    app.storeUpdateResult(.{
+        .state = .failed,
+        .latest_version = "v0.29.0",
+        .release_url = "https://example.test/releases/v0.29.0",
+    }, update_install.runtimePackage(false, false));
+
+    app.update_mutex.lock();
+    defer app.update_mutex.unlock();
+    try testing.expectEqualStrings("v0.28.0", app.available_update.latest_version);
+    try testing.expectEqualStrings("selected-update.zip", app.available_update.asset_name);
+    try testing.expectEqualStrings("https://example.test/selected-update.zip", app.available_update.asset_download_url);
+    try testing.expectEqual(update_install.runtimePackage(true, true), app.available_update_package);
 }
 
 test "app: downloadability reports only stored update with download asset" {

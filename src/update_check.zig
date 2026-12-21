@@ -1,6 +1,6 @@
-const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
+const platform_http = @import("platform/http_client.zig");
 const platform_update_package = @import("platform/update_package.zig");
 const release_package = @import("release_package.zig");
 
@@ -281,31 +281,19 @@ pub fn fetchLatestReleaseForPackage(
     package: ReleasePackage,
     buffers: CheckResultBuffers,
 ) CheckResult {
-    var client: std.http.Client = .{
-        .io = app_io.io(),
-        .allocator = allocator,
-        .write_buffer_size = 16 * 1024,
+    const headers = [_]platform_http.Header{
+        .{ .name = "User-Agent", .value = "wispterm" },
+        .{ .name = "Accept", .value = "application/vnd.github+json" },
     };
-    defer client.deinit();
-
-    var body: std.Io.Writer.Allocating = .init(allocator);
-    defer body.deinit();
-
-    const response = client.fetch(.{
-        .location = .{ .url = latest_release_api_url },
+    var response = platform_http.fetch(allocator, .{
         .method = .GET,
-        .keep_alive = false,
-        .headers = .{
-            .user_agent = .{ .override = "wispterm" },
-        },
-        .response_writer = &body.writer,
+        .url = latest_release_api_url,
+        .headers = &headers,
     }) catch return .{ .state = .failed };
-    if (response.status != .ok) return .{ .state = .failed };
+    defer response.deinit(allocator);
+    if (response.status != 200) return .{ .state = .failed };
 
-    var list = body.toArrayList();
-    defer list.deinit(allocator);
-
-    const release = parseLatestRelease(allocator, list.items) catch return .{ .state = .failed };
+    const release = parseLatestRelease(allocator, response.body) catch return .{ .state = .failed };
     defer release.deinit(allocator);
 
     return copyResult(

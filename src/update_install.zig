@@ -2,6 +2,7 @@ const app_io = @import("runtime.zig");
 const std = @import("std");
 const build_options = @import("build_options");
 const platform_dirs = @import("platform/dirs.zig");
+const platform_http = @import("platform/http_client.zig");
 const platform_update_package = @import("platform/update_package.zig");
 const update_check = @import("update_check.zig");
 
@@ -61,41 +62,36 @@ pub fn downloadAssetAccept(allocator: std.mem.Allocator, url: []const u8, dest_p
     };
     errdefer std.Io.Dir.deleteFileAbsolute(app_io.io(), temp_path) catch {};
 
-    var client: std.http.Client = .{
-        .io = app_io.io(),
-        .allocator = allocator,
-        .write_buffer_size = 16 * 1024,
-    };
-    defer client.deinit();
-
-    // `extra_headers` is externally owned and must outlive the fetch; this local
-    // array does (the fetch completes within this function).
-    var accept_buf: [1]std.http.Header = undefined;
-    var extra_headers: []const std.http.Header = &.{};
+    // Use the platform HTTP facade rather than std.http.Client directly. On
+    // Windows this is WinHTTP, which follows the system proxy and redirect
+    // policy used by the rest of WispTerm. The old direct client could not
+    // reach GitHub on machines whose network required a Windows proxy.
+    var headers: [2]platform_http.Header = undefined;
+    var header_count: usize = 1;
+    headers[0] = .{ .name = "User-Agent", .value = "wispterm" };
     if (accept) |acc| {
-        accept_buf[0] = .{ .name = "Accept", .value = acc };
-        extra_headers = accept_buf[0..1];
+        headers[header_count] = .{ .name = "Accept", .value = acc };
+        header_count += 1;
     }
 
-    const status = blk: {
+    var response = try platform_http.fetch(allocator, .{
+        .method = .GET,
+        .url = url,
+        .headers = headers[0..header_count],
+    });
+    defer response.deinit(allocator);
+    if (response.status != 200) return error.DownloadFailed;
+    // Release assets are currently small, but keep a hard bound so a bad URL
+    // cannot make the updater consume unbounded memory before writing the
+    // atomic `.part` file.
+    if (response.body.len > 512 * 1024 * 1024) return error.DownloadTooLarge;
+
+    {
         var out = try std.Io.Dir.createFileAbsolute(app_io.io(), temp_path, .{ .truncate = true });
         errdefer out.close(app_io.io());
-        var file_buf: [16 * 1024]u8 = undefined;
-        var writer = out.writer(app_io.io(), &file_buf);
-
-        const response = try client.fetch(.{
-            .location = .{ .url = url },
-            .method = .GET,
-            .keep_alive = false,
-            .headers = .{ .user_agent = .{ .override = "wispterm" } },
-            .extra_headers = extra_headers,
-            .response_writer = &writer.interface,
-        });
-        try writer.end();
+        try out.writeStreamingAll(app_io.io(), response.body);
         out.close(app_io.io());
-        break :blk response.status;
-    };
-    if (status != .ok) return error.DownloadFailed;
+    }
 
     // Replace any earlier download of the same release sitting in Downloads.
     std.Io.Dir.deleteFileAbsolute(app_io.io(), dest_path) catch |err| switch (err) {
