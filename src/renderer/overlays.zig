@@ -38,6 +38,7 @@ const platform_open_url = @import("../platform/open_url.zig");
 const platform_pty_command = @import("../platform/pty_command.zig");
 const shell_integration = @import("../platform/shell_integration.zig");
 const update_check = @import("../update_check.zig");
+const update_pill_state = @import("../update_pill_state.zig");
 const keybind = @import("../keybind.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const overlay_state = @import("overlays/state.zig");
@@ -8979,7 +8980,8 @@ pub fn renderUpdateRestartConfirm(window_width: f32, window_height: f32) void {
     const fade = autoFade(.update_restart_confirm, updateRestartConfirmVisible()) orelse return;
     const strings = i18n.s();
     var version_buf: [32]u8 = undefined;
-    const version = if (AppWindow.g_app) |app| app.inPlaceReadyVersion(&version_buf) orelse "" else "";
+    const version = update_pill_state.readyVersion(&version_buf) orelse
+        if (AppWindow.g_app) |app| app.inPlaceReadyVersion(&version_buf) orelse "" else "";
     var title_buf: [160]u8 = undefined;
     const title = std.mem.print(&title_buf, "{s}{s}{s}", .{
         strings.update_restart_title_prefix,
