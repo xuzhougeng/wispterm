@@ -789,6 +789,7 @@ pub const bundled = [_]Bundled{
     .{ .app = .kiro, .name = "kiro", .text = @embedFile("manifests/kiro.toml") },
     .{ .app = .letta, .name = "letta", .text = @embedFile("manifests/letta.toml") },
     .{ .app = .maki, .name = "maki", .text = @embedFile("manifests/maki.toml") },
+    .{ .app = .minimax, .name = "minimax", .text = @embedFile("manifests/minimax.toml") },
     .{ .app = .muse, .name = "muse", .text = @embedFile("manifests/muse.toml") },
     .{ .app = .opencode, .name = "opencode", .text = @embedFile("manifests/opencode.toml") },
     .{ .app = .pi, .name = "pi", .text = @embedFile("manifests/pi.toml") },

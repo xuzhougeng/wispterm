@@ -30,6 +30,7 @@ pub const App = enum {
     qwen,
     letta,
     maki,
+    minimax,
     muse,
     /// A program reporting via OSC 7501 with no recognized agent identity.
     program,
@@ -59,6 +60,7 @@ pub const App = enum {
             .qwen => "qwen",
             .letta => "letta",
             .maki => "maki",
+            .minimax => "minimax",
             .muse => "muse",
             .program => "program",
         };
@@ -90,6 +92,7 @@ pub const App = enum {
             .qwen => "Qwen Code",
             .letta => "Letta Code",
             .maki => "Maki",
+            .minimax => "MiniMax Code",
             .muse => "Muse Code",
             .program => "Program",
         };
@@ -111,6 +114,7 @@ pub const App = enum {
             .claude_code => "claude",
             .cursor => "cursor-agent",
             .kiro => "kiro-cli",
+            .minimax => "mcode",
             else => self.label(),
         };
     }
@@ -401,6 +405,9 @@ const process_aliases = [_]struct { name: []const u8, app: App }{
     .{ .name = "letta", .app = .letta },
     .{ .name = "letta-code", .app = .letta },
     .{ .name = "maki", .app = .maki },
+    .{ .name = "mcode", .app = .minimax },
+    .{ .name = "minimax", .app = .minimax },
+    .{ .name = "minimax-code", .app = .minimax },
     .{ .name = "muse", .app = .muse },
     .{ .name = "muse-code", .app = .muse },
     .{ .name = "muse-cli", .app = .muse },
@@ -663,6 +670,13 @@ test "assistant App round-trips its label and has a display name" {
     try std.testing.expectEqualStrings("Codex", App.codex.displayName());
     try std.testing.expectEqualStrings("Pi", App.pi.displayName());
     try std.testing.expectEqualStrings("Agent", App.none.displayName());
+    try std.testing.expectEqualStrings("minimax", App.minimax.label());
+    try std.testing.expectEqualStrings("MiniMax Code", App.minimax.displayName());
+    try std.testing.expectEqualStrings("mcode", App.minimax.executable());
+    try std.testing.expectEqual(App.minimax, appFromLabel("minimax").?);
+    try std.testing.expectEqual(App.minimax, appFromProcessName("mcode"));
+    try std.testing.expectEqual(App.minimax, appFromProcessName("mcode.exe"));
+    try std.testing.expectEqual(App.minimax, appFromProcessName("minimax-code"));
 }
 
 test "aggregate prefers the most attention-worthy state" {

@@ -16,6 +16,7 @@ pub fn resumeCommand(meta: types.SessionMeta, out: []u8) ResumeError![]const u8 
         .kimi_resume => .{ .prefix = "kimi --session ", .suffix = "" },
         .opencode_resume => .{ .prefix = "opencode -s ", .suffix = "" },
         .pi_resume => .{ .prefix = "pi --session ", .suffix = "" },
+        .minimax_resume => .{ .prefix = "mcode --session ", .suffix = "" },
         .unavailable => return error.UnsupportedProvider,
     };
 
@@ -90,6 +91,7 @@ pub fn checkedPowerShellResume(meta: types.SessionMeta, out: []u8) ResumeError![
         .kimi_resume => try append(out, &pos, "kimi --session "),
         .opencode_resume => try append(out, &pos, "opencode -s "),
         .pi_resume => try append(out, &pos, "pi --session "),
+        .minimax_resume => try append(out, &pos, "mcode --session "),
         .unavailable => return error.UnsupportedProvider,
     }
     try appendPowerShellSingleQuote(out, &pos, piResumeValue(meta));
@@ -289,6 +291,19 @@ test "ai_history_resume: builds provider resume commands" {
     try std.testing.expectEqualStrings(
         "pi --session /home/remote/.pi/agent/sessions/session.jsonl",
         try resumeCommand(remote_posix, &out),
+    );
+
+    const minimax: types.SessionMeta = .{
+        .provider = .minimax,
+        .session_id = "mvs_bd88bb3a6ea84d43927a3bbdde3f82f5",
+        .title = "F",
+        .project_dir = "/home/me/project",
+        .source_path = "/home/me/.minimax/v2/sessions/2026/12/21/02-33-25-599-session_demo/messages.jsonl",
+        .resume_kind = .minimax_resume,
+    };
+    try std.testing.expectEqualStrings(
+        "mcode --session mvs_bd88bb3a6ea84d43927a3bbdde3f82f5",
+        try resumeCommand(minimax, &out),
     );
 }
 

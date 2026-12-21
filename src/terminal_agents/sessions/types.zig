@@ -7,6 +7,7 @@ pub const ProviderId = enum {
     kimi,
     opencode,
     pi,
+    minimax,
 
     pub fn label(self: ProviderId) []const u8 {
         return switch (self) {
@@ -15,6 +16,7 @@ pub const ProviderId = enum {
             .kimi => "Kimi",
             .opencode => "OpenCode",
             .pi => "Pi",
+            .minimax => "MiniMax Code",
         };
     }
 };
@@ -26,10 +28,11 @@ pub const CategoryFilter = enum {
     kimi,
     opencode,
     pi,
+    minimax,
     subagent,
 };
 
-pub const CATEGORY_ORDER = [_]CategoryFilter{ .all, .codex, .claude, .kimi, .opencode, .pi, .subagent };
+pub const CATEGORY_ORDER = [_]CategoryFilter{ .all, .codex, .claude, .kimi, .opencode, .pi, .minimax, .subagent };
 
 pub const CategoryCounts = struct {
     all: usize = 0,
@@ -38,6 +41,7 @@ pub const CategoryCounts = struct {
     kimi: usize = 0,
     opencode: usize = 0,
     pi: usize = 0,
+    minimax: usize = 0,
     subagent: usize = 0,
 };
 
@@ -56,6 +60,7 @@ pub fn categoryMatchesMeta(category: CategoryFilter, meta: SessionMeta) bool {
         .kimi => meta.provider == .kimi and !subagent,
         .opencode => meta.provider == .opencode and !subagent,
         .pi => meta.provider == .pi and !subagent,
+        .minimax => meta.provider == .minimax and !subagent,
         .subagent => subagent,
     };
 }
@@ -68,6 +73,7 @@ pub fn categoryLabel(category: CategoryFilter) []const u8 {
         .kimi => "Kimi",
         .opencode => "OpenCode",
         .pi => "Pi",
+        .minimax => "MiniMax Code",
         .subagent => "Subagent",
     };
 }
@@ -80,6 +86,7 @@ pub fn categoryCount(counts: CategoryCounts, category: CategoryFilter) usize {
         .kimi => counts.kimi,
         .opencode => counts.opencode,
         .pi => counts.pi,
+        .minimax => counts.minimax,
         .subagent => counts.subagent,
     };
 }
@@ -126,7 +133,7 @@ pub fn formatDateKey(key: DateKey, buf: []u8) []const u8 {
 pub const MessageRole = enum { user, assistant, system, tool };
 pub const MessageKind = enum { normal, tool_call, tool_result, meta };
 pub const ScanStatus = enum { ok, partial, not_found, invalid };
-pub const ResumeKind = enum { codex_resume, claude_resume, kimi_resume, opencode_resume, pi_resume, unavailable };
+pub const ResumeKind = enum { codex_resume, claude_resume, kimi_resume, opencode_resume, pi_resume, minimax_resume, unavailable };
 
 pub const SessionMeta = struct {
     provider: ProviderId,
@@ -173,6 +180,7 @@ test "ai_history_types: provider labels are stable" {
     try std.testing.expectEqualStrings("Kimi", ProviderId.kimi.label());
     try std.testing.expectEqualStrings("OpenCode", ProviderId.opencode.label());
     try std.testing.expectEqualStrings("Pi", ProviderId.pi.label());
+    try std.testing.expectEqualStrings("MiniMax Code", ProviderId.minimax.label());
 }
 
 test "ai_history_types: metadata search covers title summary project session and path" {

@@ -1,0 +1,35 @@
+id = "minimax"
+version = "2026.12.21.1"
+min_engine_version = 1
+updated_at = "2026-12-21T00:00:00Z"
+aliases = ["mcode", "minimax-code", "minimax code"]
+
+[[rules]]
+id = "approval_panel"
+state = "blocked"
+priority = 400
+region = "whole_recent"
+visible_blocker = true
+any = [
+  { contains = ["approval needed"] },
+  { contains = ["allow once"] },
+]
+all = [
+  { any = [{ contains = ["esc to cancel"] }, { contains = ["approve"] }, { contains = ["reject"] }, { contains = ["deny"] }] },
+]
+
+[[rules]]
+id = "working_interrupt"
+state = "working"
+priority = 120
+region = "bottom_non_empty_lines(12)"
+visible_working = true
+contains = ["esc to interrupt"]
+
+[[rules]]
+id = "working_spinner"
+state = "working"
+priority = 100
+region = "bottom_non_empty_lines(12)"
+visible_working = true
+line_regex = ['^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+(Working|Thinking)']

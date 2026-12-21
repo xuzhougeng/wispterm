@@ -252,6 +252,7 @@ fn sanitizedProviderLabel(provider: types.ProviderId) []const u8 {
         .kimi => "kimi",
         .opencode => "opencode",
         .pi => "pi",
+        .minimax => "minimax",
     };
 }
 
