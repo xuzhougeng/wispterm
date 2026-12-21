@@ -1,35 +1,55 @@
 id = "minimax"
-version = "2026.12.21.1"
+version = "2026.12.21.2"
 min_engine_version = 1
 updated_at = "2026-12-21T00:00:00Z"
 aliases = ["mcode", "minimax-code", "minimax code"]
 
+# Written for WispTerm from MiniMax Code's own TUI (MiniMax-AI/minimax-code,
+# packages/tui), not taken from herdr. The permission picker
+# (features/interaction/permission-picker.ts) lists "1 Allow for this
+# conversation", "2 Always allow matching actions" and "3 Deny and guide
+# MCode" (just "2 Deny…" when Always is not offered); its two follow-up steps
+# ask "Always allow matching actions?" and "Deny this action?". The activity
+# line (shell/activity-line.ts) reads "  <braille spinner> Running …", or a
+# static "◇" icon when animation is off. Transcript notes such as
+# "Approval needed" are history, not a live prompt, and are not matched.
+
 [[rules]]
-id = "approval_panel"
+id = "permission_picker"
 state = "blocked"
-priority = 400
+priority = 980
 region = "whole_recent"
 visible_blocker = true
-any = [
-  { contains = ["approval needed"] },
-  { contains = ["allow once"] },
-]
-all = [
-  { any = [{ contains = ["esc to cancel"] }, { contains = ["approve"] }, { contains = ["reject"] }, { contains = ["deny"] }] },
-]
+contains = ["allow for this conversation", "deny and guide mcode"]
 
 [[rules]]
-id = "working_interrupt"
-state = "working"
-priority = 120
-region = "bottom_non_empty_lines(12)"
-visible_working = true
-contains = ["esc to interrupt"]
+id = "permission_always_confirm"
+state = "blocked"
+priority = 970
+region = "whole_recent"
+visible_blocker = true
+contains = ["always allow matching actions?", "future matching actions will continue without asking."]
 
 [[rules]]
-id = "working_spinner"
+id = "permission_deny_guidance"
+state = "blocked"
+priority = 970
+region = "whole_recent"
+visible_blocker = true
+contains = ["deny this action?", "add guidance for mcode, or leave this blank."]
+
+[[rules]]
+id = "activity_spinner"
 state = "working"
 priority = 100
 region = "bottom_non_empty_lines(12)"
 visible_working = true
-line_regex = ['^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+(Working|Thinking)']
+line_regex = ['^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \S']
+
+[[rules]]
+id = "activity_static"
+state = "working"
+priority = 90
+region = "bottom_non_empty_lines(12)"
+visible_working = true
+line_regex = ['^\s*◇ (Running|Loading|Retrying|Reconnecting|Compacting context)']

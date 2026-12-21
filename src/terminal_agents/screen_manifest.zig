@@ -1317,6 +1317,57 @@ test "bundled claude manifest classifies real screens" {
     try std.testing.expect(title_idle.visible_idle);
 }
 
+test "bundled minimax manifest classifies MiniMax Code screens" {
+    const picker =
+        \\● run_code  ls -la
+        \\
+        \\  Run this command?                                   run_code
+        \\  › 1 Allow for this conversation      Ask again in a new conversation
+        \\    2 Always allow matching actions
+        \\    3 Deny and guide MCode
+        \\
+        \\  ↑/↓ choose · Enter confirm · Esc deny · Ctrl+C stop
+        \\
+    ;
+    const b = detect(.minimax, .{ .screen = picker }).?;
+    try std.testing.expectEqual(State.blocked, b.state);
+    try std.testing.expect(b.visible_blocker);
+
+    const deny =
+        \\  Deny this action?
+        \\
+        \\  Add guidance for MCode, or leave this blank.
+        \\  >
+        \\  Enter deny · Esc go back · Ctrl+C stop
+        \\
+    ;
+    try std.testing.expectEqual(State.blocked, detect(.minimax, .{ .screen = deny }).?.state);
+
+    // Prose that names the same ideas is not a live prompt.
+    const prose =
+        \\Approval needed before we deny or reject the request; allow once, then approve.
+        \\Esc to cancel.
+        \\
+        \\›
+        \\
+    ;
+    const p = detect(.minimax, .{ .screen = prose }).?;
+    try std.testing.expect(p.state != State.blocked);
+
+    const working =
+        \\● Reading hello.txt
+        \\
+        \\  ⠹ Running 12s · Esc stop
+        \\›
+        \\
+    ;
+    const w = detect(.minimax, .{ .screen = working }).?;
+    try std.testing.expectEqual(State.working, w.state);
+    try std.testing.expect(w.visible_working);
+
+    try std.testing.expectEqual(State.working, detect(.minimax, .{ .screen = "  ◇ Compacting context\n›\n" }).?.state);
+}
+
 test "bundled codex manifest classifies real screens" {
     const working =
         \\› fix the failing test
