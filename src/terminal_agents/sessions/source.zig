@@ -16,6 +16,7 @@ pub const ProviderFlags = packed struct {
     kimi: bool = true,
     opencode: bool = true,
     pi: bool = true,
+    minimax: bool = true,
 };
 
 pub const ProviderRoot = struct {
@@ -33,6 +34,7 @@ pub const Source = struct {
     kimi_root_override: ?[]const u8 = null,
     opencode_root_override: ?[]const u8 = null,
     pi_root_override: ?[]const u8 = null,
+    minimax_root_override: ?[]const u8 = null,
     extra_roots: []const ProviderRoot = &.{},
 };
 
@@ -43,6 +45,7 @@ pub fn defaultRoot(provider: types.ProviderId, home: []const u8, out: []u8) ?[]c
         .kimi => ".kimi-code",
         .opencode => ".local/share/opencode",
         .pi => ".pi/agent/sessions",
+        .minimax => ".minimax/v2/sessions",
     };
     return std.mem.print(out, "{s}/{s}", .{ home, suffix }) catch null;
 }
@@ -54,4 +57,5 @@ test "ai_history_source: default provider roots use target home" {
     try std.testing.expectEqualStrings("/home/me/.kimi-code", defaultRoot(.kimi, "/home/me", &buf).?);
     try std.testing.expectEqualStrings("/home/me/.local/share/opencode", defaultRoot(.opencode, "/home/me", &buf).?);
     try std.testing.expectEqualStrings("/home/me/.pi/agent/sessions", defaultRoot(.pi, "/home/me", &buf).?);
+    try std.testing.expectEqualStrings("/home/me/.minimax/v2/sessions", defaultRoot(.minimax, "/home/me", &buf).?);
 }

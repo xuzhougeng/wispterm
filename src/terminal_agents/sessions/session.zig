@@ -8,6 +8,7 @@ const claude_provider = @import("provider_claude.zig");
 const kimi_provider = @import("provider_kimi.zig");
 const pi_provider = @import("provider_pi.zig");
 const opencode_provider = @import("provider_opencode.zig");
+const minimax_provider = @import("provider_minimax.zig");
 const process_runner = @import("../../process_runner.zig");
 const remote_file = @import("../../platform/remote_file.zig");
 const ssh_connection = @import("../../ssh/connection.zig");
@@ -772,6 +773,7 @@ pub const Session = struct {
                 .kimi => counts.kimi += 1,
                 .opencode => counts.opencode += 1,
                 .pi => counts.pi += 1,
+                .minimax => counts.minimax += 1,
             }
         }
         return counts;
@@ -1068,6 +1070,18 @@ pub fn scanLocalFilesystemWithCacheSink(
             }
         }
     }
+    if (source.providers.minimax) {
+        if (source.minimax_root_override) |root| {
+            try scanner.scanProviderRoot(.minimax, root);
+        } else {
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            if (source_mod.defaultRoot(.minimax, home, &root_buf)) |root| {
+                try scanner.scanProviderRoot(.minimax, root);
+            } else {
+                scanner.warning_count += 1;
+            }
+        }
+    }
     for (source.extra_roots) |root| {
         if (!providerEnabled(source, root.provider)) continue;
         try scanner.scanProviderRoot(root.provider, root.path);
@@ -1127,6 +1141,7 @@ fn parseTranscriptBytes(allocator: std.mem.Allocator, provider: types.ProviderId
         .kimi => try kimi_provider.parseTranscript(allocator, bytes),
         .opencode => try opencode_provider.parseTranscript(allocator, bytes),
         .pi => try pi_provider.parseTranscript(allocator, bytes),
+        .minimax => try minimax_provider.parseTranscript(allocator, bytes),
     };
 }
 
@@ -1135,7 +1150,11 @@ pub fn providerFindCommand(provider: types.ProviderId, root: []const u8, out: []
     const find_root = providerFindRoot(provider, root, &kimi_root_buf) catch return error.CommandTooLong;
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, find_root) orelse return error.CommandTooLong;
-    const file_selector = if (provider == .kimi) " -path '*/agents/main/wire.jsonl'" else " -name '*.jsonl'";
+    const file_selector = switch (provider) {
+        .kimi => " -path '*/agents/main/wire.jsonl'",
+        .minimax => " -name 'messages.jsonl'",
+        else => " -name '*.jsonl'",
+    };
     // GNU find: emit "mtime<TAB>size<TAB>path", newest first, capped. The \t and \n
     // are literal escapes for find -printf (single-quoted so the shell preserves them).
     return std.mem.print(out, "find {s} -type f{s} -printf '%T@\\t%s\\t%p\\n' 2>/dev/null | sort -rn | head -500", .{ quoted, file_selector }) catch error.CommandTooLong;
@@ -1148,7 +1167,11 @@ pub fn providerFindCommandPlain(provider: types.ProviderId, root: []const u8, ou
     const find_root = providerFindRoot(provider, root, &kimi_root_buf) catch return error.CommandTooLong;
     var quoted_buf: [1024]u8 = undefined;
     const quoted = remote_file.shellQuote(&quoted_buf, find_root) orelse return error.CommandTooLong;
-    const file_selector = if (provider == .kimi) " -path '*/agents/main/wire.jsonl'" else " -name '*.jsonl'";
+    const file_selector = switch (provider) {
+        .kimi => " -path '*/agents/main/wire.jsonl'",
+        .minimax => " -name 'messages.jsonl'",
+        else => " -name '*.jsonl'",
+    };
     return std.mem.print(out, "find {s} -type f{s} | head -500", .{ quoted, file_selector }) catch error.CommandTooLong;
 }
 
@@ -1160,6 +1183,12 @@ fn providerFindRoot(provider: types.ProviderId, root: []const u8, out: []u8) ![]
             trimmed
         else
             std.mem.print(out, "{s}/sessions", .{trimmed}) catch error.CommandTooLong,
+        .minimax => if (pathEndsWithSegment(trimmed, "sessions"))
+            trimmed
+        else if (pathEndsWithSegment(trimmed, "v2"))
+            std.mem.print(out, "{s}/sessions", .{trimmed}) catch error.CommandTooLong
+        else
+            std.mem.print(out, "{s}/v2/sessions", .{trimmed}) catch error.CommandTooLong,
     };
 }
 
@@ -1298,6 +1327,18 @@ pub fn scanRemoteFilesystemSink(allocator: std.mem.Allocator, source: source_mod
             }
         }
     }
+    if (source.providers.minimax) {
+        if (source.minimax_root_override) |root| {
+            try scanner.scanProviderRoot(.minimax, root);
+        } else {
+            var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            if (source_mod.defaultRoot(.minimax, home, &root_buf)) |root| {
+                try scanner.scanProviderRoot(.minimax, root);
+            } else {
+                scanner.warning_count += 1;
+            }
+        }
+    }
     if (source.providers.opencode) {
         try scanner.scanOpencodeCli();
     }
@@ -1355,6 +1396,7 @@ pub fn freeTranscript(allocator: std.mem.Allocator, provider: types.ProviderId, 
         .kimi => kimi_provider.freeTranscript(allocator, messages),
         .opencode => opencode_provider.freeTranscript(allocator, messages),
         .pi => pi_provider.freeTranscript(allocator, messages),
+        .minimax => minimax_provider.freeTranscript(allocator, messages),
     }
 }
 
@@ -1666,6 +1708,7 @@ const LocalScan = struct {
             .claude => claude_provider.parseMetadata(self.allocator, candidate.path, bytes),
             .kimi => self.parseKimiMetadata(candidate, bytes),
             .pi => pi_provider.parseMetadata(self.allocator, candidate.path, bytes),
+            .minimax => self.parseMinimaxMetadata(candidate, bytes),
             // OpenCode rows come from scanOpencodeCli; file candidates never carry it.
             .opencode => unreachable,
         }) catch |err| switch (err) {
@@ -1701,6 +1744,22 @@ const LocalScan = struct {
             ai_history_cache.freeRecord(self.allocator, &mutable);
         }
         try self.cache_records.append(self.allocator, cloned);
+    }
+
+    fn parseMinimaxMetadata(self: *LocalScan, candidate: Candidate, transcript_bytes: []const u8) !types.SessionMeta {
+        const manifest_bytes = if (try minimax_provider.siblingPath(self.allocator, candidate.path, "manifest.json")) |p| blk: {
+            defer self.allocator.free(p);
+            break :blk try self.readKimiFile(p);
+        } else try self.allocator.alloc(u8, 0);
+        defer self.allocator.free(manifest_bytes);
+
+        const llm_call_bytes = if (try minimax_provider.siblingPath(self.allocator, candidate.path, "llm-call.json")) |p| blk: {
+            defer self.allocator.free(p);
+            break :blk try self.readKimiFile(p);
+        } else try self.allocator.alloc(u8, 0);
+        defer self.allocator.free(llm_call_bytes);
+
+        return try minimax_provider.parseMetadata(self.allocator, candidate.path, transcript_bytes, manifest_bytes, llm_call_bytes);
     }
 
     fn parseKimiMetadata(self: *LocalScan, candidate: Candidate, transcript_bytes: []const u8) !types.SessionMeta {
@@ -1757,6 +1816,7 @@ fn providerRootForPath(source: source_mod.Source, provider: types.ProviderId, so
         .kimi => source.kimi_root_override,
         .opencode => source.opencode_root_override,
         .pi => source.pi_root_override,
+        .minimax => source.minimax_root_override,
     };
     if (explicit) |root| return root;
     for (source.extra_roots) |root| {
@@ -1884,6 +1944,7 @@ const RemoteScan = struct {
             .claude => claude_provider.parseMetadata(self.allocator, path, bytes),
             .kimi => self.parseKimiMetadata(path, bytes),
             .pi => pi_provider.parseMetadata(self.allocator, path, bytes),
+            .minimax => self.parseMinimaxMetadata(path, bytes),
             // OpenCode rows come from scanOpencodeCli; remote paths never carry it.
             .opencode => unreachable,
         }) catch |err| switch (err) {
@@ -1919,6 +1980,22 @@ const RemoteScan = struct {
             ai_history_cache.freeRecord(self.allocator, &mutable);
         }
         try self.cache_records.append(self.allocator, cloned);
+    }
+
+    fn parseMinimaxMetadata(self: *RemoteScan, path: []const u8, transcript_bytes: []const u8) !types.SessionMeta {
+        const manifest_bytes = if (try minimax_provider.siblingPath(self.allocator, path, "manifest.json")) |p| blk: {
+            defer self.allocator.free(p);
+            break :blk try self.readKimiFile(p);
+        } else try self.allocator.alloc(u8, 0);
+        defer self.allocator.free(manifest_bytes);
+
+        const llm_call_bytes = if (try minimax_provider.siblingPath(self.allocator, path, "llm-call.json")) |p| blk: {
+            defer self.allocator.free(p);
+            break :blk try self.readKimiFile(p);
+        } else try self.allocator.alloc(u8, 0);
+        defer self.allocator.free(llm_call_bytes);
+
+        return try minimax_provider.parseMetadata(self.allocator, path, transcript_bytes, manifest_bytes, llm_call_bytes);
     }
 
     fn parseKimiMetadata(self: *RemoteScan, path: []const u8, transcript_bytes: []const u8) !types.SessionMeta {
@@ -1967,6 +2044,7 @@ fn providerEnabled(source: source_mod.Source, provider: types.ProviderId) bool {
         .kimi => source.providers.kimi,
         .opencode => source.providers.opencode,
         .pi => source.providers.pi,
+        .minimax => source.providers.minimax,
     };
 }
 
@@ -1975,6 +2053,7 @@ fn providerAcceptsJsonl(provider: types.ProviderId, abs_dir: []const u8, name: [
     return switch (provider) {
         .codex, .claude, .pi => true,
         .opencode => false,
+        .minimax => std.mem.eql(u8, name, "messages.jsonl"),
         .kimi => std.mem.eql(u8, name, "wire.jsonl") and
             std.mem.eql(u8, std.fs.path.basename(abs_dir), "main") and
             if (std.fs.path.dirname(abs_dir)) |parent|
@@ -3053,11 +3132,58 @@ test "ai_history_session: scanLocalFilesystem reads codex and claude jsonl files
         switch (row.provider) {
             .codex => codex_count += 1,
             .claude => claude_count += 1,
-            .kimi, .opencode, .pi => {},
+            .kimi, .opencode, .pi, .minimax => {},
         }
     }
     try std.testing.expectEqual(@as(usize, 1), codex_count);
     try std.testing.expectEqual(@as(usize, 1), claude_count);
+}
+
+test "ai_history_session: scanLocalFilesystem discovers MiniMax Code sessions and loads transcript" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const session_rel = ".minimax/v2/sessions/2026/12/21/02-33-25-599-session_bXZzX2JkODhiYjNhNmVhODRkNDM5MjdhM2JiZGRlM2Y4MmY1";
+    try tmp.dir.createDirPath(app_io.io(), session_rel);
+    try tmp.dir.writeFile(app_io.io(), .{
+        .sub_path = session_rel ++ "/manifest.json",
+        .data =
+        \\{"schemaVersion":1,"sessionId":"mvs_bd88bb3a6ea84d43927a3bbdde3f82f5","createdAtMs":1797820405599,"updatedAtMs":1797820405599}
+        ,
+    });
+    try tmp.dir.writeFile(app_io.io(), .{
+        .sub_path = session_rel ++ "/llm-call.json",
+        .data =
+        \\{"model":"MiniMax-M3.1-Flash","systemPrompt":"Session environment details:\n- Primary working directory: /tmp/demo-proj\n- Platform: linux"}
+        ,
+    });
+    try tmp.dir.writeFile(app_io.io(), .{
+        .sub_path = session_rel ++ "/messages.jsonl",
+        .data =
+        \\{"message_id":"m1","message":{"role":"user","content":[{"type":"text","text":"<system-reminder>ctx</system-reminder>\n\nCheck hello.txt"}],"timestamp":1797820406000,"canonicalTextRange":{"startOffset":40,"endOffset":55}}}
+        \\{"message_id":"m2","message":{"role":"assistant","content":[{"type":"text","text":"FOUND"}],"timestamp":1797820407000}}
+        \\
+        ,
+    });
+
+    var home_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = home_buf[0..try tmp.dir.realPathFile(app_io.io(), ".", &home_buf)];
+    const result = try scanLocalFilesystem(allocator, .{ .id = "local", .name = "Local", .target = .local, .providers = .{ .opencode = false } }, home);
+    defer freeScanResult(allocator, result);
+
+    try std.testing.expectEqual(@as(usize, 1), result.rows.len);
+    try std.testing.expectEqual(types.ProviderId.minimax, result.rows[0].provider);
+    try std.testing.expectEqual(types.ResumeKind.minimax_resume, result.rows[0].resume_kind);
+    try std.testing.expectEqualStrings("mvs_bd88bb3a6ea84d43927a3bbdde3f82f5", result.rows[0].session_id);
+    try std.testing.expectEqualStrings("Check hello.txt", result.rows[0].title);
+    try std.testing.expectEqualStrings("/tmp/demo-proj", result.rows[0].project_dir);
+
+    const transcript = try loadLocalTranscript(allocator, result.rows[0]);
+    defer freeTranscript(allocator, result.rows[0].provider, transcript);
+    try std.testing.expectEqual(@as(usize, 2), transcript.len);
+    try std.testing.expectEqualStrings("Check hello.txt", transcript[0].content);
+    try std.testing.expectEqualStrings("FOUND", transcript[1].content);
 }
 
 test "ai_history_session: scanLocalFilesystem keeps oversized codex metadata from prefix" {
@@ -3412,6 +3538,8 @@ test "ai_history_session: cycleCategory wraps forward and backward" {
     session.cycleCategory(1);
     try std.testing.expectEqual(types.CategoryFilter.pi, session.category);
     session.cycleCategory(1);
+    try std.testing.expectEqual(types.CategoryFilter.minimax, session.category);
+    session.cycleCategory(1);
     try std.testing.expectEqual(types.CategoryFilter.subagent, session.category);
     session.cycleCategory(1);
     try std.testing.expectEqual(types.CategoryFilter.all, session.category);
@@ -3736,8 +3864,8 @@ test "ai_history_session: moveFilterCursor walks categories then dates, applying
     };
     try session.replaceRows(&rows);
 
-    // Combined list: All, Codex, Claude, Kimi, OpenCode, Pi, Subagent, All dates, 20260602, 20260601 => 10 rows.
-    try std.testing.expectEqual(@as(usize, 10), session.filterRowCount());
+    // Combined list: All, Codex, Claude, Kimi, OpenCode, Pi, MiniMax Code, Subagent, All dates, 20260602, 20260601 => 11 rows.
+    try std.testing.expectEqual(@as(usize, 11), session.filterRowCount());
     try std.testing.expectEqual(types.CategoryFilter.all, session.category);
 
     session.moveFilterCursor(1); // -> Codex
@@ -3750,6 +3878,8 @@ test "ai_history_session: moveFilterCursor walks categories then dates, applying
     try std.testing.expectEqual(types.CategoryFilter.opencode, session.category);
     session.moveFilterCursor(1); // -> Pi
     try std.testing.expectEqual(types.CategoryFilter.pi, session.category);
+    session.moveFilterCursor(1); // -> MiniMax Code
+    try std.testing.expectEqual(types.CategoryFilter.minimax, session.category);
     session.moveFilterCursor(1); // -> Subagent
     try std.testing.expectEqual(types.CategoryFilter.subagent, session.category);
     session.moveFilterCursor(1); // -> All dates (date filter cleared, category kept)

@@ -34,6 +34,7 @@ pub fn appForProvider(provider: session_types.ProviderId) detector.App {
         .kimi => .kimi,
         .opencode => .opencode,
         .pi => .pi,
+        .minimax => .minimax,
     };
 }
 

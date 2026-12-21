@@ -494,6 +494,7 @@ test {
     _ = @import("terminal_agents/sessions/provider_codex.zig");
     _ = @import("terminal_agents/sessions/provider_claude.zig");
     _ = @import("terminal_agents/sessions/provider_kimi.zig");
+    _ = @import("terminal_agents/sessions/provider_minimax.zig");
     _ = @import("terminal_agents/sessions/provider_opencode.zig");
     _ = @import("terminal_agents/sessions/source.zig");
     _ = @import("terminal_agents/sessions/cache.zig");
