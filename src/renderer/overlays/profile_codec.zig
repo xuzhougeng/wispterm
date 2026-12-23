@@ -68,8 +68,27 @@ pub fn profileField(profile: *const SshProfile, field: SshField) []const u8 {
 pub fn copySshProfileField(profile: *SshProfile, field: SshField, value: []const u8) void {
     const idx: usize = @backingInt(field);
     const len = @min(value.len, SSH_FIELD_MAX);
-    @memcpy(profile.fields[idx][0..len], value[0..len]);
+    // `value` may be this very field (an edit that keeps the password).
+    @memmove(profile.fields[idx][0..len], value[0..len]);
     profile.lens[idx] = len;
+}
+
+/// Whether `edited` still reaches the server `saved` keeps a password for, by
+/// the same route. The agent may edit a profile without knowing its password;
+/// if the host, port, jump host or proxy changed, keeping it would hand it to
+/// whatever answers there.
+pub fn reachesSameServer(saved: *const SshProfile, edited: *const SshProfile) bool {
+    for ([_]SshField{ .ip, .port, .proxy_jump, .proxy_type, .proxy_host, .proxy_port }) |field| {
+        const default: []const u8 = switch (field) {
+            .port => "22",
+            .proxy_type => "none",
+            else => "",
+        };
+        const a = profileField(saved, field);
+        const b = profileField(edited, field);
+        if (!std.ascii.eqlIgnoreCase(if (a.len > 0) a else default, if (b.len > 0) b else default)) return false;
+    }
+    return true;
 }
 
 pub fn makeSshProfile(name: []const u8, host: []const u8, user: []const u8, port: []const u8) SshProfile {
@@ -161,6 +180,23 @@ test "profile codec keeps only profiles that appeared on disk after the cache lo
     const known = [_]u64{ profileNameHash("box"), profileNameHash("old") };
     try appendNewDiskLines(allocator, &out, disk, &.{"box"}, &known);
     try std.testing.expectEqualStrings("6E6577\t33\n", out.items);
+}
+
+test "an edited profile keeps its password only for the same server and route" {
+    const saved = makeSshProfile("lab", "lab.example", "alice", "22");
+    var edited = makeSshProfile("Lab 2", "LAB.example", "bob", "");
+    copySshProfileField(&edited, .proxy_type, "none");
+    try std.testing.expect(reachesSameServer(&saved, &edited));
+    for ([_]struct { SshField, []const u8 }{
+        .{ .ip, "127.0.0.1" },
+        .{ .port, "2222" },
+        .{ .proxy_jump, "me@relay" },
+        .{ .proxy_type, "socks5" },
+    }) |change| {
+        var moved = saved;
+        copySshProfileField(&moved, change[0], change[1]);
+        try std.testing.expect(!reachesSameServer(&saved, &moved));
+    }
 }
 
 /// Decode one tab-separated, hex-encoded SSH profile line into an `SshProfile`.

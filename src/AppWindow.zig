@@ -2632,9 +2632,8 @@ pub fn setSshHostsContentForTest(content: ?[]const u8) void {
 /// Read the encoded ssh_hosts file. Caller frees. Returns null when unavailable.
 fn readSshHostsContent(allocator: std.mem.Allocator) ?[]u8 {
     if (g_ssh_hosts_content_for_test) |content| return allocator.dupe(u8, content) catch null;
-    const path = platform_dirs.sshHostsPath(allocator) catch return null;
-    defer allocator.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch null;
+    const opened = ssh_profile_store.readProfiles(allocator) catch return null;
+    return opened.content;
 }
 
 pub fn portForwardingOpenEdit() bool {

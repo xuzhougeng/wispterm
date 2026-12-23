@@ -2,7 +2,7 @@ const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const profile_codec = @import("../../renderer/overlays/profile_codec.zig");
 const platform_dirs = @import("../../platform/dirs.zig");
-const platform_atomic_file = @import("../../platform/atomic_file.zig");
+const profile_seal = @import("../../credential/profile_seal.zig");
 
 pub const magpie = @import("magpie.zig");
 
@@ -15,18 +15,24 @@ pub fn loadAvailableProfiles(allocator: std.mem.Allocator, out: []profile_codec.
     return magpie.append(managed, out, count);
 }
 
-pub const AI_PROFILES_HEADER = "# WispTerm AI Chat profiles. Fields are hex encoded: name, base_url, api_key, model, system_prompt, thinking, reasoning_effort, stream, agent, protocol, max_tokens, vision, command.\n";
+pub const AI_PROFILES_HEADER = "# WispTerm AI Chat profiles. Fields are hex encoded: name, base_url, api_key, model, system_prompt, thinking, reasoning_effort, stream, agent, protocol, max_tokens, vision, command. The API key is encrypted.\n";
 
 pub fn profilesPath(allocator: std.mem.Allocator) ![]const u8 {
     return platform_dirs.aiProfilesPath(allocator);
 }
 
-pub fn loadProfiles(allocator: std.mem.Allocator, out: []profile_codec.AiProfile) usize {
-    const path = profilesPath(allocator) catch return 0;
+/// The profile file with its secrets opened, in the hex form the parsers here
+/// take. An older unsealed file is encrypted on the way (profile_seal.zig).
+pub fn readProfiles(allocator: std.mem.Allocator) !profile_seal.Opened {
+    const path = try profilesPath(allocator);
     defer allocator.free(path);
-    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return 0;
-    defer allocator.free(content);
-    return loadProfilesFromContent(content, out);
+    return profile_seal.readFile(allocator, path, .ai);
+}
+
+pub fn loadProfiles(allocator: std.mem.Allocator, out: []profile_codec.AiProfile) usize {
+    const opened = readProfiles(allocator) catch return 0;
+    defer opened.deinit(allocator);
+    return loadProfilesFromContent(opened.content, out);
 }
 
 pub fn loadProfilesFromContent(content: []const u8, out: []profile_codec.AiProfile) usize {
@@ -80,8 +86,7 @@ pub fn saveProfilesKeepingNew(allocator: std.mem.Allocator, profiles: []const pr
         }
         profile_codec.appendNewDiskLines(allocator, &out, disk, names[0..name_count], seen) catch return false;
     }
-    // Holds API keys (only hex-encoded), so owner-only like oauth.json.
-    platform_atomic_file.writeFileReplaceSafeWithOptions(path, out.items, .{ .mode = 0o600 }) catch return false;
+    profile_seal.writeFile(allocator, path, .ai, out.items) catch return false;
     return true;
 }
 

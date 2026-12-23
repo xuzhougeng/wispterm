@@ -3,21 +3,27 @@ const std = @import("std");
 const ssh_connection = @import("connection.zig");
 const profile_codec = @import("../renderer/overlays/profile_codec.zig");
 const platform_dirs = @import("../platform/dirs.zig");
-const platform_atomic_file = @import("../platform/atomic_file.zig");
+const profile_seal = @import("../credential/profile_seal.zig");
 const command_palette_model = @import("../command/palette_model.zig");
 
-pub const SSH_PROFILES_HEADER = "# WispTerm SSH profiles. Fields are hex encoded: name, host, user, password, port, proxy_jump, auth_method, identity_file, proxy_type, proxy_host, proxy_port.\n";
+pub const SSH_PROFILES_HEADER = "# WispTerm SSH profiles. Fields are hex encoded: name, host, user, password, port, proxy_jump, auth_method, identity_file, proxy_type, proxy_host, proxy_port. The password is encrypted.\n";
 
 pub fn profilesPath(allocator: std.mem.Allocator) ![]const u8 {
     return platform_dirs.sshHostsPath(allocator);
 }
 
-pub fn loadProfiles(allocator: std.mem.Allocator, out: []profile_codec.SshProfile) usize {
-    const path = profilesPath(allocator) catch return 0;
+/// The profile file with its secrets opened, in the hex form the parsers here
+/// take. An older unsealed file is encrypted on the way (profile_seal.zig).
+pub fn readProfiles(allocator: std.mem.Allocator) !profile_seal.Opened {
+    const path = try profilesPath(allocator);
     defer allocator.free(path);
-    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return 0;
-    defer allocator.free(content);
-    return loadProfilesFromContent(content, out);
+    return profile_seal.readFile(allocator, path, .ssh);
+}
+
+pub fn loadProfiles(allocator: std.mem.Allocator, out: []profile_codec.SshProfile) usize {
+    const opened = readProfiles(allocator) catch return 0;
+    defer opened.deinit(allocator);
+    return loadProfilesFromContent(opened.content, out);
 }
 
 pub fn loadProfilesFromContent(content: []const u8, out: []profile_codec.SshProfile) usize {
@@ -65,7 +71,7 @@ pub fn saveProfilesKeepingNew(allocator: std.mem.Allocator, profiles: []const pr
         for (profiles, names) |*profile, *name| name.* = profile_codec.profileField(profile, .name);
         profile_codec.appendNewDiskLines(allocator, &out, disk, names, seen) catch return false;
     }
-    platform_atomic_file.writeFileReplaceSafe(path, out.items) catch return false;
+    profile_seal.writeFile(allocator, path, .ssh, out.items) catch return false;
     return true;
 }
 
@@ -86,11 +92,9 @@ fn appendHexField(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8)
 }
 
 pub fn connectionByName(allocator: std.mem.Allocator, profile_name: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {
-    const path = profilesPath(allocator) catch return null;
-    defer allocator.free(path);
-    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return null;
-    defer allocator.free(content);
-    return findConnectionInContent(content, profile_name, legacy_algorithms);
+    const opened = readProfiles(allocator) catch return null;
+    defer opened.deinit(allocator);
+    return findConnectionInContent(opened.content, profile_name, legacy_algorithms);
 }
 
 pub fn findConnectionInContent(content: []const u8, profile_name: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {
@@ -108,11 +112,9 @@ pub fn findConnectionInContent(content: []const u8, profile_name: []const u8, le
 /// Like `connectionByName`, but also matches a saved profile's host/IP when the
 /// name does not hit. Name wins so two profiles that share a host stay distinct.
 pub fn connectionByNameOrHost(allocator: std.mem.Allocator, key: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {
-    const path = profilesPath(allocator) catch return null;
-    defer allocator.free(path);
-    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(1024 * 1024)) catch return null;
-    defer allocator.free(content);
-    return findConnectionInContentByNameOrHost(content, key, legacy_algorithms);
+    const opened = readProfiles(allocator) catch return null;
+    defer opened.deinit(allocator);
+    return findConnectionInContentByNameOrHost(opened.content, key, legacy_algorithms);
 }
 
 pub fn findConnectionInContentByNameOrHost(content: []const u8, key: []const u8, legacy_algorithms: bool) ?ssh_connection.SshConnection {

@@ -6,7 +6,9 @@
 //!   into is sealed with the sync key) and pulled secrets are re-sealed with
 //!   this computer's vault key.
 //! - ssh_hosts / ai_profiles: one hex-encoded line per profile, keyed by the
-//!   decoded name. Lines are copied verbatim, so both files keep their format.
+//!   decoded name. The secret column is sealed on disk with this computer's key
+//!   (credential/profile_seal.zig); here lines are opened, so the manifest
+//!   carries what every computer can read and pulled lines are sealed anew.
 //! - history: agent-history sessions through `HistoryPort`, so the app's
 //!   in-memory store (and its flush scheduler) stays the only writer.
 //!
@@ -19,6 +21,7 @@ const builtin = @import("builtin");
 const crypto = @import("crypto.zig");
 const merge = @import("merge.zig");
 const credential_store = @import("../credential/store.zig");
+const profile_seal = @import("../credential/profile_seal.zig");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
 
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -239,6 +242,8 @@ pub const LineFile = struct {
     /// How many profiles the app's list holds; at the cap, missing items are
     /// not read as deletions.
     cap: usize,
+    /// Which column is sealed on disk; null = none (tests).
+    sealed: ?profile_seal.Kind = null,
     original: []const u8 = "",
     preamble: []const u8 = "",
     lines: []Line = &.{},
@@ -258,7 +263,14 @@ pub const LineFile = struct {
             return .{ .items = &.{}, .missing = true, .changed_at = now };
         };
         self.original = read.bytes;
-        try self.parse(arena, read.bytes);
+        var content = read.bytes;
+        if (self.sealed) |kind| {
+            const opened = try profile_seal.open(arena, read.bytes, kind);
+            // Syncing would spread the empty password it reads as.
+            if (opened.locked > 0) return error.KeychainUnavailable;
+            content = opened.content;
+        }
+        try self.parse(arena, content);
         const items = try arena.alloc(merge.LocalItem, self.lines.len);
         for (self.lines, items) |line, *item| item.* = .{ .key = line.key, .token = try hexToken(arena, line.text) };
         return .{ .items = items, .capped = self.lines.len >= self.cap, .changed_at = read.mtime_ms };
@@ -327,7 +339,9 @@ pub const LineFile = struct {
             try tokens.put(d.key, try hexToken(arena, text));
         }
         if (std.fs.path.dirname(self.path)) |dir| try std.Io.Dir.cwd().createDirPath(app_io.io(), dir);
-        try platform_atomic_file.writeFileReplaceSafe(self.path, out.items);
+        if (self.sealed) |kind| {
+            try profile_seal.writeFile(arena, self.path, kind, out.items);
+        } else try platform_atomic_file.writeFileReplaceSafe(self.path, out.items);
         return tokens;
     }
 
@@ -472,6 +486,43 @@ test "sync kinds: line files key by decoded name, keep the header and dedupe nam
     const written = try tmp.dir.readFileAlloc(app_io.io(), "ssh_hosts", a, .limited(1 << 20));
     const expected = try a.print("# header\n{s}\n{s}\n{s}\n", .{ box_new, box2, web });
     try std.testing.expectEqualStrings(expected, written);
+}
+
+test "sync kinds: sealed profile lines travel opened and are sealed again on pull" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
+    const path = try std.fs.path.join(a, &.{ dir, "ssh_hosts" });
+    const lab = try hexLine(a, &.{ "lab", "lab.example", "alice", "Fake-Pw-83x!", "22" });
+    const web = try hexLine(a, &.{ "web", "web.example", "bob", "Other-Pw-9", "22" });
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ssh_hosts", .data = try a.print("{s}\n", .{lab}) });
+
+    // The token before and after the file is sealed is the same: upgrading
+    // does not look like an edit of every profile.
+    var file = LineFile{ .path = path, .header = "", .cap = 128, .sealed = .ssh };
+    const before = (try file.adapter().snapshot(a, 1)).items[0].token;
+    (try profile_seal.readFile(a, path, .ssh)).deinit(a);
+    const after = (try file.adapter().snapshot(a, 1)).items[0].token;
+    try std.testing.expectEqualStrings(before, after);
+    try std.testing.expectEqualStrings(lab, try file.adapter().payload(a, "lab"));
+
+    var pulled = Payloads.init(a);
+    try pulled.put("web", web);
+    _ = try file.adapter().apply(a, &.{.{ .key = "web", .keep = true, .pull = true }}, &pulled);
+    const raw = try tmp.dir.readFileAlloc(app_io.io(), "ssh_hosts", a, .limited(1 << 20));
+    for ([_][]const u8{ "Fake-Pw-83x!", "Other-Pw-9" }) |secret| {
+        try std.testing.expect(std.mem.indexOf(u8, raw, try hexLine(a, &.{secret})) == null);
+    }
+    const opened = try profile_seal.open(a, raw, .ssh);
+    try std.testing.expectEqualStrings(try a.print("{s}\n{s}\n", .{ lab, web }), opened.content);
+
+    // A line this computer cannot open stops the sync instead of losing it.
+    const moved = try std.mem.replaceOwned(u8, a, raw, try hexLine(a, &.{"lab.example"}), try hexLine(a, &.{"bad.example"}));
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ssh_hosts", .data = moved });
+    try std.testing.expectError(error.KeychainUnavailable, file.adapter().snapshot(a, 1));
 }
 
 test "sync kinds: a file changed during the sync is not overwritten" {

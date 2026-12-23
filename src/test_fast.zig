@@ -457,6 +457,7 @@ test {
     _ = @import("credential/store.zig");
     _ = @import("credential/page.zig");
     _ = @import("credential/redact.zig");
+    _ = @import("credential/profile_seal.zig");
     _ = @import("renderer/password_store_renderer.zig");
     _ = @import("sync/crypto.zig");
     _ = @import("sync/merge.zig");
@@ -475,6 +476,7 @@ test {
     _ = @import("agent_tools/sessions.zig");
     _ = @import("agent_tools/access.zig");
     _ = @import("agent_tools/files.zig");
+    _ = @import("agent_tools/profile_guard.zig");
     _ = @import("agent_tools/transfer.zig");
     _ = @import("agent_tools/exec.zig");
     _ = @import("agent_tools/dynamic.zig");

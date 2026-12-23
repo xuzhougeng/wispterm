@@ -886,7 +886,15 @@ pub fn build(b: *std.Build) void {
         .name = "wispterm-memory-digest",
         .root_module = memory_digest_mod,
     });
+    if (platform.supports_app_bundle) apple_sdk.addPaths(b, memory_digest_exe) catch @panic("failed to locate Apple SDK for the memory-digest scanner");
     if (platform.supports_gui_subsystem) memory_digest_exe.subsystem = .console;
+    if (target.result.os.tag == .macos) {
+        // Saved profiles are encrypted with the key in the login Keychain.
+        memory_digest_mod.addCSourceFile(.{ .file = b.path("src/platform/vault_key_macos_bridge.m") });
+        memory_digest_mod.linkFramework("CoreFoundation", .{});
+        memory_digest_mod.linkFramework("Security", .{});
+        memory_digest_mod.link_libc = true;
+    }
     const memory_digest_step = b.step("memory-digest", "Build the dev memory-digest scanner CLI (not bundled with the app)");
     memory_digest_step.dependOn(&b.addInstallArtifact(memory_digest_exe, .{}).step);
 

@@ -9,6 +9,7 @@ const platform_pty_command = @import("../platform/pty_command.zig");
 const platform_wsl = @import("../platform/wsl.zig");
 const scp = @import("../ssh/scp.zig");
 const terminal_tools = @import("terminal.zig");
+const profile_guard = @import("profile_guard.zig");
 const tool_access = @import("access.zig");
 const tool_output = @import("output.zig");
 
@@ -147,7 +148,23 @@ fn fileTargetCwd(ctx: *ToolContext, target: FileTarget) ?[]const u8 {
     };
 }
 
+/// Resolve a tool's path argument. Fails for a saved-profile file: the dispatch
+/// guard cannot see one named relative to a terminal's directory.
 fn resolveEndpointPath(ctx: *ToolContext, endpoint: CopyEndpoint, path: []const u8) ![]u8 {
+    return refuseSavedSecrets(ctx, try joinEndpointPath(ctx, endpoint, path));
+}
+
+fn resolveFileTargetPath(ctx: *ToolContext, target: FileTarget, path: []const u8) ![]u8 {
+    return refuseSavedSecrets(ctx, try joinFileTargetPath(ctx, target, path));
+}
+
+fn refuseSavedSecrets(ctx: *ToolContext, resolved: []u8) ![]u8 {
+    errdefer ctx.allocator.free(resolved);
+    if (try profile_guard.isProtectedPath(ctx.allocator, resolved, null)) return error.HoldsSavedSecrets;
+    return resolved;
+}
+
+fn joinEndpointPath(ctx: *ToolContext, endpoint: CopyEndpoint, path: []const u8) ![]u8 {
     return switch (endpoint) {
         .local => {
             if (std.fs.path.isAbsolute(path)) return ctx.allocator.dupe(u8, path);
@@ -163,7 +180,7 @@ fn resolveEndpointPath(ctx: *ToolContext, endpoint: CopyEndpoint, path: []const 
     };
 }
 
-fn resolveFileTargetPath(ctx: *ToolContext, target: FileTarget, path: []const u8) ![]u8 {
+fn joinFileTargetPath(ctx: *ToolContext, target: FileTarget, path: []const u8) ![]u8 {
     return switch (target) {
         .local => resolveLocalPath(ctx.allocator, path, fileTargetCwd(ctx, target)),
         .wsl, .remote => {
