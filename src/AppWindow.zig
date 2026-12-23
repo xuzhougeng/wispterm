@@ -6632,6 +6632,10 @@ fn openDefaultAiAgentForRemoteSync() remote_sync.AiAgentOpenStatus {
     };
 }
 
+fn openCopilotForRemoteSync(t: *tab.TabState) ?*ai_chat.Session {
+    return copilot_sidebar.openForTab(copilotSidebarHost(), t);
+}
+
 fn remoteSyncHost() remote_sync.Host {
     const hub = if (g_app) |app| app.remote_hub else null;
     return .{
@@ -6641,6 +6645,7 @@ fn remoteSyncHost() remote_sync.Host {
         .allocator = g_allocator,
         .markUiDirty = markRemoteSyncUiDirty,
         .openDefaultAiAgentForRemote = openDefaultAiAgentForRemoteSync,
+        .openCopilotForRemote = openCopilotForRemoteSync,
     };
 }
 

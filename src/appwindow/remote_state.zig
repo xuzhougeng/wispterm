@@ -2,9 +2,13 @@ const std = @import("std");
 
 pub const MAX_REMOTE_AI_SINKS: usize = 32;
 
+/// Which conversation of a tab remote input is for.
+pub const AiInputTarget = enum { chat, copilot };
+
 pub const AiInputSink = struct {
     native_handle_bits: usize = 0,
     tab_index: usize = 0,
+    target: AiInputTarget = .chat,
     registered: bool = false,
 };
 
@@ -14,6 +18,9 @@ pub const State = struct {
     /// passed. The main loop owes it one trailing send.
     layout_pending: bool = false,
     ai_sinks: [MAX_REMOTE_AI_SINKS]AiInputSink = @splat(.{}),
+    /// Separate from `ai_sinks`: the hub keeps a pointer to each sink, and a
+    /// tab index can change from an AI Chat tab to a terminal tab.
+    copilot_sinks: [MAX_REMOTE_AI_SINKS]AiInputSink = @splat(.{}),
     last_transfer_notification_seq: u64 = 0,
 
     pub fn shouldSendLayout(self: *State, now_ms: i64, interval_ms: i64) bool {
@@ -43,6 +50,17 @@ pub const State = struct {
         if (tab_index >= self.ai_sinks.len) return null;
         self.ai_sinks[tab_index] = .{ .native_handle_bits = native_handle_bits, .tab_index = tab_index, .registered = true };
         return &self.ai_sinks[tab_index];
+    }
+
+    pub fn recordCopilotSink(self: *State, tab_index: usize, native_handle_bits: usize) ?*AiInputSink {
+        if (tab_index >= self.copilot_sinks.len) return null;
+        self.copilot_sinks[tab_index] = .{
+            .native_handle_bits = native_handle_bits,
+            .tab_index = tab_index,
+            .target = .copilot,
+            .registered = true,
+        };
+        return &self.copilot_sinks[tab_index];
     }
 
     pub fn aiSink(self: *State, tab_index: usize) ?*AiInputSink {
@@ -102,6 +120,16 @@ test "remote state records ai input sinks by index" {
 
     try std.testing.expectEqual(sink, state.aiSink(2).?);
     try std.testing.expectEqual(@as(?*AiInputSink, null), state.recordAiSink(MAX_REMOTE_AI_SINKS, 1));
+}
+
+test "remote state keeps the copilot sink of a tab apart from its chat sink" {
+    var state = State{};
+    const chat = state.recordAiSink(1, 0x10).?;
+    const copilot = state.recordCopilotSink(1, 0x10).?;
+    try std.testing.expect(chat != copilot);
+    try std.testing.expectEqual(AiInputTarget.chat, chat.target);
+    try std.testing.expectEqual(AiInputTarget.copilot, copilot.target);
+    try std.testing.expectEqual(@as(?*AiInputSink, null), state.recordCopilotSink(MAX_REMOTE_AI_SINKS, 1));
 }
 
 test "remote state dedupes transfer notifications by sequence" {
