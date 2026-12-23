@@ -429,6 +429,11 @@ Local slash commands (handled in the panel, without calling the model):
   Code, or REPL task is still running. It schedules a one-shot continuation
   through the same `/watch` store, then resumes this session later and checks
   progress with `terminal_snapshot` before acting.
+  When a reply promises a later check but nothing is scheduled, WispTerm asks
+  the model once to schedule it, and otherwise says so at the end of the reply.
+- Follow-up messages include the recent tool calls of earlier turns, with long
+  results shortened (at most 40 calls). They stay in memory: a conversation
+  reopened from history continues without them.
 - `/remember <fact>` saves a long-term memory in the project tier when a
   working directory is set, otherwise in the global tier. `/记住` is the Chinese
   alias.

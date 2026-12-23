@@ -14,6 +14,7 @@ const ai_chat = @import("session.zig");
 const ai_chat_protocol = @import("protocol.zig");
 const ai_chat_skills = @import("skills.zig");
 const ai_skill_distill = @import("distill.zig");
+const tool_replay = @import("tool_replay.zig");
 const turn_stats = @import("turn_stats.zig");
 
 const Session = ai_chat.Session;
@@ -229,6 +230,28 @@ pub fn appendProgressMessageCollapsed(session: *Session, text: []const u8, colla
     });
     session.scroll_px = 1_000_000;
     session.setStatusLocked("Running tools...");
+}
+
+/// Attach what a finished call did to its progress row, so later turns can
+/// send it to the model. Best effort: without it the call is just not replayed.
+pub fn attachToolReplay(session: *Session, progress: []const u8, name: []const u8, arguments: []const u8, result: []const u8) !void {
+    const allocator = session.allocator;
+    const args = try session.secret_filter.redactAlloc(allocator, arguments);
+    defer allocator.free(args);
+    const replay = (try tool_replay.ToolReplay.init(allocator, name, args, result)) orelse return;
+
+    session.mutex.lock();
+    defer session.mutex.unlock();
+    var i = session.messages.items.len;
+    while (i > 0) {
+        i -= 1;
+        const msg = &session.messages.items[i];
+        if (msg.role == .user) break;
+        if (msg.role != .tool or msg.tool_replay != null or !std.mem.eql(u8, msg.content, progress)) continue;
+        msg.tool_replay = replay;
+        return;
+    }
+    replay.deinit(allocator);
 }
 
 pub fn appendReplayableToolMessage(
