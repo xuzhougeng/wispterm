@@ -1,7 +1,9 @@
 //! Keeps the secrets of saved profiles away from the AI agent at every
 //! permission level: SSH passwords (`ssh_hosts`), model API keys
 //! (`ai_profiles`), and the password store's key file (`passwords.key`). The
-//! profile files are only hex encoded, so reading one is knowing the password.
+//! files are encrypted at rest (credential/profile_seal.zig); this guard also
+//! covers a file not converted yet, Linux (whose key is a file the same user
+//! can read), and secrets that show up elsewhere, such as on a terminal.
 //!
 //! Two layers, both applied by `mod.executeToolCall` with no approval path:
 //!
@@ -13,21 +15,22 @@
 //!    shell can always hide a file name from layer 1 (variables, scripts), so
 //!    this one looks at what comes back instead.
 //!
-//! Neither is a sandbox: a command that re-encodes or splits a secret (base64
-//! of the file, one character per line) passes both. Only encrypting the files
-//! at rest, as credential/store.zig does, closes that.
+//! Neither is a sandbox: a command that re-encodes or splits a secret (base64,
+//! one character per line) passes both. What stops that is the encryption.
 const app_io = @import("../runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const platform_dirs = @import("../platform/dirs.zig");
+const profile_seal = @import("../credential/profile_seal.zig");
 const profile_codec = @import("../renderer/overlays/profile_codec.zig");
 const redact = @import("../credential/redact.zig");
 const WipingAllocator = @import("../sync/wiping_allocator.zig").WipingAllocator;
 
 const SSH_FILE = "ssh_hosts";
 const AI_FILE = "ai_profiles";
+/// The encryption key's Keychain item, and the entropy of its DPAPI blob.
+const KEY_NAME = "WispTerm Password Store";
 const PROTECTED_FILES = [_][]const u8{ SSH_FILE, AI_FILE, "passwords.key" };
-const MAX_FILE_BYTES = 16 * 1024 * 1024;
 
 pub const REFUSAL = "BLOCKED: this file holds the user's saved SSH passwords or API keys. No permission level lets the agent read, copy or change it, and no approval can be given. Do not try another way. To use a saved server call ssh_profile_connect with its name; to change a profile use ssh_profile_save or ask the user.";
 
@@ -114,6 +117,7 @@ const Site = struct {
     }
 
     fn namesInCommand(self: Site, command: []const u8, cwd: ?[]const u8) !bool {
+        if (std.ascii.findIgnoreCase(command, KEY_NAME) != null) return true;
         const raw = try flattenShell(self.arena, command);
         const text = try normalize(self.arena, raw);
         if (self.spelled(text)) return true;
@@ -352,23 +356,25 @@ pub fn maskOwned(allocator: std.mem.Allocator, text: []u8) ![]u8 {
     const dir = Site.init(a).dir orelse return text;
 
     var patterns: std.ArrayListUnmanaged(Pattern) = .empty;
-    try addSecrets(a, &patterns, dir, SSH_FILE, @backingInt(profile_codec.SshField.password), MIN_PASSWORD, MIN_HEX);
-    try addSecrets(a, &patterns, dir, AI_FILE, @backingInt(profile_codec.AiField.api_key), MIN_API_KEY, MIN_API_KEY);
+    try addSecrets(a, &patterns, dir, SSH_FILE, .ssh, MIN_PASSWORD, MIN_HEX);
+    try addSecrets(a, &patterns, dir, AI_FILE, .ai, MIN_API_KEY, MIN_API_KEY);
     return maskPatterns(allocator, text, patterns.items);
 }
 
-fn addSecrets(a: std.mem.Allocator, patterns: *std.ArrayListUnmanaged(Pattern), dir: []const u8, file: []const u8, column: usize, min_plain: usize, min_hex: usize) !void {
+fn addSecrets(a: std.mem.Allocator, patterns: *std.ArrayListUnmanaged(Pattern), dir: []const u8, file: []const u8, kind: profile_seal.Kind, min_plain: usize, min_hex: usize) !void {
     const path = try std.fs.path.join(a, &.{ dir, file });
-    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, a, .limited(MAX_FILE_BYTES)) catch |err| switch (err) {
+    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, a, .limited(profile_seal.MAX_FILE_BYTES)) catch |err| switch (err) {
         error.FileNotFound => return,
         // Unknown secrets cannot be masked: withhold the output instead.
         else => return error.SavedSecretsUnreadable,
     };
-    var lines = std.mem.tokenizeAny(u8, content, "\r\n");
+    // A secret that cannot be opened now cannot have been shown either.
+    const opened = try profile_seal.open(a, content, kind);
+    var lines = std.mem.tokenizeAny(u8, opened.content, "\r\n");
     while (lines.next()) |line| {
         if (line[0] == '#') continue;
         var fields = std.mem.splitScalar(u8, line, '\t');
-        for (0..column) |_| _ = fields.next();
+        for (0..kind.secretColumn()) |_| _ = fields.next();
         const hex = fields.next() orelse continue;
         const plain = try a.alloc(u8, hex.len / 2);
         _ = profile_codec.decodeHexFieldToSlice(hex, plain) orelse continue;
@@ -436,6 +442,7 @@ test "commands that name a saved-profile file are refused however it is spelled"
         "type %APPDATA%/wispterm/ssh_hosts",
         "Get-Content $env:APPDATA/wispterm/SSH_HOSTS",
         "base64 ~/.config/wispterm/passwords.key",
+        "security find-generic-password -s 'WispTerm Password Store' -w",
     }) |command| {
         errdefer std.debug.print("not refused: {s}\n", .{command});
         try std.testing.expect(try isProtectedCommand(a, command, null));

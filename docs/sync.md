@@ -64,7 +64,7 @@ or AI profile (by name), an agent-history session (by id).
 - The passphrase is never stored. This computer keeps only the derived key, and
   that key and the WebDAV password are sealed with the same OS-held key as the
   Password Store (login Keychain on macOS, DPAPI on Windows).
-- Password Store secrets are decrypted only inside a sync run and re-encrypted
+- Password Store secrets, SSH passwords and API keys are decrypted only inside a sync run and re-encrypted
   with each computer's own key when they arrive.
 - The drive holds `wispterm-sync.json` (format, Argon2id salt and parameters,
   and a sealed check value; no data), `passwords.wsync`, `ssh_hosts.wsync`,
@@ -94,6 +94,7 @@ not touched.
 | Could not reach the drive | Check the network, proxy, or the WebDAV URL. |
 | A file on the drive could not be decrypted | Another passphrase was used for this folder, or a file was damaged. |
 | The sync folder was not found | Mount/sign in to the drive client, or fix the path. |
+| Could not use this computer's keychain | Allow WispTerm to use its key. If an SSH host or AI profile was copied from another computer, enter its password or API key again or delete it. |
 | A file changed while syncing | Nothing to do; the next sync merges it. |
 
 Ghostty has no settings or data sync, so this feature has no Ghostty

@@ -457,6 +457,7 @@ test {
     _ = @import("credential/store.zig");
     _ = @import("credential/page.zig");
     _ = @import("credential/redact.zig");
+    _ = @import("credential/profile_seal.zig");
     _ = @import("renderer/password_store_renderer.zig");
     _ = @import("sync/crypto.zig");
     _ = @import("sync/merge.zig");

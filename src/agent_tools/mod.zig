@@ -23,6 +23,7 @@ const ai_agent_access = @import("../agent/access.zig");
 const agent_research = @import("research.zig");
 const knowledge = @import("knowledge.zig");
 const profile_guard = @import("profile_guard.zig");
+const profile_seal = @import("../credential/profile_seal.zig");
 const agent_memory_tool = @import("memory.zig");
 const agent_memory_search = @import("memory_search.zig");
 const agent_system_time = @import("system_time.zig");
@@ -1523,10 +1524,19 @@ test "saved profile secrets never reach the agent at any permission level" {
     defer fake.deinit();
     const shell = platform_process.localCommandToolName();
 
-    for ([_]types.AgentPermission{ .confirm, .auto, .full }) |permission| {
+    // Older, hex-only files first, then the same files encrypted on first load.
+    for ([_]bool{ false, true }) |sealed| for ([_]types.AgentPermission{ .confirm, .auto, .full }) |permission| {
         for ([_][]const u8{ "ssh_hosts", "ai_profiles" }) |file| {
             const path = try std.fs.path.join(a, &.{ fake.root, file });
             defer a.free(path);
+            if (sealed) {
+                const kind: profile_seal.Kind = if (std.mem.eql(u8, file, "ssh_hosts")) .ssh else .ai;
+                (try profile_seal.readFile(a, path, kind)).deinit(a);
+                // What a command that evades every check would get.
+                const raw = try fake.tmp.dir.readFileAlloc(app_io.io(), file, a, .limited(1 << 20));
+                defer a.free(raw);
+                try FakeProfiles.expectNoSecret(raw);
+            }
             const read = try fake.call(permission, "read_file", .{ .path = path });
             defer a.free(read);
             try FakeProfiles.expectNoSecret(read);
@@ -1553,5 +1563,5 @@ test "saved profile secrets never reach the agent at any permission level" {
             try std.testing.expect(std.mem.indexOf(u8, decoded, "exit_code=0") != null);
             try FakeProfiles.expectNoSecret(decoded);
         }
-    }
+    };
 }

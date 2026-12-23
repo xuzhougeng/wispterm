@@ -355,8 +355,8 @@ fn runOnce(s: *Service, passphrase: ?[]const u8) Status {
 
     var passwords = kinds.Passwords{ .path = credential_store.path(a) catch "" };
     defer passwords.deinit();
-    var ssh = kinds.LineFile{ .path = platform_dirs.sshHostsPath(a) catch "", .header = s.config.ssh_header, .cap = s.config.ssh_cap };
-    var ai = kinds.LineFile{ .path = platform_dirs.aiProfilesPath(a) catch "", .header = s.config.ai_header, .cap = s.config.ai_cap };
+    var ssh = kinds.LineFile{ .path = platform_dirs.sshHostsPath(a) catch "", .header = s.config.ssh_header, .cap = s.config.ssh_cap, .sealed = .ssh };
+    var ai = kinds.LineFile{ .path = platform_dirs.aiProfilesPath(a) catch "", .header = s.config.ai_header, .cap = s.config.ai_cap, .sealed = .ai };
     var history: ?kinds.History = if (s.config.history) |port| .{ .port = port } else null;
     var adapters: [engine.KIND_COUNT]?kinds.Adapter = @splat(null);
     if (passwords.path.len > 0) adapters[@backingInt(Kind.passwords)] = passwords.adapter();

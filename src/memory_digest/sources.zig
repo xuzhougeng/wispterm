@@ -47,11 +47,9 @@ fn sshExec(ctx: *anyopaque, gpa: std.mem.Allocator, command: []const u8) anyerro
 /// ssh_hosts -> empty list (not an error): remote scanning is opt-in and a
 /// fresh install has no SSH profiles yet.
 pub fn loadSshSources(gpa: std.mem.Allocator, arena: std.mem.Allocator) ![]run.RemoteSource {
-    const path = try ssh_profile_store.profilesPath(gpa);
-    defer gpa.free(path);
-    const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, gpa, .limited(1024 * 1024)) catch return &.{};
-    defer gpa.free(content);
-    return loadSshSourcesFromContent(arena, content);
+    const opened = ssh_profile_store.readProfiles(gpa) catch return &.{};
+    defer opened.deinit(gpa);
+    return loadSshSourcesFromContent(arena, opened.content);
 }
 
 /// Pure decode: same content shape `ssh_profile_store.loadProfilesFromContent`
