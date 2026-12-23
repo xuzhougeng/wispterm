@@ -1139,6 +1139,10 @@ pub const Session = struct {
     /// by the UI thread's frame gate (`takeUiDirty`). Replaces "repaint every
     /// frame while `request_inflight`" — see appwindow/ai_stream_gate.zig.
     ui_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Set together with `ui_dirty`, consumed when a remote layout is built
+    /// (appwindow/remote_sync.zig). Separate because a session in a background
+    /// tab is never painted, so its `ui_dirty` stays set and posts no wakeups.
+    layout_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     // —— UI 线程注意力跟踪（AppWindow.pollSessionAttention 每帧读写）——
     // ui_attention_phase：上一帧观察到的相位，用于边沿检测。
     // attention_done：「回合在你没看着时完成了」的粘性徽标，看到该 tab 即清除。
@@ -1856,13 +1860,16 @@ pub const Session = struct {
 
     /// Any thread: the rendered conversation state changed (streamed delta,
     /// status line, tool card, approval/question prompt, request end). Marks
-    /// the session for the next frame and wakes the render loop once per
-    /// pending frame — repeated marks before the UI consumes the flag do not
-    /// post more wakeups (same dedupe as `Surface.markOutputDirty`).
+    /// the session for the next frame and the next remote layout, and wakes
+    /// the main loop once per consumer — repeated marks before a flag is
+    /// consumed do not post more wakeups (same dedupe as
+    /// `Surface.markOutputDirty`).
     /// Safe to call while holding `mutex`: the renderer takes the mutex before
     /// reading, so it cannot paint a half-applied mutation.
     pub fn markUiDirty(self: *Session) void {
-        if (self.ui_dirty.swap(true, .release)) return;
+        const ui_waiting = self.ui_dirty.swap(true, .release);
+        const layout_waiting = self.layout_dirty.swap(true, .release);
+        if (ui_waiting and layout_waiting) return;
         if (g_ui_triggers.ui_wake) |wake| wake();
     }
 
@@ -1870,6 +1877,17 @@ pub const Session = struct {
     /// last call?
     pub fn takeUiDirty(self: *Session) bool {
         return self.ui_dirty.swap(false, .acq_rel);
+    }
+
+    /// UI thread: did the conversation change since the last remote layout?
+    pub fn layoutDirty(self: *const Session) bool {
+        return self.layout_dirty.load(.acquire);
+    }
+
+    /// UI thread, right before a remote layout is built: a change that lands
+    /// during the build marks the session again.
+    pub fn clearLayoutDirty(self: *Session) void {
+        _ = self.layout_dirty.swap(false, .acq_rel);
     }
 
     /// Explicit (user-driven) rename. Marks the title as custom so a later
@@ -6459,6 +6477,34 @@ test "applyRemoteInput resolves a pending approval with y/n" {
     session.approval_mutex.unlock();
     session.applyRemoteInput("Y\r");
     try std.testing.expect(session.approval_resolved and session.approval_allowed);
+}
+
+test "markUiDirty wakes the loop again after either consumer took its flag" {
+    const Wakes = struct {
+        var count: usize = 0;
+        fn wake() void {
+            count += 1;
+        }
+    };
+    const saved = g_ui_triggers.ui_wake;
+    defer g_ui_triggers.ui_wake = saved;
+    g_ui_triggers.ui_wake = Wakes.wake;
+
+    var session = Session{ .allocator = std.testing.allocator };
+    session.markUiDirty();
+    session.markUiDirty();
+    try std.testing.expectEqual(@as(usize, 1), Wakes.count);
+
+    // A background tab: never painted, only its remote layout is sent.
+    session.clearLayoutDirty();
+    session.markUiDirty();
+    try std.testing.expectEqual(@as(usize, 2), Wakes.count);
+    try std.testing.expect(session.layoutDirty());
+
+    // No remote client: only frames consume the change.
+    try std.testing.expect(session.takeUiDirty());
+    session.markUiDirty();
+    try std.testing.expectEqual(@as(usize, 3), Wakes.count);
 }
 
 test "ai chat escape stops in-flight request" {

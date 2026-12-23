@@ -38,15 +38,65 @@ pub const RemoteAiAgentOpenRequest = struct {
     request_id: []const u8,
 };
 
+const LAYOUT_INTERVAL_MS: i64 = 250;
+
+/// Send the layout, at most once per `LAYOUT_INTERVAL_MS`. A call inside the
+/// interval is not lost: `flushLayout` sends the latest state afterwards.
 pub fn syncLayout(host: Host, allocator: std.mem.Allocator) void {
+    syncLayoutAt(host, allocator, app_io.milliTimestamp());
+}
+
+fn syncLayoutAt(host: Host, allocator: std.mem.Allocator, now_ms: i64) void {
     const hub = host.hub orelse return;
+    if (!host.state.remote.shouldSendLayout(now_ms, LAYOUT_INTERVAL_MS)) return;
 
-    const now = app_io.milliTimestamp();
-    if (!host.state.remote.shouldSendLayout(now, 250)) return;
-
-    const layout = buildLayoutJson(host, allocator) catch return;
+    for (tab.g_tabs[0..tab.g_tab_count]) |maybe_tab| {
+        if (chatTabSession(maybe_tab)) |session| session.clearLayoutDirty();
+    }
+    const layout = buildLayoutJson(host, allocator) catch {
+        host.state.remote.layout_pending = true;
+        return;
+    };
     defer allocator.free(layout);
     hub.sendLayout(layout);
+}
+
+/// Main loop, in every iteration that draws no frame: send the layout when one
+/// is owed, because `syncLayout` came too soon or an AI Chat session changed in
+/// a tab that is not on screen. Returns the milliseconds until an owed layout
+/// may go out, to bound the idle wait; null when nothing is owed.
+///
+/// Does nothing without a transport. The debt is kept, so a client that
+/// connects later gets the current state.
+pub fn flushLayout(host: Host, allocator: std.mem.Allocator) ?i64 {
+    return flushLayoutAt(host, allocator, app_io.milliTimestamp());
+}
+
+fn flushLayoutAt(host: Host, allocator: std.mem.Allocator, now_ms: i64) ?i64 {
+    const hub = host.hub orelse return null;
+    if (!host.state.remote.layout_pending and !anyChatLayoutDirty()) return null;
+    if (hub.transportCount() == 0) return null;
+
+    const wait_ms = host.state.remote.layoutWaitMs(now_ms, LAYOUT_INTERVAL_MS);
+    if (wait_ms > 0) return wait_ms;
+    syncLayoutAt(host, allocator, now_ms);
+    return null;
+}
+
+fn anyChatLayoutDirty() bool {
+    for (tab.g_tabs[0..tab.g_tab_count]) |maybe_tab| {
+        if (chatTabSession(maybe_tab)) |session| {
+            if (session.layoutDirty()) return true;
+        }
+    }
+    return false;
+}
+
+/// The session a layout carries for this tab. Copilot sidebars are not in it.
+fn chatTabSession(maybe_tab: ?*tab.TabState) ?*ai_chat.Session {
+    const tab_state = maybe_tab orelse return null;
+    if (tab_state.kind != .ai_chat) return null;
+    return tab_state.ai_chat_session;
 }
 
 pub fn buildLayoutJson(host: Host, allocator: std.mem.Allocator) ![]u8 {
@@ -415,4 +465,117 @@ test "remote sync: build layout json includes agent metadata from terminal snaps
     try std.testing.expect(std.mem.indexOf(u8, json, "\"agentBadge\":\"ask\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"agentConfidence\":88") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"id\":\"term000000000001\"") != null);
+}
+
+const LayoutRecorder = struct {
+    count: usize = 0,
+    last: [4096]u8 = undefined,
+    last_len: usize = 0,
+
+    fn send(ctx: *anyopaque, message: []const u8) void {
+        const self: *LayoutRecorder = @ptrCast(@alignCast(ctx));
+        self.count += 1;
+        self.last_len = @min(message.len, self.last.len);
+        @memcpy(self.last[0..self.last_len], message[0..self.last_len]);
+    }
+
+    fn contains(self: *const LayoutRecorder, needle: []const u8) bool {
+        return std.mem.indexOf(u8, self.last[0..self.last_len], needle) != null;
+    }
+};
+
+fn testChatTab(session: *ai_chat.Session) tab.TabState {
+    return .{
+        .kind = .ai_chat,
+        .tree = .empty,
+        .focused = .root,
+        .ai_chat_session = session,
+        .ai_history_session = null,
+        .copilot_session = null,
+    };
+}
+
+/// What the request thread does when a tool blocks in `requestApproval`.
+fn testRaiseApproval(session: *ai_chat.Session) void {
+    session.approval_mutex.lock();
+    const tool = "write_file";
+    @memcpy(session.approval_tool_buf[0..tool.len], tool);
+    session.approval_tool_len = tool.len;
+    session.approval_pending = true;
+    session.approval_mutex.unlock();
+    testSetStatus(session, "Approval needed");
+}
+
+fn testSetStatus(session: *ai_chat.Session, status: []const u8) void {
+    session.mutex.lock();
+    defer session.mutex.unlock();
+    session.setStatusLocked(status);
+}
+
+test "remote sync: an approval in a tab that is not painted reaches the transport once" {
+    const allocator = std.testing.allocator;
+    resetTestTabs();
+    defer resetTestTabs();
+    var state = appwindow_state.State{};
+    var hub = remote.Hub.init(allocator);
+    defer hub.deinit();
+    var recorder = LayoutRecorder{};
+    hub.addTransport(&recorder, LayoutRecorder.send);
+
+    var session = ai_chat.Session{ .allocator = allocator };
+    var tab_state = testChatTab(&session);
+    tab.g_tabs[0] = &tab_state;
+    tab.g_tab_count = 1;
+
+    var host = testHost(&state, allocator);
+    host.hub = &hub;
+
+    // A frame sends the layout while the tool is still running.
+    testSetStatus(&session, "Running tools...");
+    syncLayoutAt(host, allocator, 1_000);
+    try std.testing.expectEqual(@as(usize, 1), recorder.count);
+    try std.testing.expect(recorder.contains("Running tools..."));
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 1_010));
+
+    // The tool blocks on approval. No frame follows.
+    testRaiseApproval(&session);
+    try std.testing.expectEqual(@as(?i64, 150), flushLayoutAt(host, allocator, 1_100));
+    try std.testing.expectEqual(@as(usize, 1), recorder.count);
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 1_250));
+    try std.testing.expectEqual(@as(usize, 2), recorder.count);
+    try std.testing.expect(recorder.contains("Approval needed"));
+    try std.testing.expect(recorder.contains("write_file"));
+
+    // Nothing changed since: no layout is built again, however long we wait.
+    const sent_ms = state.remote.layout_last_ms;
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 9_000));
+    try std.testing.expectEqual(sent_ms, state.remote.layout_last_ms);
+    try std.testing.expectEqual(@as(usize, 2), recorder.count);
+}
+
+test "remote sync: without a transport a change waits for the next client" {
+    const allocator = std.testing.allocator;
+    resetTestTabs();
+    defer resetTestTabs();
+    var state = appwindow_state.State{};
+    var hub = remote.Hub.init(allocator);
+    defer hub.deinit();
+
+    var session = ai_chat.Session{ .allocator = allocator };
+    var tab_state = testChatTab(&session);
+    tab.g_tabs[0] = &tab_state;
+    tab.g_tab_count = 1;
+
+    var host = testHost(&state, allocator);
+    host.hub = &hub;
+
+    testRaiseApproval(&session);
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 1_000));
+    try std.testing.expectEqual(@as(i64, 0), state.remote.layout_last_ms);
+
+    var recorder = LayoutRecorder{};
+    hub.addTransport(&recorder, LayoutRecorder.send);
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 2_000));
+    try std.testing.expectEqual(@as(usize, 1), recorder.count);
+    try std.testing.expect(recorder.contains("Approval needed"));
 }

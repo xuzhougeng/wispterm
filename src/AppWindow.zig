@@ -8908,6 +8908,7 @@ fn runMainLoop(self: *AppWindow) !void {
                 .visibility = .hidden,
                 .cursor_blink_enabled = false,
                 .ms_until_next_blink = CURSOR_BLINK_INTERVAL_MS,
+                .ms_until_layout = remote_sync.flushLayout(remoteSyncHost(), allocator),
             });
             window_backend.pumpAppEvents(@as(f64, @floatFromInt(timeout_ms)) / 1000.0);
             continue;
@@ -8953,6 +8954,7 @@ fn runMainLoop(self: *AppWindow) !void {
                 .visibility = vis,
                 .cursor_blink_enabled = blink.enabled,
                 .ms_until_next_blink = blink.ms_until_next,
+                .ms_until_layout = remote_sync.flushLayout(remoteSyncHost(), allocator),
             });
             window_backend.pumpAppEvents(@as(f64, @floatFromInt(timeout_ms)) / 1000.0);
             continue;
