@@ -8943,7 +8943,7 @@ fn runMainLoop(self: *AppWindow) !void {
             .any_surface_dirty = anyVisibleSurfaceDirty(),
             .cursor_blink_due = blink.due,
             .ai_streaming = aiStreamingNeedsFrame(gate_now),
-            .overlay_active = overlays.anyOverlayActive(gate_now) or toolbar_animating,
+            .overlay_active = overlays.anyOverlayActive(gate_now) or toolbar_animating or titlebar.textHintNeedsFrame(),
             .atlas_sync_pending = font.atlasSyncPending(),
         };
 

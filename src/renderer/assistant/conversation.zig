@@ -2407,6 +2407,13 @@ fn renderQuestionCard(session: *ai_chat.Session, view: ai_chat.QuestionView, x: 
             for (row.parts) |part| {
                 if (part.len > 0) pen = renderQuestionText(part, pen, row_y, if (index == 0) title_color else fg);
             }
+            // A row cut off at either edge shows its full text on hover. Rows
+            // touch (no gap between regions) so the hint does not flicker
+            // while the pointer moves down the options.
+            if (offset > 0 or pen > x + question_hscroll.TEXT_PAD + clip_w) {
+                const gap = lay.option_pitch - cell_h;
+                titlebar.offerRowHint(&row.parts, x, row_y - gap / 2, w, lay.option_pitch, y + h);
+            }
         }
         ui_pipeline.endClip();
     }

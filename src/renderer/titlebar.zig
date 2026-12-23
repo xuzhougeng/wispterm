@@ -382,10 +382,26 @@ pub fn clearTextHint() void {
     text_hint.current.clear();
 }
 
+/// Offer a clipped row, given as consecutive `parts`, for the hover hint. The
+/// hint sits above `above_y` so it does not cover the neighbouring rows.
+pub fn offerRowHint(parts: []const []const u8, x: f32, y: f32, w: f32, h: f32, above_y: f32) void {
+    text_hint.current.offerAbove(parts, x, y, w, h, above_y);
+}
+
+/// Sampled once per main-loop iteration: the pointer moved onto, off, or to
+/// another clipped label since the last frame, so the hint needs a repaint
+/// instead of waiting for the next incidental wake.
+pub fn textHintNeedsFrame() bool {
+    const mouse = currentMousePosition() orelse return false;
+    const state = &text_hint.current;
+    return state.pointerChangedLabel(@floatFromInt(mouse.x), state.height - @as(f32, @floatFromInt(mouse.y)));
+}
+
 /// Render after all pages/overlays so the full label is readable on hover.
 pub fn renderTextHint() void {
     const state = &text_hint.current;
-    defer state.clear();
+    // Keep the label regions: `textHintNeedsFrame` reads them between frames.
+    defer state.len = 0;
     const layout = text_hint.layout(state, font.g_titlebar_cell_height, titlebarGlyphAdvance) orelse return;
     const bg = AppWindow.g_theme.background;
     const fg = AppWindow.g_theme.foreground;
