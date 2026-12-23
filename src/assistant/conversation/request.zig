@@ -20,6 +20,7 @@ const web_read = @import("../../research/web_read.zig");
 const pubmed = @import("../../research/pubmed.zig");
 const ai_chat_types = @import("types.zig");
 const question_answer = @import("question_answer.zig");
+const followup_promise = @import("followup_promise.zig");
 const session_question_answer = @import("session_question_answer.zig");
 const ai_loop_store = @import("../loop/store.zig");
 const platform_agent_prompt = @import("../../platform/agent_prompt.zig");
@@ -311,6 +312,10 @@ pub fn pubMedThreadMain(req: *ai_chat.WebPubMedRequest) void {
 // ---------------------------------------------------------------------------
 
 fn runAgentRequest(request: *ChatRequest) !ApiResult {
+    return runAgentRequestWithModel(request, .{ .call = realSubagentModelCall });
+}
+
+fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiResult {
     var transcript: std.ArrayListUnmanaged(RequestMessage) = .empty;
     defer {
         for (transcript.items) |msg| msg.deinit(request.allocator);
@@ -328,9 +333,11 @@ fn runAgentRequest(request: *ChatRequest) !ApiResult {
     var total_usage: ApiUsage = .{};
     var has_usage = false;
     var user_wait_ms: i64 = 0;
+    var followup_scheduled = false;
+    var nudged = false;
     while (true) {
         if (session_results.requestCancelled(request)) return error.Canceled;
-        const result = try runChatRequestForMessages(request, transcript.items, true);
+        const result = try model.call(model.ctx, request, transcript.items);
         if (session_results.requestCancelled(request)) {
             result.deinit(request.allocator);
             return error.Canceled;
@@ -340,8 +347,32 @@ fn runAgentRequest(request: *ChatRequest) !ApiResult {
             has_usage = true;
         }
         if (result.tool_calls == null or result.tool_calls.?.len == 0) {
+            const broken_promise = !followup_scheduled and canScheduleFollowUp(request) and
+                followup_promise.promisesFollowUp(result.content) and !hasPendingFollowUp(request);
+            if (broken_promise and !nudged) {
+                nudged = true;
+                errdefer result.deinit(request.allocator);
+                var said = try requestMessageWithClonedFields(request.allocator, .assistant, result.content, result.reasoning, null, null, null);
+                transcript.append(request.allocator, said) catch |err| {
+                    said.deinit(request.allocator);
+                    return err;
+                };
+                var nudge = try requestMessageWithClonedFields(request.allocator, .user, followup_promise.NUDGE, null, null, null, null);
+                transcript.append(request.allocator, nudge) catch |err| {
+                    nudge.deinit(request.allocator);
+                    return err;
+                };
+                result.deinit(request.allocator);
+                continue;
+            }
             applySubagentUsage(request, &total_usage, &has_usage);
             var final = result;
+            if (broken_promise) {
+                if (std.mem.concat(request.allocator, u8, &.{ result.content, followup_promise.NOTICE })) |text| {
+                    request.allocator.free(result.content);
+                    final.content = text;
+                } else |_| {}
+            }
             if (has_usage) final.usage = total_usage;
             final.user_wait_ms = user_wait_ms;
             return final;
@@ -379,7 +410,10 @@ fn runAgentRequest(request: *ChatRequest) !ApiResult {
             if (session_results.requestCancelled(request)) return error.Canceled;
             if (std.mem.eql(u8, call.name, "skill_info")) {
                 session_results.appendReplayableToolMessage(request.session, call.id, call.name, tool_result) catch {};
+            } else {
+                session_results.attachToolReplay(request.session, progress, call.name, call.arguments, tool_result) catch {};
             }
+            if (std.mem.eql(u8, call.name, "continue_later") and std.mem.startsWith(u8, tool_result, "Scheduled ")) followup_scheduled = true;
             if (std.mem.eql(u8, call.name, "mcp_activate")) mcp_specs_dirty = true;
 
             var tool_msg = try requestMessageWithClonedFields(request.allocator, .tool, tool_result, null, call.id, null, null);
@@ -391,6 +425,22 @@ fn runAgentRequest(request: *ChatRequest) !ApiResult {
         if (mcp_specs_dirty) ai_chat.refreshRequestMcpTools(request);
         result.deinit(request.allocator);
     }
+}
+
+fn canScheduleFollowUp(request: *const ChatRequest) bool {
+    return request.schedule_session_id.len > 0 and ai_loop_store.active() != null and
+        !first_party_tools.isDisabledName(request.disabled_first_party_tools, "continue_later");
+}
+
+/// A follow-up from an earlier turn may still be waiting; then the promise holds.
+fn hasPendingFollowUp(request: *const ChatRequest) bool {
+    const store = ai_loop_store.active() orelse return false;
+    for ([_]ai_loop_store.TaskKind{ .loop, .watch }) |kind| {
+        const views = store.snapshotForSession(request.allocator, request.schedule_session_id, kind) catch return true;
+        defer ai_loop_store.freeSnapshot(request.allocator, views);
+        if (views.len > 0) return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -994,7 +1044,9 @@ pub fn requestMessageWithClonedFields(
     };
 }
 
-pub fn durableToolAssistantRequestMessage(allocator: std.mem.Allocator, id: []const u8, name: []const u8) !RequestMessage {
+/// Assistant message holding one earlier tool call; its result follows as a
+/// `.tool` message with the same id.
+pub fn toolCallRequestMessage(allocator: std.mem.Allocator, id: []const u8, name: []const u8, args: []const u8) !RequestMessage {
     const content = try allocator.dupe(u8, "");
     errdefer allocator.free(content);
 
@@ -1006,7 +1058,7 @@ pub fn durableToolAssistantRequestMessage(allocator: std.mem.Allocator, id: []co
         errdefer allocator.free(id_copy);
         const name_copy = try allocator.dupe(u8, name);
         errdefer allocator.free(name_copy);
-        const arguments = try allocator.dupe(u8, "{}");
+        const arguments = try allocator.dupe(u8, args);
         errdefer allocator.free(arguments);
 
         calls[0] = .{
@@ -1653,4 +1705,156 @@ test "applySubagentUsage merges into the loop total" {
     applySubagentUsage(env.request, &total, &has_usage);
     try std.testing.expect(has_usage);
     try std.testing.expectEqual(@as(u64, 127), total.total_tokens);
+}
+
+// --- Agent loop: earlier tool calls and promised follow-ups -------------------
+
+const AgentStep = struct { content: []const u8 = "", tool: []const u8 = "", arguments: []const u8 = "{}" };
+
+const AgentStubModel = struct {
+    steps: []const AgentStep,
+    at: usize = 0,
+    last_messages: usize = 0,
+    saw_nudge: bool = false,
+
+    fn call(ctx: ?*anyopaque, request: *const ChatRequest, messages: []const RequestMessage) anyerror!ApiResult {
+        const self: *AgentStubModel = @ptrCast(@alignCast(ctx.?));
+        const a = request.allocator;
+        self.last_messages = messages.len;
+        const last = messages[messages.len - 1];
+        if (last.role == .user and std.mem.eql(u8, last.content, followup_promise.NUDGE)) self.saw_nudge = true;
+        const step = self.steps[self.at];
+        self.at += 1;
+        if (step.tool.len == 0) return .{ .content = try a.dupe(u8, step.content) };
+        const calls = try a.alloc(ToolCall, 1);
+        calls[0] = .{ .id = try a.dupe(u8, "c1"), .name = try a.dupe(u8, step.tool), .arguments = try a.dupe(u8, step.arguments) };
+        return .{ .content = try a.dupe(u8, step.content), .tool_calls = calls };
+    }
+};
+
+const AgentTestEnv = struct {
+    tmp: std.testing.TmpDir,
+    path: []u8,
+    store: ai_loop_store.Store,
+    session: *Session,
+    request: *ChatRequest,
+
+    fn init(self: *AgentTestEnv, a: std.mem.Allocator) !void {
+        self.tmp = std.testing.tmpDir(.{});
+        const dir_path = try self.tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
+        defer a.free(dir_path);
+        self.path = try std.fs.path.join(a, &.{ dir_path, "loop_tasks.json" });
+        self.store = ai_loop_store.Store.init(a, self.path);
+        ai_loop_store.setActive(&self.store);
+        const env = try testSessionAndRequest(a);
+        self.session = env.session;
+        self.request = env.request;
+        self.request.schedule_session_id = try a.dupe(u8, "session-abc");
+        const messages = try a.alloc(RequestMessage, 1);
+        messages[0] = try requestMessageWithClonedFields(a, .user, "install it", null, null, null, null);
+        self.request.messages = messages;
+    }
+
+    fn deinit(self: *AgentTestEnv, a: std.mem.Allocator) void {
+        self.request.deinit();
+        self.session.deinit();
+        ai_loop_store.clearActive();
+        self.store.deinit();
+        a.free(self.path);
+        self.tmp.cleanup();
+    }
+};
+
+const PROMISE = "`mamba` 仍在运行，已安排 5 分钟后继续检查。";
+
+test "agent loop asks once for the missing schedule when a reply only promises a check" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+
+    var stub = AgentStubModel{ .steps = &.{
+        .{ .content = PROMISE },
+        .{ .tool = "continue_later", .arguments = "{\"delay\":\"5m\"}" },
+        .{ .content = PROMISE },
+    } };
+    const result = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer result.deinit(a);
+
+    try std.testing.expect(stub.saw_nudge);
+    try std.testing.expectEqual(@as(usize, 3), stub.at);
+    // The schedule is real now, so the reply stands as written.
+    try std.testing.expectEqualStrings(PROMISE, result.content);
+    const pending = try env.store.snapshotForSession(a, "session-abc", .watch);
+    defer ai_loop_store.freeSnapshot(a, pending);
+    try std.testing.expectEqual(@as(usize, 1), pending.len);
+}
+
+test "agent loop tells the user when the promised check is still not scheduled" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+
+    var stub = AgentStubModel{ .steps = &.{ .{ .content = PROMISE }, .{ .content = PROMISE } } };
+    const result = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer result.deinit(a);
+
+    try std.testing.expectEqual(@as(usize, 2), stub.at);
+    try std.testing.expectEqualStrings(PROMISE ++ followup_promise.NOTICE, result.content);
+}
+
+test "agent loop leaves a promise alone when a follow-up is already waiting" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    _ = try env.store.registerContinuation(60_000, "check", .{ .session_id = "session-abc", .model = "m", .title = "t" }, 0);
+
+    var stub = AgentStubModel{ .steps = &.{.{ .content = PROMISE }} };
+    const result = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer result.deinit(a);
+
+    try std.testing.expect(!stub.saw_nudge);
+    try std.testing.expectEqualStrings(PROMISE, result.content);
+}
+
+test "tool calls of a finished turn are sent with the next request but not persisted" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    const session = env.session;
+    try session.messages.append(a, .{ .role = .user, .content = try a.dupe(u8, "install it") });
+
+    var stub = AgentStubModel{ .steps = &.{
+        .{ .tool = "continue_later", .arguments = "{\"delay\":\"5m\"}" },
+        .{ .content = PROMISE },
+    } };
+    const result = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer result.deinit(a);
+    session_results.appendAssistantResult(session, result, 0);
+
+    session.mutex.lock();
+    defer session.mutex.unlock();
+    const with_tools = try session.buildRequestMessagesLocked(null, null, true);
+    defer {
+        for (with_tools) |m| m.deinit(a);
+        a.free(with_tools);
+    }
+    try std.testing.expectEqual(@as(usize, 4), with_tools.len);
+    const sent = with_tools[1].tool_calls.?[0];
+    try std.testing.expectEqualStrings("continue_later", sent.name);
+    try std.testing.expectEqualStrings("{\"delay\":\"5m\"}", sent.arguments);
+    try std.testing.expectEqualStrings(sent.id, with_tools[2].tool_call_id.?);
+    try std.testing.expect(std.mem.startsWith(u8, with_tools[2].content, "Scheduled continuation #"));
+    try std.testing.expectEqualStrings(PROMISE, with_tools[3].content);
+
+    // A request without tools must not carry tool calls: some providers reject it.
+    const without = try session.buildRequestMessagesLocked(null, null, false);
+    defer {
+        for (without) |m| m.deinit(a);
+        a.free(without);
+    }
+    try std.testing.expectEqual(@as(usize, 2), without.len);
 }

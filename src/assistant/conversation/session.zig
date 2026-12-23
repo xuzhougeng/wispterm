@@ -36,6 +36,7 @@ const ai_loop_schedule = @import("../loop/schedule.zig");
 const first_party_tools = @import("../../tools/first_party.zig");
 const terminal_lease = @import("../../agent/terminal_lease.zig");
 const session_identity = @import("identity.zig");
+const tool_replay = @import("tool_replay.zig");
 const prompt_queue = @import("prompt_queue.zig");
 const session_queue = @import("session_queue.zig");
 const session_effort = @import("session_effort.zig");
@@ -126,6 +127,9 @@ pub const Message = struct {
     // base64 images attached to a user message (vision). Owned by the message.
     images: ?[]ai_chat_protocol.ImageBlock = null,
     replay_to_model: bool = false,
+    /// What a finished tool call did, attached to its progress row and sent
+    /// with later requests (tool_replay.zig). Not rendered or persisted.
+    tool_replay: ?tool_replay.ToolReplay = null,
     persist_to_history: bool = true,
     content_collapsed: bool = false,
     content_auto_expand: bool = false,
@@ -160,6 +164,7 @@ pub const Message = struct {
         if (self.usage_footer) |footer| allocator.free(footer);
         if (self.tool_call_id) |id| allocator.free(id);
         if (self.tool_name) |name| allocator.free(name);
+        if (self.tool_replay) |replay| replay.deinit(allocator);
         if (self.images) |images| {
             for (images) |img| img.deinit(allocator);
             allocator.free(images);
@@ -3893,8 +3898,18 @@ pub const Session = struct {
     /// user image attachments are deep-cloned so the request owns its own copies.
     /// `copilot_target_idx`/`copilot_ctx` append a terminal snapshot to the last
     /// user message (copilot mode); pass null/null for a plain chat.
-    fn buildRequestMessagesLocked(self: *Session, copilot_target_idx: ?usize, copilot_ctx: ?[]const u8) ![]RequestMessage {
-        var visible_count: usize = 0;
+    /// `with_tools`: the request offers tools, so the tool calls of earlier
+    /// turns are sent too.
+    pub fn buildRequestMessagesLocked(self: *Session, copilot_target_idx: ?usize, copilot_ctx: ?[]const u8, with_tools: bool) ![]RequestMessage {
+        var replay_count: usize = 0;
+        if (with_tools) {
+            for (self.messages.items) |msg| {
+                if (msg.tool_replay != null) replay_count += 1;
+            }
+        }
+        const replay_skip = tool_replay.skippedCalls(replay_count);
+
+        var visible_count: usize = (replay_count - replay_skip) * 2;
         for (self.messages.items) |msg| {
             if (msg.role != .tool) {
                 visible_count += 1;
@@ -3914,14 +3929,28 @@ pub const Session = struct {
             for (messages[0..written]) |msg| msg.deinit(self.allocator);
         }
 
+        var replay_seen: usize = 0;
         for (self.messages.items, 0..) |msg, idx| {
+            if (with_tools) if (msg.tool_replay) |replay| {
+                replay_seen += 1;
+                if (replay_seen <= replay_skip) continue;
+                // Own ids: a provider may reuse its ids between turns, and the
+                // position keeps the text identical from request to request.
+                var id_buf: [32]u8 = undefined;
+                const id = std.fmt.bufPrint(&id_buf, "history-{d}", .{idx}) catch unreachable;
+                messages[written] = try ai_chat_request.toolCallRequestMessage(self.allocator, id, replay.name, replay.arguments);
+                written += 1;
+                messages[written] = try ai_chat_request.requestMessageWithClonedFields(self.allocator, .tool, replay.result, null, id, null, null);
+                written += 1;
+                continue;
+            };
             if (msg.role == .tool) {
                 if (!msg.replay_to_model) continue;
                 const id = msg.tool_call_id orelse continue;
                 const name = msg.tool_name orelse continue;
                 if (id.len == 0 or name.len == 0) continue;
 
-                messages[written] = try ai_chat_request.durableToolAssistantRequestMessage(self.allocator, id, name);
+                messages[written] = try ai_chat_request.toolCallRequestMessage(self.allocator, id, name, "{}");
                 written += 1;
                 messages[written] = try ai_chat_request.requestMessageWithClonedFields(self.allocator, .tool, msg.content, null, id, null, null);
                 written += 1;
@@ -4148,7 +4177,7 @@ pub const Session = struct {
             }
         }
 
-        const messages = try self.buildRequestMessagesLocked(copilot_target_idx, copilot_ctx);
+        const messages = try self.buildRequestMessagesLocked(copilot_target_idx, copilot_ctx, agent_enabled);
         errdefer {
             for (messages) |msg| msg.deinit(self.allocator);
             self.allocator.free(messages);
@@ -5094,7 +5123,7 @@ test "/btw opens an isolated overlay without adding user context" {
 
     session.mutex.lock();
     defer session.mutex.unlock();
-    const reqs = try session.buildRequestMessagesLocked(null, null);
+    const reqs = try session.buildRequestMessagesLocked(null, null, true);
     defer {
         for (reqs) |msg| msg.deinit(allocator);
         allocator.free(reqs);
@@ -6398,7 +6427,7 @@ test "ai chat buildRequestMessages clones user image blocks into the request" {
         .images = images,
     });
 
-    const reqs = try session.buildRequestMessagesLocked(null, null);
+    const reqs = try session.buildRequestMessagesLocked(null, null, true);
     defer {
         for (reqs) |m| m.deinit(allocator);
         allocator.free(reqs);
@@ -6422,7 +6451,7 @@ test "ai chat model context is request-only and hidden from visible history" {
         .model_context = try allocator.dupe(u8, "本地文件路径：/work/weixin_inbound/a.pdf"),
     });
 
-    const reqs = try session.buildRequestMessagesLocked(null, null);
+    const reqs = try session.buildRequestMessagesLocked(null, null, true);
     defer {
         for (reqs) |m| m.deinit(allocator);
         allocator.free(reqs);
