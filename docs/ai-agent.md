@@ -138,6 +138,9 @@ When an agent calls `ask_user`, a question card appears above the composer in
 AI Chat or the Copilot sidebar. Click an option to answer immediately, or type
 an option number or your own answer in the composer and submit it.
 
+If the question or an option is cut off, move the pointer over it to read its
+full text above the card.
+
 If the question or a visible option is wider than the card, a horizontal
 scrollbar appears below the options. Drag its thumb or click its track to read
 the full question, labels, and descriptions. The answer hint stays in place;

@@ -3,12 +3,24 @@
 //! and the frame tail paints a wrapped hint. It never changes application data.
 const std = @import("std");
 
+/// Screen area of a clipped label, bottom-left origin.
+const Region = struct { x: f32, y: f32, w: f32, h: f32 };
+
+/// Clipped labels remembered per frame. A label past the limit still gets its
+/// hint, but only on the next frame drawn for another reason.
+const MAX_REGIONS = 256;
+
 pub const State = struct {
     mouse_x: f32 = -1,
     mouse_y: f32 = -1,
     width: f32 = 0,
     height: f32 = 0,
     anchor_y: f32 = 0,
+    /// Preferred bottom limit for the hint, so it does not cover the rows
+    /// next to its label (see `offerAbove`).
+    above_y: ?f32 = null,
+    regions: [MAX_REGIONS]Region = undefined,
+    region_count: usize = 0,
     text: [8192]u8 = undefined,
     len: usize = 0,
 
@@ -17,22 +29,63 @@ pub const State = struct {
         self.height = height;
         self.mouse_x = mouse_x;
         self.mouse_y = mouse_y;
-        self.len = 0;
+        self.clear();
     }
 
+    /// Drop everything offered so far: a modal now covers those labels.
     pub fn clear(self: *State) void {
         self.len = 0;
+        self.region_count = 0;
     }
 
     pub fn offer(self: *State, text: []const u8, x: f32, y: f32, w: f32, h: f32) void {
-        if (w <= 0 or self.mouse_x < x or self.mouse_x >= x + w or
-            self.mouse_y < y or self.mouse_y >= y + h) return;
+        self.offerParts(&.{text}, .{ .x = x, .y = y, .w = w, .h = h }, null);
+    }
+
+    /// Offer a label made of consecutive `parts` whose hint should sit above
+    /// `above_y` (e.g. the top of the card that holds the label) when it fits.
+    pub fn offerAbove(self: *State, parts: []const []const u8, x: f32, y: f32, w: f32, h: f32, above_y: f32) void {
+        self.offerParts(parts, .{ .x = x, .y = y, .w = w, .h = h }, above_y);
+    }
+
+    fn offerParts(self: *State, parts: []const []const u8, region: Region, above_y: ?f32) void {
+        if (region.w <= 0) return;
+        if (self.region_count < self.regions.len) {
+            self.regions[self.region_count] = region;
+            self.region_count += 1;
+        }
+        if (!contains(region, self.mouse_x, self.mouse_y)) return;
         // Later labels win, matching painter order. Copy stack-backed strings.
-        var len = @min(text.len, self.text.len);
-        while (len < text.len and len > 0 and (text[len] & 0xc0) == 0x80) len -= 1;
-        @memcpy(self.text[0..len], text[0..len]);
-        self.len = len;
-        self.anchor_y = y;
+        self.len = 0;
+        for (parts) |part| {
+            const room = self.text.len - self.len;
+            var len = @min(part.len, room);
+            while (len < part.len and len > 0 and (part[len] & 0xc0) == 0x80) len -= 1;
+            @memcpy(self.text[self.len..][0..len], part[0..len]);
+            self.len += len;
+            if (len < part.len) break;
+        }
+        self.anchor_y = region.y;
+        self.above_y = above_y;
+    }
+
+    /// Whether a pointer now at (`mouse_x`, `mouse_y`) is on a different
+    /// clipped label than in the last frame, so the hint must be redrawn.
+    pub fn pointerChangedLabel(self: *const State, mouse_x: f32, mouse_y: f32) bool {
+        return self.regionAt(mouse_x, mouse_y) != self.regionAt(self.mouse_x, self.mouse_y);
+    }
+
+    fn regionAt(self: *const State, x: f32, y: f32) ?usize {
+        var i = self.region_count;
+        while (i > 0) {
+            i -= 1;
+            if (contains(self.regions[i], x, y)) return i;
+        }
+        return null;
+    }
+
+    fn contains(r: Region, x: f32, y: f32) bool {
+        return x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h;
     }
 };
 
@@ -83,6 +136,12 @@ pub fn layout(state: *const State, cell_h: f32, advance: *const fn (u32) f32) ?L
     if (result.count == 0) return null;
     result.h = @as(f32, @floatFromInt(result.count)) * line_h + 16;
     result.x = @max(16, @min(state.mouse_x, state.width - w - 16));
+    if (state.above_y) |above_y| {
+        if (above_y + 8 + result.h <= state.height - 16) {
+            result.y = @max(16, above_y + 8);
+            return result;
+        }
+    }
     const below = state.anchor_y - result.h - 8;
     result.y = @max(16, @min(if (below >= 16) below else state.anchor_y + cell_h + 8, state.height - result.h - 16));
     return result;
@@ -124,4 +183,46 @@ test "wrapped Chinese and model names stay inside narrow viewport gutters" {
         end = line.end;
     }
     try std.testing.expectEqual(text.len, end);
+}
+
+test "moving onto, between and off clipped labels asks for a frame" {
+    var state = State{};
+    state.begin(600, 400, 300, 300);
+    state.offer("first", 20, 40, 100, 20);
+    state.offer("second", 20, 60, 100, 20);
+    try std.testing.expectEqual(@as(usize, 0), state.len);
+    try std.testing.expect(!state.pointerChangedLabel(310, 300));
+    try std.testing.expect(state.pointerChangedLabel(30, 45));
+
+    // That frame paints with the pointer on the first label.
+    state.begin(600, 400, 30, 45);
+    state.offer("first", 20, 40, 100, 20);
+    state.offer("second", 20, 60, 100, 20);
+    try std.testing.expectEqualStrings("first", state.text[0..state.len]);
+    try std.testing.expect(!state.pointerChangedLabel(80, 50));
+    try std.testing.expect(state.pointerChangedLabel(30, 65));
+    // The pointer left the window.
+    try std.testing.expect(state.pointerChangedLabel(-1, 401));
+
+    // Labels behind a modal no longer react.
+    state.clear();
+    try std.testing.expect(!state.pointerChangedLabel(30, 65));
+}
+
+test "a card row's hint joins its parts and stays above the card" {
+    var state = State{};
+    state.begin(600, 400, 40, 50);
+    state.offerAbove(&.{ "2. ", "标签", " — ", "说明" }, 20, 40, 300, 20, 160);
+    try std.testing.expectEqualStrings("2. 标签 — 说明", state.text[0..state.len]);
+    const above = layout(&state, 20, testAdvance).?;
+    try std.testing.expectEqual(@as(f32, 168), above.y);
+
+    // No room above the card: fall back to the usual placement in the window.
+    state.offerAbove(&.{"text"}, 20, 40, 300, 20, 380);
+    const fallback = layout(&state, 20, testAdvance).?;
+    try std.testing.expect(fallback.y >= 16 and fallback.y + fallback.h <= 384);
+
+    // A later plain label does not inherit the card placement.
+    state.offer("plain", 20, 40, 100, 20);
+    try std.testing.expect(state.above_y == null);
 }
