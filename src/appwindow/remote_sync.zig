@@ -10,6 +10,7 @@ const ai_history_session = @import("../terminal_agents/sessions/session.zig");
 const appwindow_state = @import("state.zig");
 const active_tab_state = @import("active_tab.zig");
 const remote = @import("../remote_hub.zig");
+const right_dock = @import("right_dock.zig");
 const remote_snapshot = @import("../remote_snapshot.zig");
 const renderer = @import("../renderer.zig");
 const surface_snapshots = @import("surface_snapshots.zig");
@@ -27,10 +28,14 @@ pub const Host = struct {
     allocator: ?std.mem.Allocator = null,
     markUiDirty: *const fn () void,
     openDefaultAiAgentForRemote: *const fn () remote.AiAgentOpenStatus,
+    /// Open the Copilot sidebar of a terminal tab and return its session.
+    /// Null when no usable profile is configured.
+    openCopilotForRemote: *const fn (*tab.TabState) ?*ai_chat.Session,
 };
 
 pub const RemoteAiInputRequest = struct {
     tab_index: usize,
+    target: appwindow_state.RemoteAiInputTarget = .chat,
     data: []u8,
 };
 
@@ -92,11 +97,15 @@ fn anyChatLayoutDirty() bool {
     return false;
 }
 
-/// The session a layout carries for this tab. Copilot sidebars are not in it.
+/// The session a layout carries for this tab: an AI Chat tab's conversation, or
+/// a terminal tab's Copilot sidebar once it has been opened.
 fn chatTabSession(maybe_tab: ?*tab.TabState) ?*ai_chat.Session {
     const tab_state = maybe_tab orelse return null;
-    if (tab_state.kind != .ai_chat) return null;
-    return tab_state.ai_chat_session;
+    return switch (tab_state.kind) {
+        .ai_chat => tab_state.ai_chat_session,
+        .terminal => tab_state.copilot_session,
+        else => null,
+    };
 }
 
 pub fn buildLayoutJson(host: Host, allocator: std.mem.Allocator) ![]u8 {
@@ -196,10 +205,51 @@ fn appendLayoutJson(host: Host, allocator: std.mem.Allocator, out: *std.ArrayLis
             try out.append(allocator, '}');
         }
 
-        try out.appendSlice(allocator, "]}");
+        try out.append(allocator, ']');
+        try appendRemoteCopilotJson(host, allocator, out, tab_state, tab_index);
+        try out.append(allocator, '}');
     }
 
     try out.appendSlice(allocator, "]}");
+}
+
+/// `,"copilot":{…}` on a terminal tab. It is a field of the tab, not one more
+/// entry in `surfaces`, so clients that do not know it keep their pane layout.
+/// The id is there before the sidebar is opened: input to it opens the sidebar.
+fn appendRemoteCopilotJson(
+    host: Host,
+    allocator: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    tab_state: *tab.TabState,
+    tab_index: usize,
+) !void {
+    registerRemoteAiInputSink(host, tab_index, .copilot);
+    try out.appendSlice(allocator, ",\"copilot\":{\"id\":\"");
+    try remote.appendJsonString(out, allocator, remoteCopilotSurfaceId(tab_index)[0..]);
+    try out.appendSlice(allocator, "\",\"kind\":\"ai_chat\",\"visible\":");
+    try out.appendSlice(allocator, if (tab_state.right_dock.showing(.copilot)) "true" else "false");
+    try appendSessionSnapshotJson(allocator, out, tab_state.copilot_session);
+    try out.append(allocator, '}');
+}
+
+/// `,"snapshot":"…","requestInflight":…,"requestStopping":…`
+fn appendSessionSnapshotJson(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    maybe_session: ?*ai_chat.Session,
+) !void {
+    try out.appendSlice(allocator, ",\"snapshot\":\"");
+    var request_state: ai_chat.Session.RequestState = .{ .inflight = false, .stopping = false };
+    if (maybe_session) |session| {
+        request_state = session.requestState();
+        const snapshot = session.allocRemoteSnapshot(allocator) catch null;
+        defer if (snapshot) |text| allocator.free(text);
+        if (snapshot) |text| try remote.appendJsonString(out, allocator, text);
+    }
+    try out.appendSlice(allocator, "\",\"requestInflight\":");
+    try out.appendSlice(allocator, if (request_state.inflight) "true" else "false");
+    try out.appendSlice(allocator, ",\"requestStopping\":");
+    try out.appendSlice(allocator, if (request_state.stopping) "true" else "false");
 }
 
 /// Claude Code / Codex panes additionally carry their session-log tail
@@ -230,18 +280,33 @@ pub fn remoteAiSurfaceId(tab_index: usize) [16]u8 {
     return id;
 }
 
+pub fn remoteCopilotSurfaceId(tab_index: usize) [16]u8 {
+    var id: [16]u8 = undefined;
+    _ = std.mem.print(&id, "aidock{d:0>10}", .{tab_index}) catch unreachable;
+    return id;
+}
+
 pub fn remoteAiHistorySurfaceId(tab_index: usize) [16]u8 {
     var id: [16]u8 = undefined;
     _ = std.mem.print(&id, "aihist{d:0>10}", .{tab_index}) catch unreachable;
     return id;
 }
 
-fn registerRemoteAiInputSink(host: Host, tab_index: usize) void {
+fn registerRemoteAiInputSink(host: Host, tab_index: usize, target: appwindow_state.RemoteAiInputTarget) void {
     const hub = host.hub orelse return;
     const window = host.window orelse return;
 
-    const sink = host.state.remote.recordAiSink(tab_index, window_backend.nativeHandleBits(window)) orelse return;
-    hub.registerSurface(remoteAiSurfaceId(tab_index), sink, writeAiInput);
+    const handle_bits = window_backend.nativeHandleBits(window);
+    switch (target) {
+        .chat => {
+            const sink = host.state.remote.recordAiSink(tab_index, handle_bits) orelse return;
+            hub.registerSurface(remoteAiSurfaceId(tab_index), sink, writeAiInput);
+        },
+        .copilot => {
+            const sink = host.state.remote.recordCopilotSink(tab_index, handle_bits) orelse return;
+            hub.registerSurface(remoteCopilotSurfaceId(tab_index), sink, writeAiInput);
+        },
+    }
 }
 
 pub fn writeAiInput(ctx: *anyopaque, data: []const u8) void {
@@ -250,6 +315,7 @@ pub fn writeAiInput(ctx: *anyopaque, data: []const u8) void {
     const request = std.heap.page_allocator.create(RemoteAiInputRequest) catch return;
     request.* = .{
         .tab_index = sink.tab_index,
+        .target = sink.target,
         .data = std.heap.page_allocator.dupe(u8, data) catch {
             std.heap.page_allocator.destroy(request);
             return;
@@ -270,7 +336,7 @@ fn appendRemoteAiChatTabJson(
     tab_state: *tab.TabState,
     tab_index: usize,
 ) !void {
-    registerRemoteAiInputSink(host, tab_index);
+    registerRemoteAiInputSink(host, tab_index, .chat);
     const surface_id = remoteAiSurfaceId(tab_index);
     const title_text = tab_state.getTitle();
 
@@ -288,18 +354,8 @@ fn appendRemoteAiChatTabJson(
     try remote.appendJsonString(out, allocator, title_text);
     try out.appendSlice(allocator, "\",\"focused\":true");
     try surface_snapshots.appendAgentDetectionJson(allocator, out, null);
-    try out.appendSlice(allocator, ",\"kind\":\"ai_chat\",\"readOnly\":false,\"cols\":120,\"rows\":30,\"cursorX\":0,\"cursorY\":0,\"snapshot\":\"");
-    var request_state: ai_chat.Session.RequestState = .{ .inflight = false, .stopping = false };
-    if (tab_state.ai_chat_session) |session| {
-        request_state = session.requestState();
-        const snapshot = session.allocRemoteSnapshot(allocator) catch null;
-        defer if (snapshot) |text| allocator.free(text);
-        if (snapshot) |text| try remote.appendJsonString(out, allocator, text);
-    }
-    try out.appendSlice(allocator, "\",\"requestInflight\":");
-    try out.appendSlice(allocator, if (request_state.inflight) "true" else "false");
-    try out.appendSlice(allocator, ",\"requestStopping\":");
-    try out.appendSlice(allocator, if (request_state.stopping) "true" else "false");
+    try out.appendSlice(allocator, ",\"kind\":\"ai_chat\",\"readOnly\":false,\"cols\":120,\"rows\":30,\"cursorX\":0,\"cursorY\":0");
+    try appendSessionSnapshotJson(allocator, out, tab_state.ai_chat_session);
     try out.appendSlice(allocator, ",\"x\":0,\"y\":0,\"w\":1,\"h\":1}]}");
 }
 
@@ -340,8 +396,10 @@ pub fn handleAiInputRequest(request: *RemoteAiInputRequest, host: Host) void {
     }
     if (request.tab_index >= tab.g_tab_count) return;
     const tab_state = tab.g_tabs[request.tab_index] orelse return;
-    if (tab_state.kind != .ai_chat) return;
-    const session = tab_state.ai_chat_session orelse return;
+    const session = switch (request.target) {
+        .chat => if (tab_state.kind == .ai_chat) tab_state.ai_chat_session else null,
+        .copilot => if (tab_state.kind == .terminal) host.openCopilotForRemote(tab_state) else null,
+    } orelse return;
     session.applyRemoteInput(request.data);
     host.markUiDirty();
 }
@@ -364,6 +422,10 @@ fn failOpenDefaultAiAgentForRemote() remote.AiAgentOpenStatus {
     return .failed;
 }
 
+fn failOpenCopilotForRemote(_: *tab.TabState) ?*ai_chat.Session {
+    return null;
+}
+
 fn testHost(state: *appwindow_state.State, allocator: std.mem.Allocator) Host {
     return .{
         .hub = null,
@@ -372,6 +434,7 @@ fn testHost(state: *appwindow_state.State, allocator: std.mem.Allocator) Host {
         .allocator = allocator,
         .markUiDirty = noopMarkUiDirty,
         .openDefaultAiAgentForRemote = failOpenDefaultAiAgentForRemote,
+        .openCopilotForRemote = failOpenCopilotForRemote,
     };
 }
 
@@ -578,4 +641,66 @@ test "remote sync: without a transport a change waits for the next client" {
     try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 2_000));
     try std.testing.expectEqual(@as(usize, 1), recorder.count);
     try std.testing.expect(recorder.contains("Approval needed"));
+}
+
+fn testOpenCopilot(tab_state: *tab.TabState) ?*ai_chat.Session {
+    _ = right_dock.show(&tab_state.right_dock, .copilot);
+    return tab_state.copilot_session;
+}
+
+fn testInput(tab_index: usize, target: appwindow_state.RemoteAiInputTarget, text: []const u8) !*RemoteAiInputRequest {
+    const request = try std.heap.page_allocator.create(RemoteAiInputRequest);
+    request.* = .{ .tab_index = tab_index, .target = target, .data = try std.heap.page_allocator.dupe(u8, text) };
+    return request;
+}
+
+test "remote sync: a terminal tab carries its copilot sidebar and takes input for it" {
+    const allocator = std.testing.allocator;
+    resetTestTabs();
+    defer resetTestTabs();
+    var state = appwindow_state.State{};
+
+    var session = ai_chat.Session{ .allocator = allocator };
+    var tab_state = tab.TabState{
+        .kind = .terminal,
+        .tree = .empty,
+        .focused = .root,
+        .ai_chat_session = null,
+        .ai_history_session = null,
+        .copilot_session = null,
+    };
+    tab.g_tabs[0] = &tab_state;
+    tab.g_tab_count = 1;
+    var host = testHost(&state, allocator);
+    host.openCopilotForRemote = testOpenCopilot;
+
+    // Before the sidebar is opened: an id to write to, and nothing to show.
+    {
+        const json = try buildLayoutJson(host, allocator);
+        defer allocator.free(json);
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+        defer parsed.deinit();
+        const tab_json = parsed.value.object.get("tabs").?.array.items[0].object;
+        try std.testing.expectEqual(@as(usize, 0), tab_json.get("surfaces").?.array.items.len);
+        const copilot = tab_json.get("copilot").?.object;
+        try std.testing.expectEqualStrings("aidock0000000000", copilot.get("id").?.string);
+        try std.testing.expect(!copilot.get("visible").?.bool);
+        try std.testing.expectEqualStrings("", copilot.get("snapshot").?.string);
+    }
+
+    // Input for the chat of a terminal tab goes nowhere; input for the copilot
+    // opens the sidebar and reaches its session.
+    tab_state.copilot_session = &session;
+    handleAiInputRequest(try testInput(0, .chat, "lost"), host);
+    try std.testing.expect(!tab_state.right_dock.showing(.copilot));
+    handleAiInputRequest(try testInput(0, .copilot, "install it"), host);
+    try std.testing.expect(tab_state.right_dock.showing(.copilot));
+    try std.testing.expectEqualStrings("install it", session.input());
+
+    testRaiseApproval(&session);
+    try std.testing.expect(anyChatLayoutDirty());
+    const json = try buildLayoutJson(host, allocator);
+    defer allocator.free(json);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"visible\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "Approval needed") != null);
 }

@@ -379,7 +379,14 @@ pub fn activeAiChat() ?*ai_chat.Session {
 pub fn activeCopilotSession(
     make: *const fn () ?*ai_chat.Session,
 ) ?*ai_chat.Session {
-    const t = activeTab() orelse return null;
+    return copilotSessionForTab(activeTab() orelse return null, make);
+}
+
+/// Same for any tab, active or not.
+pub fn copilotSessionForTab(
+    t: *TabState,
+    make: *const fn () ?*ai_chat.Session,
+) ?*ai_chat.Session {
     if (t.kind != .terminal) return null;
     if (t.copilot_session == null) {
         t.copilot_session = make() orelse return null;

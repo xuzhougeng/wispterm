@@ -195,6 +195,10 @@ unknown greeting, or a missing key simply closes the socket without a reply.
   `input-bytes` (`surfaceId` + hex `data`) and `open-ai-agent`. Input to an
   `ai_chat` surface (prompts, approval and question replies) goes through
   `input-bytes` with that surface's id, exactly as over the relay.
+  A terminal tab also carries `copilot`: the sidebar's `id`, `visible`,
+  `snapshot`, `requestInflight` and `requestStopping`. It is a field of the
+  tab, not an entry in `surfaces`. `input-bytes` to that id opens the sidebar
+  on the tab when it is closed.
 * **Heartbeat.** Either side may send `{"type":"ping"}` and must answer the
   other side's ping with `{"type":"pong"}`. The computer pings after 25 seconds
   without outbound traffic and closes the connection when it has received

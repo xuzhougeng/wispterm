@@ -6,6 +6,7 @@ const build_options = @import("build_options");
 const ai_chat = @import("../assistant/conversation/session.zig");
 const agent_history = @import("../agent/history.zig");
 const agent_history_store = @import("../agent/history_store.zig");
+const right_dock = @import("right_dock.zig");
 const tab = @import("tab.zig");
 const surface_snapshots = @import("surface_snapshots.zig");
 const picker = @import("../assistant/sidebar/picker.zig");
@@ -41,6 +42,18 @@ pub fn ensureActiveSession(host: Host) ?*ai_chat.Session {
     const session = tab.activeCopilotSession(host.make_session) orelse return null;
     const context_surface_id = surface_snapshots.agentContextSurfaceId();
     if (context_surface_id.len > 0) session.setBoundSurface(context_surface_id);
+    return session;
+}
+
+/// Open the sidebar of a terminal tab, which need not be the active one, for a
+/// remote client. Null without a usable profile: the client cannot fill in the
+/// config dialog, so none is opened.
+pub fn openForTab(host: Host, t: *tab.TabState) ?*ai_chat.Session {
+    const session = tab.copilotSessionForTab(t, host.make_session) orelse return null;
+    if (session.missingApiKey()) return null;
+    if (t.focusedSurface()) |surface| session.setBoundSurface(surface.remote_id[0..]);
+    _ = right_dock.show(&t.right_dock, .copilot);
+    host.mark_dirty();
     return session;
 }
 

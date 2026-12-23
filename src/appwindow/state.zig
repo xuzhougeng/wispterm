@@ -5,6 +5,7 @@ const remote_state = @import("remote_state.zig");
 pub const WindowState = window_state.State;
 pub const RemoteState = remote_state.State;
 pub const RemoteAiInputSink = remote_state.AiInputSink;
+pub const RemoteAiInputTarget = remote_state.AiInputTarget;
 
 pub const State = struct {
     initial_cwd_buf: @import("../platform/pty_command.zig").CwdBuffer = undefined,
