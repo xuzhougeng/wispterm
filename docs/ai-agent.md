@@ -267,10 +267,46 @@ fields on the right (name, username, password, note, agent access).
     with their username and note (never a password). Disable the tool in
     Skill Center if the agent should never use stored passwords; turning off
     the old `password_get` there carries over.
+- **Saved SSH hosts and AI profiles** are a different store: `ssh_hosts` and
+  `ai_profiles` in the config directory are only hex encoded, not encrypted.
+  The agent is kept away from them separately, see
+  [Saved SSH passwords and API keys](#saved-ssh-passwords-and-api-keys).
 - **On several computers**: Command Center → **Sync** keeps the store (and
   agent history, SSH hosts, AI profiles) the same everywhere through WebDAV or
   a synced folder, end-to-end encrypted with a sync passphrase. See
   [Sync](sync.md).
+
+## Saved SSH passwords and API keys
+
+The agent opens a saved server by name (`ssh_profile_connect`); WispTerm types
+the password. These rules hold at every permission level (`ask`, `auto` and
+`full`), and there is no prompt to click through:
+
+- **The files are off limits.** A tool call whose path or command names
+  `ssh_hosts`, `ai_profiles` or `passwords.key` in the config directory is
+  refused, for reading, copying, uploading and writing. Links to them count as
+  the same file. `agent-access.local` cannot allow them.
+- **Tool output is masked.** Saved SSH passwords and API keys, in plain or hex
+  form, are replaced by `••••••••` in every tool result before it reaches the
+  model, the chat, or the history. If the profiles cannot be read, the output
+  is withheld.
+- **A saved password stays with its server.** `ssh_profile_save` refuses to
+  change the host, port, jump host or proxy of a profile while keeping its
+  stored password. Change such a profile yourself in the SSH form.
+
+What this does not cover, because the profile files are not encrypted and an
+agent that may run any command runs as you:
+
+- a command that hides the file name (a variable, a script) *and* changes how
+  the secret looks, for example base64 of the file or one character per line;
+- passwords shorter than 6 characters (4 in hex form) and API keys shorter than
+  16, which are not masked because they would match ordinary text;
+- a program the agent installs in place of `ssh`, or an edited
+  `~/.ssh/config` that sends a host name elsewhere.
+
+Use key authentication for a server whose password must stay secret from
+anything running as you. A password that is an ordinary word is masked wherever
+that word appears in tool output.
 
 ## Markdown in replies
 
@@ -353,7 +389,9 @@ Local slash commands (handled in the panel, without calling the model):
   `/permission auto`, or `/permission full` changes it at runtime.
   `ask` prompts for normal tool use, `auto` runs ordinary tools automatically
   while still confirming protected-path and dangerous commands, and `full`
-  skips approval guard prompts. `confirm` remains accepted as an alias for
+  skips approval guard prompts. No level lets the agent read
+  [saved SSH passwords and API keys](#saved-ssh-passwords-and-api-keys).
+  `confirm` remains accepted as an alias for
   `ask`.
 - `/export` writes the conversation to Markdown (clean by default; `/export full`
   includes reasoning, tool details, and usage).

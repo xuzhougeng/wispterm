@@ -11,6 +11,8 @@
 # Built-in deny defaults are ALWAYS on (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh,
 # ~/.config/wispterm, ~/.kube, ~/.netrc, ~/.docker/config.json, *.pem, *.key, .env);
 # the lines below extend them. deny always wins over allow.
+# The saved SSH passwords and API keys (ssh_hosts, ai_profiles) are refused outright
+# at every permission level; no rule or approval opens them.
 
 # allow ~/project
 # allow ~/work

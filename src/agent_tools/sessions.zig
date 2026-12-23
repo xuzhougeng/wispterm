@@ -44,6 +44,7 @@ pub fn sshProfileSave(ctx: *ToolContext, args: SshProfileSaveArgs) ![]u8 {
     const host = ctx.tool_host orelse return ctx.allocator.dupe(u8, "No terminal tool host is available.");
     var saved = host.saveSshProfile(host.ctx, ctx.allocator, args) catch |err| switch (err) {
         error.InvalidProfile => return ctx.allocator.dupe(u8, "Invalid SSH profile. Provide a non-empty safe host and user, and a numeric port."),
+        error.SavedPasswordOtherServer => return ctx.allocator.dupe(u8, "Not saved: this profile has a stored password, and it is only kept for the same host, port, jump host and proxy. Ask the user to change the profile in New Session > SSH, or save it under a new name without the password."),
         error.ProfileLimit => return ctx.allocator.dupe(u8, "Cannot save SSH profile: profile limit reached."),
         else => return ctx.allocator.print("Failed to save SSH profile: {}", .{err}),
     };

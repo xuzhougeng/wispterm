@@ -1,5 +1,6 @@
 //! Agent terminal context and surface-selection tools.
 const std = @import("std");
+const profile_guard = @import("profile_guard.zig");
 const types = @import("../assistant/conversation/types.zig");
 const terminal_lease = @import("../agent/terminal_lease.zig");
 const tool_output = @import("output.zig");
@@ -344,7 +345,8 @@ pub fn allocNoSurfaceError(allocator: std.mem.Allocator, snapshot_value: ToolSna
 }
 
 /// Build the per-message copilot context block from a full surface snapshot:
-/// the cwd plus the last COPILOT_CONTEXT_LINES lines of output. Owned result.
+/// the cwd plus the last COPILOT_CONTEXT_LINES lines of output, with saved
+/// profile secrets masked: it reaches the model without a tool call. Owned.
 pub fn buildCopilotContext(allocator: std.mem.Allocator, cwd: []const u8, surface_snapshot: []const u8) ![]u8 {
     const trimmed = std.mem.trimEnd(u8, surface_snapshot, "\n");
     var start: usize = trimmed.len;
@@ -358,10 +360,10 @@ pub fn buildCopilotContext(allocator: std.mem.Allocator, cwd: []const u8, surfac
         start -= 1;
     }
     const tail = trimmed[start..];
-    return allocator.print(
+    return profile_guard.maskOwned(allocator, try allocator.print(
         "[wispterm current terminal]\ncwd: {s}\nrecent output:\n{s}",
         .{ cwd, tail },
-    );
+    ));
 }
 
 pub fn selectedWriteContext(ctx: *const ToolContext) ?[]const u8 {

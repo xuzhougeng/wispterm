@@ -19,8 +19,10 @@ const SavedSshProfile = types.SavedSshProfile;
 const chatops_reply = @import("../chatops/reply.zig");
 const platform_process = @import("../platform/process.zig");
 const tool_args = @import("args.zig");
+const ai_agent_access = @import("../agent/access.zig");
 const agent_research = @import("research.zig");
 const knowledge = @import("knowledge.zig");
+const profile_guard = @import("profile_guard.zig");
 const agent_memory_tool = @import("memory.zig");
 const agent_memory_search = @import("memory_search.zig");
 const agent_system_time = @import("system_time.zig");
@@ -45,7 +47,20 @@ const platform_dirs = @import("../platform/dirs.zig");
 // Tool dispatch
 // ---------------------------------------------------------------------------
 
+/// Every tool call of the agent goes through here. The saved-profile guard has
+/// no approval path, so it holds in `ask`, `auto` and `full` alike.
 pub fn executeToolCall(ctx: *ToolContext, call: ToolCall) ![]u8 {
+    if (try profile_guard.refuseCall(ctx.allocator, call.arguments, first_party_tools.isKnown(call.name), ctx.settings.working_dir)) {
+        return ctx.allocator.dupe(u8, profile_guard.REFUSAL);
+    }
+    const result = try dispatchToolCall(ctx, call);
+    return profile_guard.maskOwned(ctx.allocator, result) catch |err| switch (err) {
+        error.SavedSecretsUnreadable => ctx.allocator.dupe(u8, "The tool ran, but its output is withheld: WispTerm could not read its saved profiles to mask their secrets."),
+        else => |e| return e,
+    };
+}
+
+fn dispatchToolCall(ctx: *ToolContext, call: ToolCall) ![]u8 {
     if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
     const remote_sidebar_local_command = blk: {
         if (!ctx.copilot or !first_party_tools.isHostLocalCommand(call.name)) break :blk false;
@@ -1438,4 +1453,105 @@ test "executeToolCall pubmed reports missing query" {
     });
     defer a.free(out);
     try std.testing.expect(std.mem.indexOf(u8, out, "Missing query") != null);
+}
+
+/// A made-up profile in a temp config dir. The real `ssh_hosts` is never opened.
+const FakeProfiles = struct {
+    const password = "Fake-Pw-83x!";
+    const api_key = "sk-made-up-0123456789abcdef";
+
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+
+    fn init() !FakeProfiles {
+        const a = std.testing.allocator;
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const ssh_line = try a.print("# hosts\n{X}\t{X}\t{X}\t{X}\t{X}\n", .{ "lab", "lab.example", "alice", password, "22" });
+        defer a.free(ssh_line);
+        try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ssh_hosts", .data = ssh_line });
+        const ai_line = try a.print("# ai\n{X}\t{X}\t{X}\t{X}\n", .{ "main", "https://api.example", api_key, "model" });
+        defer a.free(ai_line);
+        try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "ai_profiles", .data = ai_line });
+        const root = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
+        platform_dirs.setTestConfigDirOverride(root);
+        return .{ .tmp = tmp, .root = root };
+    }
+
+    fn deinit(self: *FakeProfiles) void {
+        platform_dirs.setTestConfigDirOverride(null);
+        std.testing.allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    /// Run one tool with every approval granted, like a user who clicks yes.
+    fn call(self: *const FakeProfiles, permission: types.AgentPermission, name: []const u8, args: anytype) ![]u8 {
+        const a = std.testing.allocator;
+        const rules_path = try std.fs.path.join(a, &.{ self.root, "agent-access.local" });
+        defer a.free(rules_path);
+        var rules = try ai_agent_access.loadRules(a, rules_path, "/home/u");
+        defer rules.deinit();
+        var dummy: u8 = 0;
+        var ctx = ToolContext{
+            .allocator = a,
+            .ctx = &dummy,
+            .tool_host = null,
+            .tool_snapshot = null,
+            .settings = .{ .permission = permission, .access_rules = &rules },
+            .approve = fakeApprove,
+            .cancelled = fakeCancelled,
+        };
+        const json = try std.json.Stringify.valueAlloc(a, args, .{});
+        defer a.free(json);
+        return executeToolCall(&ctx, .{ .id = @constCast("call"), .name = @constCast(name), .arguments = json });
+    }
+
+    /// No stored secret, plain or hex, in what the model and the chat get.
+    fn expectNoSecret(out: []const u8) !void {
+        inline for (.{ password, api_key }) |secret| {
+            const hex = std.fmt.bytesToHex(secret, .upper);
+            try std.testing.expect(std.mem.indexOf(u8, out, secret) == null);
+            try std.testing.expect(std.ascii.findIgnoreCase(out, &hex) == null);
+        }
+    }
+};
+
+test "saved profile secrets never reach the agent at any permission level" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // POSIX shell commands below
+    const a = std.testing.allocator;
+    var fake = try FakeProfiles.init();
+    defer fake.deinit();
+    const shell = platform_process.localCommandToolName();
+
+    for ([_]types.AgentPermission{ .confirm, .auto, .full }) |permission| {
+        for ([_][]const u8{ "ssh_hosts", "ai_profiles" }) |file| {
+            const path = try std.fs.path.join(a, &.{ fake.root, file });
+            defer a.free(path);
+            const read = try fake.call(permission, "read_file", .{ .path = path });
+            defer a.free(read);
+            try FakeProfiles.expectNoSecret(read);
+
+            const cat = try a.print("cat '{s}'", .{path});
+            defer a.free(cat);
+            const shown = try fake.call(permission, shell, .{ .command = cat });
+            defer a.free(shown);
+            try FakeProfiles.expectNoSecret(shown);
+
+            // Rewriting it could send the password to another host, and a
+            // copy would be an unguarded second file.
+            const wrote = try fake.call(permission, "write_file", .{ .path = path, .content = "x" });
+            defer a.free(wrote);
+            const copied = try fake.call(permission, "copy_file", .{ .source_path = path, .dest_name = "x" });
+            defer a.free(copied);
+            for ([_][]const u8{ read, shown, wrote, copied }) |out| try std.testing.expectEqualStrings(profile_guard.REFUSAL, out);
+
+            // A name the command check cannot see, then decoded to plain text.
+            const decode = try a.print("cd '{s}'; f=$(printf '%s%s' {s} {s}); cat \"$f\"; cut -f3,4 \"$f\" | tr '\\t' '\\n' | xxd -r -p", .{ fake.root, file[0..3], file[3..] });
+            defer a.free(decode);
+            const decoded = try fake.call(permission, shell, .{ .command = decode });
+            defer a.free(decoded);
+            try std.testing.expect(std.mem.indexOf(u8, decoded, "exit_code=0") != null);
+            try FakeProfiles.expectNoSecret(decoded);
+        }
+    }
 }

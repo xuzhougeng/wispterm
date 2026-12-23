@@ -36,6 +36,12 @@ pub fn setTestConfigDirOverride(path: ?[]const u8) void {
     test_config_dir_override = path;
 }
 
+/// Whether a test pointed the config directory at a temp dir. Code that reads
+/// the user's secrets checks this so tests never open the real files.
+pub fn hasTestConfigDirOverride() bool {
+    return builtin.is_test and test_config_dir_override != null;
+}
+
 pub fn configDirFromEnvForOs(
     allocator: std.mem.Allocator,
     os_tag: std.Target.Os.Tag,

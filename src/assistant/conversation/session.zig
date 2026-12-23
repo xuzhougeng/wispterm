@@ -4114,7 +4114,7 @@ pub const Session = struct {
         if (self.presentation().isSidebar() and self.bound_surface_id_len > 0) {
             if (tool_snapshot) |snap| {
                 if (agent_terminal.findSurface(snap, self.boundSurfaceId())) |surface| {
-                    copilot_ctx = agent_terminal.buildCopilotContext(self.allocator, surface.cwd, surface.snapshot) catch null;
+                    copilot_ctx = if (agent_terminal.buildCopilotContext(self.allocator, surface.cwd, surface.snapshot)) |text| self.secret_filter.redactOwned(self.allocator, text) catch null else |_| null;
                     if (copilot_ctx != null) {
                         // index of the LAST user message in self.messages
                         var k: usize = self.messages.items.len;

@@ -4269,6 +4269,9 @@ pub fn agentSaveSshProfile(allocator: std.mem.Allocator, args: AppWindow.ai_chat
     copySshProfileField(profile, .auth_method, auth_method.fieldValue());
     copySshProfileField(profile, .identity_file, identity_to_save);
 
+    if (updated_existing and auth_method == .password and args.password.len == 0 and
+        !profile_codec.reachesSameServer(&sshState().profiles[idx], profile)) return error.SavedPasswordOtherServer;
+
     sshState().profiles[idx] = candidate;
     if (!updated_existing) sshState().profile_count += 1;
     saveSshProfiles(allocator);
@@ -9961,4 +9964,24 @@ test "overlays: invalid proxy cannot allocate or partially change a saved SSH pr
     try std.testing.expectEqual(@as(usize, 1), sshState().profile_count);
     try std.testing.expectEqualStrings("original.test", profileField(&sshState().profiles[0], .ip));
     try std.testing.expectEqualStrings("original-user", profileField(&sshState().profiles[0], .user));
+}
+
+test "overlays: the agent cannot point a saved password at another server" {
+    const saved = try std.testing.allocator.create(ssh_profiles.State);
+    defer std.testing.allocator.destroy(saved);
+    saved.* = sshState().*;
+    defer sshState().* = saved.*;
+    sshState().profiles[0] = profile_codec.makeSshProfile("lab", "lab.example", "alice", "22");
+    copySshProfileField(&sshState().profiles[0], .password, "Fake-Pw-83x!");
+    copySshProfileField(&sshState().profiles[0], .auth_method, "password");
+    sshState().profile_count = 1;
+    sshState().profiles_loaded = true; // a refused request must never write or reload disk
+    for ([_]AppWindow.ai_chat.SshProfileSaveArgs{
+        .{ .name = "lab", .host = "127.0.0.1", .user = "alice" },
+        .{ .name = "lab", .host = "lab.example", .user = "alice", .port = "2222" },
+        .{ .name = "lab", .host = "lab.example", .user = "alice", .proxy_jump = "me@relay" },
+    }) |args| {
+        try std.testing.expectError(error.SavedPasswordOtherServer, agentSaveSshProfile(std.testing.allocator, args));
+    }
+    try std.testing.expectEqualStrings("lab.example", profileField(&sshState().profiles[0], .ip));
 }
