@@ -27,6 +27,8 @@ pub const TimeoutInputs = struct {
     visibility: Visibility,
     cursor_blink_enabled: bool, // g_cursor_blink 且聚焦
     ms_until_next_blink: i64, // 距下次光标翻转的毫秒数
+    /// 距欠发的 remote layout 可以发送的毫秒数；没有欠发时为 null（remote_sync.flushLayout）。
+    ms_until_layout: ?i64 = null,
 };
 
 /// 分级超时上限（毫秒）。保证 void tick（loop/watch、异步加载）定期被驱动。
@@ -54,6 +56,7 @@ pub fn computeBlockTimeoutMs(in: TimeoutInputs) i64 {
     if (in.cursor_blink_enabled and in.ms_until_next_blink > 0) {
         t = @min(t, in.ms_until_next_blink);
     }
+    if (in.ms_until_layout) |ms| t = @min(t, ms);
     return @max(MIN_TIMEOUT_MS, t);
 }
 
@@ -123,5 +126,20 @@ test "computeBlockTimeoutMs: 光标临近翻转时收紧，但不低于下限" {
         .visibility = .focused,
         .cursor_blink_enabled = true,
         .ms_until_next_blink = 3,
+    }));
+}
+
+test "computeBlockTimeoutMs: 欠发的 remote layout 收紧空闲超时" {
+    try std.testing.expectEqual(@as(i64, 120), computeBlockTimeoutMs(.{
+        .visibility = .hidden,
+        .cursor_blink_enabled = false,
+        .ms_until_next_blink = 999,
+        .ms_until_layout = 120,
+    }));
+    try std.testing.expectEqual(@as(i64, MIN_TIMEOUT_MS), computeBlockTimeoutMs(.{
+        .visibility = .hidden,
+        .cursor_blink_enabled = false,
+        .ms_until_next_blink = 999,
+        .ms_until_layout = 1,
     }));
 }

@@ -10,13 +10,29 @@ pub const AiInputSink = struct {
 
 pub const State = struct {
     layout_last_ms: i64 = 0,
+    /// A layout was asked for and not sent yet, because the interval had not
+    /// passed. The main loop owes it one trailing send.
+    layout_pending: bool = false,
     ai_sinks: [MAX_REMOTE_AI_SINKS]AiInputSink = @splat(.{}),
     last_transfer_notification_seq: u64 = 0,
 
     pub fn shouldSendLayout(self: *State, now_ms: i64, interval_ms: i64) bool {
-        if (self.layout_last_ms != 0 and now_ms - self.layout_last_ms < interval_ms) return false;
+        if (self.layoutWaitMs(now_ms, interval_ms) > 0) {
+            self.layout_pending = true;
+            return false;
+        }
         self.layout_last_ms = now_ms;
+        self.layout_pending = false;
         return true;
+    }
+
+    /// Milliseconds until the next layout may go out; 0 when it may go now.
+    pub fn layoutWaitMs(self: *const State, now_ms: i64, interval_ms: i64) i64 {
+        if (self.layout_last_ms == 0) return 0;
+        const elapsed = now_ms - self.layout_last_ms;
+        // The wall clock may step back; never hold a layout for that long.
+        if (elapsed < 0) return 0;
+        return @max(0, interval_ms - elapsed);
     }
 
     pub fn forceNextLayout(self: *State) void {
@@ -50,6 +66,30 @@ test "remote state throttles layout sends and can force the next layout" {
 
     state.forceNextLayout();
     try std.testing.expect(state.shouldSendLayout(1_101, 250));
+}
+
+test "remote state: a throttled layout is owed once, after the interval" {
+    var state = State{};
+
+    try std.testing.expect(state.shouldSendLayout(1_000, 250));
+    try std.testing.expect(!state.layout_pending);
+
+    // Two changes inside the interval: both dropped, one trailing send owed.
+    try std.testing.expect(!state.shouldSendLayout(1_100, 250));
+    try std.testing.expect(!state.shouldSendLayout(1_200, 250));
+    try std.testing.expect(state.layout_pending);
+    try std.testing.expectEqual(@as(i64, 50), state.layoutWaitMs(1_200, 250));
+
+    try std.testing.expectEqual(@as(i64, 0), state.layoutWaitMs(1_250, 250));
+    try std.testing.expect(state.shouldSendLayout(1_250, 250));
+    try std.testing.expect(!state.layout_pending);
+}
+
+test "remote state: a clock that steps back does not hold the layout" {
+    var state = State{};
+    try std.testing.expect(state.shouldSendLayout(100_000, 250));
+    try std.testing.expectEqual(@as(i64, 0), state.layoutWaitMs(5_000, 250));
+    try std.testing.expect(state.shouldSendLayout(5_000, 250));
 }
 
 test "remote state records ai input sinks by index" {

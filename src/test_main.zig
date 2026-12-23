@@ -89,6 +89,7 @@ comptime {
         _ = @import("appwindow/flush_scheduler.zig");
         _ = @import("appwindow/window_state.zig");
         _ = @import("appwindow/remote_state.zig");
+        _ = @import("appwindow/remote_sync.zig");
         _ = @import("appwindow/state.zig");
         _ = @import("appwindow/split_layout.zig");
         _ = @import("appwindow/tab.zig");
