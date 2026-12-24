@@ -988,6 +988,7 @@ fn forEachToolSpec(
 
         fn emitToolWithRequired(c: Ctx, o: ToolSpecOpts, name: []const u8, description: []const u8, properties: []const u8, required: []const []const u8) anyerror!void {
             if (o.toolset == .subagent and !subagentToolAllowed(name)) return;
+            if (std.mem.eql(u8, name, "webread") and first_party_tools.isDisabledName(o.disabled_first_party_tools, "subagent")) return;
             if (first_party_tools.isKnown(name) and first_party_tools.isDisabledName(o.disabled_first_party_tools, name)) return;
             try emit(c, name, description, properties, required);
         }
@@ -1025,7 +1026,7 @@ fn forEachToolSpec(
     try Filtered.emitTool(ctx, opts, "get_system_time", "Read WispTerm's current local system time on demand. Use this before resolving today, yesterday, or a month/day without a year, especially before memory_search. Do not guess the current date. The result includes a numeric UTC offset.", "{}");
     try Filtered.emitToolWithRequired(ctx, opts, "password_input", "Type a password from the user's encrypted WispTerm password store (Command Center > Password Store) into a terminal's password prompt, for sudo, su, ssh, or a database login. You never see the password: WispTerm types it after the user approves, presses Enter, and returns the screen with the password masked. Start the command that asks for the password first (e.g. terminal_repl_exec repl=plain code=\"sudo -v\"), then call this while its prompt is the last line on screen; it refuses to type anywhere else. Call without name to list the available names with their username and note. Never ask the user to paste a stored password into the chat.", "{\"name\":{\"type\":\"string\",\"description\":\"Entry name in the store, e.g. root or mysql. Omit to list available names.\"},\"surface_id\":{\"type\":\"string\",\"description\":\"Terminal surface showing the password prompt.\"},\"timeout_ms\":{\"type\":\"integer\",\"description\":\"Optional wait for the screen to settle after Enter.\"}}", &.{});
     try Filtered.emitTool(ctx, opts, "websearch", "Search the web for current information via Jina. Returns the top results with titles, URLs, and page content. Use when you need facts newer than your training or to look something up online.", "{\"query\":{\"type\":\"string\",\"description\":\"The search query.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Optional max number of results (default 10, max 20).\"}}");
-    try Filtered.emitTool(ctx, opts, "webread", "Read a web page or local file into clean markdown via Jina Reader. Pass an http(s):// URL to fetch a page, or a local file path (PDF, Word, Excel, PowerPoint) to upload and convert it. Use when you need the full content of one source, not a search.", "{\"url\":{\"type\":\"string\",\"description\":\"An http(s):// URL, or a local file path to upload.\"}}");
+    try Filtered.emitTool(ctx, opts, "webread", "Read one source via Jina Reader and an isolated research subagent. Give a self-contained focus in the user's language. Returns key findings, short quotes and source locations. Check coverage before claiming completeness.", "{\"url\":{\"type\":\"string\",\"description\":\"An http(s):// URL or a local PDF or Office file to upload for conversion.\"},\"focus\":{\"type\":\"string\",\"description\":\"Question, terms or sections to look for. The reader cannot see this chat. Omit for a general summary.\"}}");
     try Filtered.emitTool(ctx, opts, "pubmed", "Search PubMed (NCBI) for biomedical and life-sciences literature and return matching articles with title, authors, journal, year, PMID, DOI, and abstract. Before calling, decompose the user's academic question into English keywords joined with PubMed boolean operators (AND/OR), then pass that as `query`. Use for scholarly/medical literature questions, not general web search.", "{\"query\":{\"type\":\"string\",\"description\":\"PubMed query: English keywords joined with AND/OR, e.g. metformin AND type 2 diabetes AND cardiovascular events.\"},\"max_results\":{\"type\":\"integer\",\"description\":\"Optional max number of articles (default 10, max 20).\"}}");
     try Filtered.emitTool(ctx, opts, "subagent", "Delegate a self-contained research or reading task to a background subagent with its own separate context window. The subagent can use websearch, webread, pubmed, read_file, terminal_list, terminal_snapshot, and wispterm_docs, then returns one final report; its intermediate tool output never enters this conversation. Use it whenever a task would pull large content here (full web pages, PDFs, multi-query searches). It cannot see this conversation or ask questions: put every needed detail (URLs, paths, constraints) and the expected report format into task.", "{\"task\":{\"type\":\"string\",\"description\":\"Complete self-contained task description: what to investigate or read, all needed context (URLs, paths, constraints), and what the final report must contain.\"}}");
     try Filtered.emitTool(ctx, opts, "send_attachment", "Send a local file back to the active chat conversation (WeChat or Feishu) that triggered this agent request. Use only when the current request came from a chat channel; ordinary local chat has no reply context. Audio and voice files are sent as ordinary file attachments.", "{\"kind\":{\"type\":\"string\",\"description\":\"Attachment kind: file, image, or voice. Voice is accepted as an alias for file.\"},\"path\":{\"type\":\"string\",\"description\":\"Readable local file path to send.\"},\"display_name\":{\"type\":\"string\",\"description\":\"Optional filename shown in the chat for file attachments; defaults to the path basename.\"}}");
@@ -1987,6 +1988,7 @@ test "agent tool set includes webread" {
     const json = try buildRequestJson(a, params, &msgs, true);
     defer a.free(json);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"webread\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"focus\"") != null);
 }
 
 fn requestParamsWithDisabledToolsForTesting(protocol: ApiProtocol, disabled_tools: []const []const u8) RequestParams {
@@ -2044,6 +2046,14 @@ test "disabled webread is omitted from anthropic tool schemas" {
 
     try expectToolSchemaNameForTesting(json, "webread", false);
     try expectToolSchemaNameForTesting(json, "websearch", true);
+}
+
+test "disabling the reader subagent also hides automatic webread" {
+    const a = std.testing.allocator;
+    const names = try collectBuiltinToolNamesForTesting(a, .{ .include_memory = false, .disabled_first_party_tools = &.{"subagent"} });
+    defer freeCollectedToolNamesForTesting(a, names);
+    try std.testing.expect(indexOfToolNameForTesting(names, "webread") == null);
+    try std.testing.expect(indexOfToolNameForTesting(names, "websearch") != null);
 }
 
 test "subagent tool schemas inherit disabled first-party tools" {

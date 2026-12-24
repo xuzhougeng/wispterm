@@ -6,6 +6,8 @@ const app_io = @import("../../runtime.zig");
 const std = @import("std");
 const ai_chat = @import("session.zig");
 const session_results = @import("session_results.zig");
+const tool_replay = @import("tool_replay.zig");
+const webread_summary = @import("webread_summary.zig");
 const Session = ai_chat.Session;
 const ChatRequest = ai_chat.ChatRequest;
 const ai_chat_protocol = @import("protocol.zig");
@@ -335,9 +337,10 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
     var user_wait_ms: i64 = 0;
     var followup_scheduled = false;
     var nudged = false;
+    var context: AgentContext = .{};
     while (true) {
         if (session_results.requestCancelled(request)) return error.Canceled;
-        const result = try model.call(model.ctx, request, transcript.items);
+        const result = try context.call(model, request, transcript.items);
         if (session_results.requestCancelled(request)) {
             result.deinit(request.allocator);
             return error.Canceled;
@@ -453,8 +456,34 @@ pub const SubagentModel = struct {
     call: *const fn (ctx: ?*anyopaque, request: *const ChatRequest, messages: []const RequestMessage) anyerror!ApiResult,
 };
 
+/// Both agent loops own their transcript. Retry only an explicit context
+/// rejection, once per turn, and only when we can send less tool text.
+/// Executed tools are never dispatched again by the retry.
+const AgentContext = struct {
+    budget: usize = tool_replay.LIVE_RESULT_BYTES,
+    const reduced_budget = 32 * 1024;
+
+    fn call(self: *AgentContext, model: SubagentModel, request: *const ChatRequest, messages: []RequestMessage) !ApiResult {
+        const a = request.allocator;
+        _ = try tool_replay.boundLiveResults(a, messages, self.budget);
+        const result = try model.call(model.ctx, request, messages);
+        if (!result.api_error or self.budget == reduced_budget or session_results.requestCancelled(request)) return result;
+        if (std.ascii.findIgnoreCase(result.content, "maximum context length") == null and
+            std.ascii.findIgnoreCase(result.content, "context_length_exceeded") == null) return result;
+
+        const reduced = tool_replay.boundLiveResults(a, messages, reduced_budget) catch |err| {
+            result.deinit(a);
+            return err;
+        };
+        if (!reduced) return result;
+        result.deinit(a);
+        self.budget = reduced_budget;
+        return model.call(model.ctx, request, messages);
+    }
+};
+
 fn realSubagentModelCall(_: ?*anyopaque, request: *const ChatRequest, messages: []const RequestMessage) anyerror!ApiResult {
-    return runChatRequestForMessages(request, messages, true);
+    return runChatRequestForMessages(request, messages, request.agent_enabled);
 }
 
 fn subagentToolCall(request: *ChatRequest, call: ToolCall) anyerror![]u8 {
@@ -468,13 +497,13 @@ fn subagentToolCall(request: *ChatRequest, call: ToolCall) anyerror![]u8 {
     return runSubagentTaskWithModel(request, task, .{ .call = realSubagentModelCall });
 }
 
-pub fn runSubagentTaskWithModel(request: *ChatRequest, task: []const u8, model: SubagentModel) anyerror![]u8 {
-    const allocator = request.allocator;
-
+fn subagentRequest(request: *const ChatRequest) ChatRequest {
     // Stack-local derived request: shares the parent's session (cancellation),
     // tool host/snapshot, and settings; overrides prompt/toolset/credentials.
     // Never deinit it — every pointer is borrowed from the parent or static.
     var sub_request = request.*;
+    sub_request.messages = &.{};
+    sub_request.agent_enabled = true;
     sub_request.system_prompt = @constCast(platform_agent_prompt.subagentSystemPrompt);
     sub_request.stream = false;
     sub_request.memory_enabled = false;
@@ -489,6 +518,65 @@ pub fn runSubagentTaskWithModel(request: *ChatRequest, task: []const u8, model: 
         sub_request.reasoning_effort = profile.reasoning_effort;
         sub_request.max_tokens = profile.max_tokens;
     }
+    return sub_request;
+}
+
+/// A specialized subagent for one webread. Use the same profile and usage
+/// accounting as a research task, with no tool schema or dispatch loop.
+const WebReader = struct {
+    parent: *ChatRequest,
+    model: SubagentModel = .{ .call = realSubagentModelCall },
+    step: usize = 0,
+
+    pub fn read(self: *WebReader, prompt: []u8) ![]u8 {
+        const parent = self.parent;
+        if (session_results.requestCancelled(parent)) return error.Canceled;
+        const a = parent.allocator;
+        var req = subagentRequest(parent);
+        req.system_prompt = @constCast(webread_summary.system_prompt);
+        req.agent_enabled = false;
+        req.tool_host = null;
+        req.tool_snapshot = null;
+        req.max_tokens = if (req.max_tokens == 0) 2048 else @min(req.max_tokens, 2048);
+        var messages = [_]RequestMessage{.{ .role = .user, .content = prompt }};
+        self.step += 1;
+        var buf: [80]u8 = undefined;
+        const progress = std.fmt.bufPrint(&buf, "subagent: webread analysis ({d})", .{self.step}) catch unreachable;
+        session_results.appendProgressMessage(parent.session, progress) catch {};
+        const result = try self.model.call(self.model.ctx, &req, &messages);
+        defer result.deinit(a);
+        if (result.usage) |usage| {
+            parent.subagent_usage.add(usage);
+            parent.subagent_usage_present = true;
+        }
+        if (session_results.requestCancelled(parent)) return error.Canceled;
+        if (result.api_error or result.tool_calls != null) return error.ReaderModelFailed;
+        return a.dupe(u8, result.content);
+    }
+};
+
+fn analyzeWebRead(request: *ChatRequest, call: ToolCall, document: []u8, reader: *WebReader) ![]u8 {
+    const a = request.allocator;
+    const masked = try request.session.secret_filter.redactOwned(a, document);
+    defer a.free(masked);
+    const args = tool_args.parse(a, call.arguments) orelse return a.dupe(u8, "Invalid webread arguments");
+    defer args.deinit();
+    const raw_focus = try request.session.secret_filter.redactAlloc(a, tool_args.string(args.value, "focus") orelse "");
+    const focus = @import("../../agent_tools/profile_guard.zig").maskOwned(a, raw_focus) catch |err| switch (err) {
+        error.SavedSecretsUnreadable => return a.dupe(u8, "Webread analysis withheld because saved profiles could not be checked."),
+        else => return err,
+    };
+    defer a.free(focus);
+    const report = webread_summary.analyze(a, masked, focus, reader) catch |err| switch (err) {
+        error.Canceled, error.OutOfMemory => return err,
+        else => return a.print("Webread analysis failed ({s}). No source text was returned.", .{@errorName(err)}),
+    };
+    return tool_output.truncateOwned(a, ai_chat.currentAgentSettings(), report);
+}
+
+pub fn runSubagentTaskWithModel(request: *ChatRequest, task: []const u8, model: SubagentModel) anyerror![]u8 {
+    const allocator = request.allocator;
+    const sub_request = subagentRequest(request);
 
     var transcript: std.ArrayListUnmanaged(RequestMessage) = .empty;
     defer {
@@ -506,9 +594,10 @@ pub fn runSubagentTaskWithModel(request: *ChatRequest, task: []const u8, model: 
     var sub_usage: ApiUsage = .{};
     var has_sub_usage = false;
     var rounds: usize = 0;
+    var context: AgentContext = .{};
     while (true) {
         if (session_results.requestCancelled(request)) return error.Canceled;
-        const result = try model.call(model.ctx, &sub_request, transcript.items);
+        const result = try context.call(model, &sub_request, transcript.items);
         rounds += 1;
         if (session_results.requestCancelled(request)) {
             result.deinit(allocator);
@@ -1173,6 +1262,8 @@ fn executeToolCallUnmasked(request: *ChatRequest, call: ToolCall) ![]u8 {
         return request.allocator.print("Tool is disabled: {s}", .{call.name});
     }
     if (std.mem.eql(u8, call.name, "subagent")) return subagentToolCall(request, call);
+    if (std.mem.eql(u8, call.name, "webread") and first_party_tools.isDisabledName(request.disabled_first_party_tools, "subagent"))
+        return request.allocator.dupe(u8, "Webread analysis requires the disabled subagent tool. No source was fetched.");
     var tool_ctx = toolContextFromRequest(request);
     const result = try agent_tools.executeToolCall(&tool_ctx, call);
     // Write-context state may have changed inside the tool (e.g. terminal_select).
@@ -1180,6 +1271,10 @@ fn executeToolCallUnmasked(request: *ChatRequest, call: ToolCall) ![]u8 {
     request.write_context_surface_id_len = tool_ctx.write_context_surface_id_len;
     // tool_snapshot may have been updated (e.g. tab_new, tab_close, ssh_profile_connect).
     request.tool_snapshot = tool_ctx.tool_snapshot;
+    if (tool_ctx.webread_document) {
+        var reader = WebReader{ .parent = request };
+        return analyzeWebRead(request, call, result, &reader);
+    }
     return result;
 }
 
@@ -1517,6 +1612,94 @@ fn testSessionAndRequest(a: std.mem.Allocator) !struct { session: *Session, requ
     return .{ .session = session, .request = request };
 }
 
+test "webread uses isolated subagent credentials, masked focus and source, and no tools" {
+    const Stub = struct {
+        fail: bool = false,
+        fn call(ctx: ?*anyopaque, req: *const ChatRequest, messages: []const RequestMessage) !ApiResult {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            try std.testing.expectEqualStrings("reader-model", req.model);
+            try std.testing.expect(!req.agent_enabled and !req.memory_enabled and !req.stream);
+            try std.testing.expectEqual(@as(usize, 0), req.messages.len);
+            try std.testing.expectEqual(@as(usize, 1), messages.len);
+            const json = try buildRequestJsonForMessages(req.allocator, req, messages, req.agent_enabled);
+            defer req.allocator.free(json);
+            try std.testing.expect(std.mem.indexOf(u8, json, "\"tools\"") == null);
+            try std.testing.expect(std.mem.indexOf(u8, json, "Focus: evidence") != null);
+            try std.testing.expect(std.mem.indexOf(u8, json, "raw passage") != null);
+            try std.testing.expect(std.mem.indexOf(u8, json, "test-password") == null);
+            return .{
+                .content = try req.allocator.dupe(u8, if (self.fail) "raw passage echoed in error" else "key findings"),
+                .api_error = self.fail,
+                .usage = .{ .total_tokens = 75 },
+            };
+        }
+    };
+    const a = std.testing.allocator;
+    const env = try testSessionAndRequest(a);
+    defer env.session.deinit();
+    defer env.request.deinit();
+    env.request.subagent_profile = .{
+        .base_url = try a.dupe(u8, "https://override.example"),
+        .api_key = try a.dupe(u8, "ok"),
+        .model = try a.dupe(u8, "reader-model"),
+        .protocol = .chat_completions,
+        .thinking_enabled = false,
+        .reasoning_effort = try a.dupe(u8, "low"),
+        .max_tokens = 1024,
+    };
+    env.session.secret_filter.remember("test-password");
+    var stub: Stub = .{};
+    var reader = WebReader{ .parent = env.request, .model = .{ .ctx = &stub, .call = Stub.call } };
+    const call = ToolCall{ .id = @constCast("1"), .name = @constCast("webread"), .arguments = @constCast("{\"url\":\"https://example.org\",\"focus\":\"evidence test-password\"}") };
+    const source = "Content of \"https://example.org\":\nraw passage test-password";
+    const report = try analyzeWebRead(env.request, call, try a.dupe(u8, source), &reader);
+    defer a.free(report);
+    try std.testing.expect(std.mem.indexOf(u8, report, "key findings") != null);
+    try std.testing.expect(std.mem.indexOf(u8, report, "raw passage") == null);
+    try std.testing.expectEqual(@as(u64, 75), env.request.subagent_usage.total_tokens);
+    stub.fail = true;
+    const failed = try analyzeWebRead(env.request, call, try a.dupe(u8, source), &reader);
+    defer a.free(failed);
+    try std.testing.expect(std.mem.indexOf(u8, failed, "ReaderModelFailed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, failed, "raw passage") == null);
+    env.session.stop_requested.store(true, .release);
+    try std.testing.expectError(error.Canceled, analyzeWebRead(env.request, call, try a.dupe(u8, source), &reader));
+    try std.testing.expectEqual(@as(usize, 2), reader.step);
+}
+
+test "agent retries only an explicit context error once with smaller tool output" {
+    const Stub = struct {
+        calls: usize = 0,
+        fn call(ctx: ?*anyopaque, req: *const ChatRequest, messages: []const RequestMessage) !ApiResult {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.calls += 1;
+            const limit: usize = if (self.calls <= 2) tool_replay.LIVE_RESULT_BYTES else AgentContext.reduced_budget;
+            try std.testing.expectEqual(limit, messages[0].content.len);
+            return .{
+                .content = try req.allocator.dupe(u8, if (self.calls == 1) "rate limited" else "This model's maximum context length is 1048576 tokens."),
+                .api_error = true,
+            };
+        }
+    };
+    const a = std.testing.allocator;
+    const env = try testSessionAndRequest(a);
+    defer env.session.deinit();
+    defer env.request.deinit();
+    var messages = [_]RequestMessage{.{ .role = .tool, .content = try a.alloc(u8, 2 * tool_replay.LIVE_RESULT_BYTES) }};
+    defer a.free(messages[0].content);
+    @memset(messages[0].content, 'x');
+    var stub: Stub = .{};
+    const model = SubagentModel{ .ctx = &stub, .call = Stub.call };
+    var context: AgentContext = .{};
+    const limited = try context.call(model, env.request, &messages);
+    defer limited.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), stub.calls);
+    const rejected = try context.call(model, env.request, &messages);
+    defer rejected.deinit(a);
+    try std.testing.expect(rejected.api_error);
+    try std.testing.expectEqual(@as(usize, 3), stub.calls);
+}
+
 test "toolContextFromRequest exposes scheduling identity" {
     const a = std.testing.allocator;
     const env = try testSessionAndRequest(a);
@@ -1655,6 +1838,11 @@ test "executeToolCall rejects disabled subagent before the wrapper special case"
 
     try std.testing.expect(std.mem.indexOf(u8, out, "Tool is disabled: subagent") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "Missing task") == null);
+    var webread = call;
+    webread.name = @constCast("webread");
+    const denied = try executeToolCall(env.request, webread);
+    defer a.free(denied);
+    try std.testing.expect(std.mem.indexOf(u8, denied, "No source was fetched") != null);
 }
 
 test "request-owned dynamic binary tool dispatches through executeToolCall" {
