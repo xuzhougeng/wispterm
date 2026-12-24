@@ -56,7 +56,10 @@ pub fn executeToolCall(ctx: *ToolContext, call: ToolCall) ![]u8 {
     }
     const result = try dispatchToolCall(ctx, call);
     return profile_guard.maskOwned(ctx.allocator, result) catch |err| switch (err) {
-        error.SavedSecretsUnreadable => ctx.allocator.dupe(u8, "The tool ran, but its output is withheld: WispTerm could not read its saved profiles to mask their secrets."),
+        error.SavedSecretsUnreadable => blk: {
+            ctx.webread_document = false;
+            break :blk ctx.allocator.dupe(u8, "The tool ran, but its output is withheld: WispTerm could not read its saved profiles to mask their secrets.");
+        },
         else => |e| return e,
     };
 }

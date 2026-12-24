@@ -411,6 +411,8 @@ pub const ToolContext = struct {
     reply_context: ?OwnedReplyContext = null,
     schedule_context: ?ScheduleContext = null,
     schedule_continuation: ?ScheduleContinuationFn = null,
+    /// Only successful reads go to the isolated reader after output masking.
+    webread_document: bool = false,
     write_context_surface_id: [64]u8 = undefined,
     write_context_surface_id_len: usize = 0,
     /// Conversation-owned filter that masks secrets `password_input` typed in

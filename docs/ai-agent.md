@@ -457,6 +457,34 @@ without submitting a normal AI turn:
 The agent can also call the `websearch`, `webread`, and `pubmed` tools on its
 own when those first-party tools are enabled in Skill Center.
 
+### How the agent reads a source
+
+The agent's `webread` tool asks a research subagent to extract the relevant
+passages. For example, ask “Read this paper and find the sample sizes and
+exclusion criteria. Include short quotes and section names.” The agent passes
+that question as `focus` alongside the URL or file path. Without a focus, the
+reader summarizes the source. The calling agent receives the source reference
+and a report of up to 8 KiB. If analysis fails, it receives an error.
+
+The reader uses `ai-subagent-profile` when available and otherwise uses the
+current model. The selected provider receives the focus and document passages.
+The reader has no chat history or tools. Local files still go through the
+existing upload permission checks before Jina converts them. Disabling
+`subagent` in Skill Center also disables automatic `webread`. The manual
+`$webread` command still displays a Markdown preview without a model call.
+
+Each read uses one model call per 48 KiB passage and one extra call to combine
+notes for multi-passage sources. Above 384 KiB, the reader samples eight
+passages across the document, favoring exact focus matches, and marks the
+report as partial. These calls count toward the turn's token usage. Check
+important quotes and numbers against the original, especially for partial reads.
+
+During an agent turn, the combined tool output sent to the model is limited
+to 256 KiB. Older results are shortened first. On an explicit context-length
+rejection, WispTerm can reduce this to 32 KiB and retry the model once without
+repeating the tools. These byte limits cover tool results only. Long chat
+histories, images and other inputs still count toward the model's token limit.
+
 ## MCP Servers (external tools)
 
 WispTerm acts as an MCP (Model Context Protocol) **host**: the Copilot can call

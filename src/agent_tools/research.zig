@@ -36,6 +36,7 @@ pub fn webSearch(allocator: std.mem.Allocator, query: []const u8, max_results: ?
 /// uploaded, whatever the mode), and any other local file needs the
 /// operator's approval unless permission is `full`.
 pub fn webReadTool(ctx: *ToolContext, target_in: []const u8) ![]u8 {
+    ctx.webread_document = false;
     const target = std.mem.trim(u8, target_in, " \t\r\n");
     if (!web_read.isHttpUrl(target)) {
         const resolved = try web_read.resolveFilePath(ctx.allocator, target, ctx.settings.working_dir);
@@ -50,22 +51,17 @@ pub fn webReadTool(ctx: *ToolContext, target_in: []const u8) ![]u8 {
             }
         }
     }
-    return webRead(ctx.allocator, target, ctx.settings.working_dir);
-}
-
-/// Agent `webread` tool: read a URL or local file into markdown for the model.
-/// Key is optional (anonymous read works), so a null key becomes "". `working_dir`
-/// (the conversation's cwd) is the cache root and resolves relative file targets.
-pub fn webRead(allocator: std.mem.Allocator, target_in: []const u8, working_dir: ?[]const u8) ![]u8 {
-    const target = std.mem.trim(u8, target_in, " \t\r\n");
+    const allocator = ctx.allocator;
     const key_opt = web_search.jinaApiKeyAlloc(allocator) catch null;
     defer if (key_opt) |k| allocator.free(k);
     const key = key_opt orelse "";
     var route = http_proxy.loadResearch(allocator);
     defer route.deinit(allocator);
-    var result = web_read.executeRead(allocator, target, .{ .api_key = key, .cache_dir = working_dir, .proxy = route.explicit }) catch |err|
+    var result = web_read.executeRead(allocator, target, .{ .api_key = key, .cache_dir = ctx.settings.working_dir, .proxy = route.explicit }) catch |err|
         return web_read.formatErrorText(allocator, err);
     defer result.deinit();
+    if (std.mem.trim(u8, result.content, " \r\n\t").len == 0) return allocator.dupe(u8, "Web read returned no readable text.");
+    ctx.webread_document = true;
     return web_read.formatForAgent(allocator, target, &result);
 }
 

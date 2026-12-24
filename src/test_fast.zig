@@ -439,6 +439,7 @@ test {
     _ = @import("assistant/conversation/question_answer.zig");
     _ = @import("assistant/conversation/turn_stats.zig");
     _ = @import("assistant/conversation/tool_replay.zig");
+    _ = @import("assistant/conversation/webread_summary.zig");
     _ = @import("assistant/conversation/followup_promise.zig");
     _ = @import("assistant/conversation/composer.zig");
     _ = @import("composer_detail_wrap.zig");

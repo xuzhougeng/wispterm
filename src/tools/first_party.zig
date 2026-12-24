@@ -55,7 +55,7 @@ const static_definitions = [_]Definition{
     .{ .name = "mcp_activate", .label = "mcp_activate", .description = "Activate a configured MCP server's tools for the conversation.", .category = .agent },
     .{ .name = "wispterm_config", .label = "wispterm_config", .description = "List and configure WispTerm settings.", .category = .agent },
     .{ .name = "websearch", .label = "websearch", .description = "Search the web for current information via Jina.", .category = .web },
-    .{ .name = "webread", .label = "webread", .description = "Read a web page or local document into markdown via Jina Reader.", .category = .web },
+    .{ .name = "webread", .label = "webread", .description = "Extract key passages from a web page or local document using Jina Reader and a research subagent.", .category = .web },
     .{ .name = "pubmed", .label = "pubmed", .description = "Search PubMed biomedical literature.", .category = .web },
     .{ .name = "subagent", .label = "subagent", .description = "Delegate a self-contained research task to a background subagent.", .category = .agent },
     .{ .name = "send_attachment", .label = "send_attachment", .description = "Send a local file back to the active chat conversation (WeChat or Feishu).", .category = .integration },
