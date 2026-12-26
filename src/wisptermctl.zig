@@ -16,16 +16,16 @@
 //!   wisptermctl agent-state -t <surface-id>
 //!   wisptermctl wait-agent  -t <surface-id> [--until STATE]... [--timeout SECONDS]
 //!   wisptermctl prompt      -t <surface-id> "<text>" [--wait] [--until STATE]... [--timeout SECONDS]
-//!   wisptermctl remotes
+//!   wisptermctl host enable|disable|status, pair, add, unpair, remotes
 //!
 //! `--remote <device>` before or among a command's options runs it on a paired
-//! device instead: the local instance forwards the request through the relay
-//! (ctl/remote_link.zig). The client only names the device; it holds no
-//! pairing key and never talks to the relay itself.
+//! device instead. The client reads the pairing file and connects to the relay
+//! itself (ctl/remote_link.zig over platform/remote_transport_std.zig): the
+//! machine it runs on needs no WispTerm.
 //!
 //! Lean by design: imports only ctl/* (+ the pure terminal_agents detector and
-//! screen regex) and platform/dirs.zig, so it links without any GUI/SDL
-//! dependencies.
+//! screen regex) and the parts of platform/ that need nothing linked, so it
+//! builds without any GUI/SDL dependencies and for every platform from one.
 const app_io = @import("runtime.zig");
 const std = @import("std");
 const builtin = @import("builtin");
@@ -35,6 +35,11 @@ const client = @import("ctl/client.zig");
 const transport = @import("ctl/transport.zig");
 const skill = @import("ctl/skill.zig");
 const session_hook = @import("ctl/session_hook.zig");
+const remote_link = @import("ctl/remote_link.zig");
+const remote_wire = @import("ctl/remote_wire.zig");
+const setup_args = @import("ctl/setup_args.zig");
+const setup_cli = @import("ctl/setup_cli.zig");
+const platform_device_name = @import("platform/device_name.zig");
 
 const ResultKind = enum { raw, text, ok_only };
 
@@ -57,16 +62,19 @@ const EXIT_AGENT_BLOCKED: u8 = 3;
 const EXIT_PROMPT_STALLED: u8 = 4;
 const EXIT_AGENT_NOT_READY: u8 = 5;
 
-/// Where requests go: the running instance on this machine and, when `remote`
-/// names one, through it to a paired device.
+/// Where requests go: to the running instance on this machine or, through the
+/// relay, to a paired device.
 const Link = struct {
-    port: u16,
-    token: []const u8,
+    /// The instance on this machine. Unused with `devices`.
+    port: u16 = 0,
+    token: []const u8 = "",
+    /// The paired device, and the connections to such devices.
     remote: []const u8 = "",
+    devices: ?*remote_link.Manager = null,
 
     /// How waits are paced: polled here, held by a paired device.
     fn pacing(self: Link) client.WaitPacing {
-        return .{ .remote = self.remote.len != 0 };
+        return .{ .remote = self.devices != null };
     }
 };
 
@@ -110,15 +118,50 @@ pub fn main(context: std.process.Init) !void {
         return;
     }
 
+    if (action == .setup or action == .remotes or split.remote.len != 0) {
+        var name_buf: platform_device_name.Buffer = undefined;
+        var dialer = remote_wire.StdDialer.init(setup_cli.deviceName(args_arena.allocator(), &name_buf));
+        if (action == .setup) return runSetup(args_arena.allocator(), &dialer, action.setup);
+
+        const devices = try remote_link.Manager.create(allocator, .{ .wires = dialer.factory() });
+        defer devices.destroy();
+        if (action == .remotes) {
+            const json = (try devices.listJson(allocator)) orelse {
+                try stderrAll("wisptermctl: cannot read the device pairing file\n");
+                std.process.exit(1);
+            };
+            defer allocator.free(json);
+            return stdoutPrint(allocator, "{s}\n", .{json});
+        }
+        // Heartbeats, for the pauses between the rounds of a long wait.
+        try devices.start();
+        return runAction(allocator, .{ .remote = split.remote, .devices = devices }, action);
+    }
+
     const found = (try discovery.read(allocator)) orelse {
-        try stderrAll("wisptermctl: agent control is not enabled. Set `agent-control-enabled = true` in your WispTerm config and restart.\n");
+        try stderrAll("wisptermctl: agent control is not enabled. Set `agent-control-enabled = true` in your WispTerm config and restart.\n" ++
+            "(To control another device instead: --remote <device>, see `wisptermctl remotes`.)\n");
         std.process.exit(1);
     };
     defer allocator.free(found.token);
-    const info: Link = .{ .port = found.port, .token = found.token, .remote = split.remote };
+    return runAction(allocator, .{ .port = found.port, .token = found.token }, action);
+}
 
+fn runSetup(arena: std.mem.Allocator, dialer: *remote_wire.StdDialer, command: setup_args.Command) !void {
+    const io = app_io.io();
+    var out = std.Io.File.stdout().writerStreaming(io, &.{});
+    var err = std.Io.File.stderr().writerStreaming(io, &.{});
+    const code = try setup_cli.run(arena, .{
+        .wires = dialer.factory(),
+        .out = &out.interface,
+        .err = &err.interface,
+    }, command);
+    if (code != 0) std.process.exit(code);
+}
+
+fn runAction(allocator: std.mem.Allocator, info: Link, action: client.Action) !void {
     switch (action) {
-        .skill, .skill_hook => unreachable,
+        .skill, .skill_hook, .setup, .remotes => unreachable, // done by `main`
         .panes => try runOnce(allocator, info, .{ .token = info.token, .cmd = .panes }, .raw),
         .ui_state => try runOnce(allocator, info, .{ .token = info.token, .cmd = .ui_state }, .raw),
         .get_text => |g| try runOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = g.id, .recent = g.recent }, .text),
@@ -135,7 +178,6 @@ pub fn main(context: std.process.Init) !void {
             try printAgentState(allocator, final);
         },
         .prompt => |p| try runPrompt(allocator, info, p),
-        .remotes => try runOnce(allocator, info, .{ .token = info.token, .cmd = .remotes }, .raw),
         .help => try stdoutAll(USAGE),
     }
 }
@@ -336,7 +378,7 @@ fn resolveSpawnTicket(allocator: std.mem.Allocator, info: Link, ticket: u32) ![]
             try stderrAll("wisptermctl: spawn accepted but no terminal appeared in time\n");
             std.process.exit(EXIT_TIMEOUT);
         }
-        const poll_ms: u64 = if (info.remote.len != 0) REMOTE_SPAWN_POLL_MS else AGENT_POLL_MS;
+        const poll_ms: u64 = if (info.devices != null) REMOTE_SPAWN_POLL_MS else AGENT_POLL_MS;
         app_io.sleep(poll_ms * std.time.ns_per_ms);
     }
 }
@@ -503,22 +545,22 @@ fn exitRequestFailed(allocator: std.mem.Allocator, resp: *const protocol.Respons
     std.process.exit(if (resp.error_code == .timeout) EXIT_TIMEOUT else 1);
 }
 
-/// Open a fresh loopback connection, send one request, return the owned reply
-/// line (read until newline or EOF — the server replies then closes). The
-/// request goes to the paired device `info` names, if it names one.
+/// Send one request and return the owned reply line. To this machine's
+/// instance over a fresh loopback connection (read until newline or EOF — the
+/// server replies then closes); to a paired device over the connection kept
+/// for it, where what goes wrong on the way is an error reply.
 fn requestOnce(allocator: std.mem.Allocator, info: Link, req: protocol.Request) ![]u8 {
-    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", info.port);
-    var stream = try addr.connect(app_io.io(), .{ .mode = .stream });
-    defer stream.close(app_io.io());
-
-    var addressed = req;
-    addressed.remote = info.remote;
-    const line = try protocol.encodeRequest(allocator, addressed);
+    const line = try protocol.encodeRequest(allocator, req);
     defer allocator.free(line);
     if (line.len > protocol.max_request_bytes) {
         try stderrAll("wisptermctl: encoded request exceeds 64 KiB, nothing sent\n");
         std.process.exit(2);
     }
+    if (info.devices) |devices| return devices.forward(allocator, info.remote, line);
+
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", info.port);
+    var stream = try addr.connect(app_io.io(), .{ .mode = .stream });
+    defer stream.close(app_io.io());
     try transport.sendAll(stream.socket.handle, line);
 
     const is_hook = req.cmd == .session_start or req.cmd == .session_end;
@@ -691,15 +733,36 @@ const USAGE =
     \\      without sending when the agent is waiting for a decision. --wait then
     \\      waits like wait-agent; exit 4 (prompt_stalled) if the agent never
     \\      started working.
+    \\
+    \\Control another device (it runs WispTerm; this one needs only wisptermctl):
+    \\  wisptermctl host enable --relay URL [--access read|write]
+    \\      On the device to be controlled: let paired devices read its terminals
+    \\      (read, the default) or also type into them (write), through the
+    \\      WispTerm Remote relay at URL. Edits the WispTerm config; restart
+    \\      WispTerm when told to. Run it again with --access to change that.
+    \\  wisptermctl host disable
+    \\      Let nobody in any more. Applies at once and keeps the pairings.
+    \\  wisptermctl host status
+    \\      Print as JSON whether this device can be controlled, by whom, and what
+    \\      is missing if not.
+    \\  wisptermctl pair NAME [--access read|write] [--print] [--replace]
+    \\      On the device to be controlled: put a pairing code for the device NAME
+    \\      on the clipboard. The code is a secret; --print shows it instead.
+    \\      host, pair: --config FILE names a config file in an unusual place.
+    \\  wisptermctl add [NAME] [--clipboard] [--replace]
+    \\      On the controlling device: take the pairing code from the clipboard, or
+    \\      from standard input, and call the device it is from NAME.
+    \\  wisptermctl unpair NAME [--controller|--device]
+    \\      End a pairing: NAME can no longer control this device, or no longer be
+    \\      controlled from it.
     \\  wisptermctl remotes
-    \\      List the devices paired with this instance for control, and the state
-    \\      of the link to each, as JSON.
+    \\      List the devices that can be controlled from here, as JSON.
     \\
     \\Options:
     \\  --remote <device>
     \\      Run the command on a paired device instead of this instance; <device>
     \\      is a name from `wisptermctl remotes`. Works with every command but
-    \\      remotes, events and skill; surface ids and labels are that device's
+    \\      events, skill and the ones that set devices up; surface ids and labels are that device's
     \\      (`--remote <device> panes`). A wait (wait-for, wait-agent, prompt
     \\      --wait, spawn --wait-ready) is held by the device, which looks every
     \\      100 ms and answers when it is over; `wait` asks once a second. A
@@ -708,8 +771,8 @@ const USAGE =
     \\      so keep them plain when the other device runs another OS.
     \\      Like every option it is read only before a literal `--`.
     \\
-    \\Enable in WispTerm config:  agent-control-enabled = true
-    \\On a device to be controlled:  agent-control-remote = read | write
+    \\To control the WispTerm on this machine, set in its config:
+    \\  agent-control-enabled = true
     \\Surface ids come from `wisptermctl panes`.
     \\
 ;

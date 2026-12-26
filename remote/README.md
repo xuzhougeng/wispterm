@@ -194,10 +194,10 @@ production must keep cookies marked `Secure` and front the server with HTTPS.
 - `GET /api/me` checks login state.
 - `GET /ws/browser?session=<key>` connects the browser after login.
 - `GET /ws/wispterm?session=<key>` connects the shared WispTerm RemoteClient.
-- `GET /ws/controller?session=<key>&device=<name>` connects another WispTerm
-  that drives the shared one (see [Device control](#device-control)). `device`
-  is an optional label of at most 64 characters. Answers `429` once the session
-  has 4 controllers.
+- `GET /ws/controller?session=<key>&device=<name>` connects a device
+  that drives the shared WispTerm (see [Device control](#device-control)).
+  `device` is an optional label of at most 64 characters. Answers `429` once the
+  session has 16 controllers.
 
 ## Weixin iLink Bridge
 
@@ -286,8 +286,8 @@ The browser also accepts the older mock format:
 
 ### Device control
 
-A WispTerm on another machine can drive the shared one with the same commands
-`wisptermctl` offers locally. It connects to `/ws/controller` with the shared
+`wisptermctl` on another machine can drive the shared WispTerm with the same
+commands it offers locally. It connects to `/ws/controller` with the shared
 WispTerm's session key; the relay gives each such connection a `peer` id (8 hex
 characters) and routes these frames by it:
 
@@ -335,7 +335,7 @@ control".
   takes to connect. Device control does not rely on the relay for its security;
   WispTerm ignores a controller that does not hold a pairing key. What the key
   does not protect is availability: anyone with the session key can occupy the
-  4 controller slots.
+  16 controller slots.
 - The Docker container speaks plain HTTP — never expose its port to the public
   internet directly. Always front it with a TLS terminator (your platform's
   proxy, or your own nginx) so browsers see HTTPS and the `Secure` cookie flag

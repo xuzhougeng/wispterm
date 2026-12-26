@@ -1,7 +1,7 @@
 //! Controller side of ctl-over-relay: runs a control request on a paired
-//! device. `wisptermctl --remote <name>` reaches this through the loopback
-//! server's Forwarder; from here the request travels sealed through the relay
-//! to that device's remote_host.zig.
+//! device. `wisptermctl --remote <name>` uses it directly; one up to 1.52
+//! reaches it through the loopback server's Forwarder. From here the request
+//! travels sealed through the relay to that device's remote_host.zig.
 //! Spec: docs/protocols/device-control.md
 //!
 //! Two layers:
@@ -357,7 +357,23 @@ pub const Link = struct {
         defer self.mutex.unlock();
         self.prepare();
         defer self.prepared();
+        if (self.ready(target)) |failure| return failure;
+        return self.dispatch(flight, line, hold_ms);
+    }
 
+    /// Connect to `target` and prove the pairing, without asking it anything.
+    /// Null when the device answered.
+    pub fn open(self: *Link, target: *const peers_mod.Target) ?Failure {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.prepare();
+        defer self.prepared();
+        return self.ready(target);
+    }
+
+    /// With the lock held, by the thread preparing the link: see that there is
+    /// a session with `target` that can number another request.
+    fn ready(self: *Link, target: *const peers_mod.Target) ?Failure {
         self.last_used_ms = self.clock.now();
 
         const fingerprint = targetFingerprint(target);
@@ -382,19 +398,13 @@ pub const Link = struct {
         if (self.session == null) {
             if (self.handshake(target)) |failure| return failure;
         }
-        return self.dispatch(flight, line, hold_ms);
+        return null;
     }
 
     /// With the lock held, the connection closed and nobody on the wire.
     fn connect(self: *Link, target: *const peers_mod.Target) ?Failure {
         std.debug.assert(!self.reading and self.flights == null);
-        self.wire.connect(target.server_url, target.session_key) catch |err| return switch (err) {
-            error.OutOfMemory => .out_of_memory,
-            error.BadUrl => .bad_relay_url,
-            error.Unreachable => .relay_unreachable,
-            error.NotSupported => .relay_unsupported,
-            error.Full => .relay_full,
-        };
+        self.wire.connect(target.server_url, target.session_key) catch |err| return connectFailure(err);
         self.connected = true;
         self.last_sent_ms = self.clock.now();
         return null;
@@ -683,12 +693,12 @@ pub const Link = struct {
     fn handshake(self: *Link, target: *const peers_mod.Target) ?Failure {
         std.debug.assert(!self.reading and self.flights == null);
         const nc = remote_crypto.randomHandshakeNonce();
-        const open = remote_frame.encode(self.allocator, .{ .open = .{
+        const opening = remote_frame.encode(self.allocator, .{ .open = .{
             .key_id = remote_crypto.keyId(target.key),
             .nc = nc,
         } }) catch return .out_of_memory;
-        defer self.allocator.free(open);
-        if (!self.send(open)) return self.lost();
+        defer self.allocator.free(opening);
+        if (!self.send(opening)) return self.lost();
 
         // An answer that does not open under our key is not believed, but it
         // is remembered: it tells "wrong key" from "no answer".
@@ -740,6 +750,16 @@ pub const Link = struct {
         }
     }
 };
+
+fn connectFailure(err: ConnectError) Failure {
+    return switch (err) {
+        error.OutOfMemory => .out_of_memory,
+        error.BadUrl => .bad_relay_url,
+        error.Unreachable => .relay_unreachable,
+        error.NotSupported => .relay_unsupported,
+        error.Full => .relay_full,
+    };
+}
 
 fn targetFingerprint(target: *const peers_mod.Target) [Link.Sha256.digest_length]u8 {
     var hasher = Link.Sha256.init(.{});
@@ -805,6 +825,57 @@ fn parseGrant(allocator: std.mem.Allocator, grant: []const u8, session: *Link.Se
         }
     }
     return true;
+}
+
+pub const Check = union(enum) {
+    /// The device answered; `Status` says what it grants.
+    connected: Status,
+    failure: Failure,
+};
+
+/// Whether `target` can be reached and accepts its pairing. Nothing is run on
+/// it, and it does not count as being controlled.
+pub fn check(allocator: std.mem.Allocator, wires: WireFactory, clock: Clock, target: *const peers_mod.Target) Check {
+    const wire = wires.create_fn(wires.ctx, allocator) catch return .{ .failure = .out_of_memory };
+    var link: Link = .{ .allocator = allocator, .wire = wire, .clock = clock };
+    defer link.deinit();
+    if (link.open(target)) |failure| return .{ .failure = failure };
+    return .{ .connected = link.status() };
+}
+
+pub const Presence = union(enum) {
+    /// Whether a WispTerm is on the relay under that session key.
+    online: bool,
+    failure: Failure,
+};
+
+/// Ask the relay whether the device is connected to it. Needs no pairing: the
+/// relay tells every controller that connects.
+pub fn presence(
+    allocator: std.mem.Allocator,
+    wires: WireFactory,
+    clock: Clock,
+    server_url: []const u8,
+    session_key: []const u8,
+) Presence {
+    const wire = wires.create_fn(wires.ctx, allocator) catch return .{ .failure = .out_of_memory };
+    defer wire.destroy();
+    wire.connect(server_url, session_key) catch |err| return .{ .failure = connectFailure(err) };
+    defer wire.close();
+    const deadline = clock.now() + handshake_timeout_ms;
+    while (true) {
+        const remaining = deadline - clock.now();
+        if (remaining <= 0) return .{ .failure = .relay_unsupported };
+        const message = switch (wire.receive(@intCast(remaining))) {
+            .timeout => continue,
+            .closed => return .{ .failure = .connection_lost },
+            .message => |message| message,
+        };
+        defer allocator.free(message);
+        var incoming = parseIncoming(allocator, message);
+        defer incoming.deinit();
+        if (incoming == .host_status) return .{ .online = incoming.host_status };
+    }
 }
 
 // ---- every device ----------------------------------------------------------
@@ -1898,8 +1969,7 @@ test "an answer that does not come in time fails the request and ends the connec
     try t.expect(!rig.link.connected);
     try t.expect(!rig.link.status().connected);
     try t.expectEqual(@as(usize, 1), rig.wire.closes);
-    var controllers: [remote_host.max_sessions]remote_host.ControllerInfo = undefined;
-    try t.expectEqual(@as(usize, 0), net.host.controllers(&controllers));
+    for (&net.host.sessions) |*slot| try t.expect(slot.* == null);
 
     // The next request starts over: new connection, new session, number 1.
     rig.wire.hold = false;
@@ -2179,6 +2249,33 @@ test "a heartbeat that cannot be sent closes the link" {
     try t.expectEqual(@as(usize, 1), rig.wire.closes);
 }
 
+test "check proves the pairing and nothing more; presence needs no pairing" {
+    var net: FakeNet = .{};
+    net.start(.read);
+    defer net.deinit();
+    const wires = net.wireFactory();
+    const clock = net.clock();
+
+    const found = check(t.allocator, wires, clock, &laptop_target);
+    try t.expectEqualStrings("ws-a", found.connected.device());
+    try t.expectEqual(protocol.Access.read, found.connected.access);
+    // Nobody was in control, and the session went with the connection.
+    try t.expect(!net.host.inUse());
+    try t.expectEqual(@as(u8, 0), net.host.open_failures);
+
+    var stranger = laptop_target;
+    stranger.key = testKey(99);
+    try t.expectEqual(Failure.pairing_rejected, check(t.allocator, wires, clock, &stranger).failure);
+
+    const relay = laptop_target.server_url;
+    try t.expect(presence(t.allocator, wires, clock, relay, FakeNet.session_key).online);
+    net.host_online = false;
+    try t.expect(!presence(t.allocator, wires, clock, relay, FakeNet.session_key).online);
+    try t.expectEqual(Failure.device_offline, check(t.allocator, wires, clock, &laptop_target).failure);
+    net.relay = .unsupported;
+    try t.expectEqual(Failure.relay_unsupported, presence(t.allocator, wires, clock, relay, FakeNet.session_key).failure);
+}
+
 test "an idle link sends heartbeats and is closed after ten minutes; the device is told" {
     var net: FakeNet = .{};
     net.start(.write);
@@ -2210,7 +2307,7 @@ test "an idle link sends heartbeats and is closed after ten minutes; the device 
     rig.link.tick();
     try t.expect(!rig.link.connected);
     try t.expectEqual(@as(usize, 1), rig.wire.closes);
-    try t.expectEqual(@as(usize, 0), net.host.controllers(&controllers));
+    for (&net.host.sessions) |*slot| try t.expect(slot.* == null);
 
     // Used again, it simply connects again.
     const again = try rig.ok(&laptop_target, .{ .cmd = .panes });

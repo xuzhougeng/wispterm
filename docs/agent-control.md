@@ -333,41 +333,58 @@ this one. An agent on your laptop can use the SSH sessions, build machines and
 private networks that your workstation is already connected to.
 
 ```sh
-wisptermctl remotes                                   # paired devices and their links
+wisptermctl remotes                                   # the devices paired here
 wisptermctl --remote ws-a panes
 wisptermctl --remote ws-a run --label tests -- zig build test
 wisptermctl --remote ws-a wait tests
 wisptermctl --remote ws-a get-text -t tests
 ```
 
-Both computers connect out to a [WispTerm Remote relay](../remote/README.md),
-so neither needs an open port. The relay must be a version with device control.
+The controlled computer runs WispTerm on Windows or macOS. The one you work from
+needs only `wisptermctl`, on any system: it connects by itself, and
+`agent-control-enabled` is not used. Both connect out to a
+[WispTerm Remote relay](../remote/README.md), so neither needs an open port. The relay must be a version with device control.
 Requests and replies are encrypted end to end with a key only the two devices
 hold, so the relay cannot read or forge them. See the
 [protocol](protocols/device-control.md).
 
 ### Set it up
 
-1. On the computer to be controlled, add this to the config and restart:
+On the computer to be controlled:
 
-   ```
-   remote-enabled = true
-   remote-server-url = https://remote.example.com
-   remote-session-key = Workstation   # must be set; a random key cannot be paired
-   agent-control-remote = write       # or read; off by default
-   ```
+```sh
+wisptermctl host enable --relay https://remote.example.com --access read   # or write
+wisptermctl pair laptop          # the pairing code goes to the clipboard
+```
 
-2. On the same computer, run **Pair Controlling Device** from the command
-   center. Name the other device, choose read or write, and copy the pairing
-   code. Treat the code like a password: whoever has it can control this
-   computer.
-3. On the computer you will work from, set `agent-control-enabled = true`,
-   restart, run **Add Remote Device** and paste the code. The relay settings are
-   not needed there.
+On the computer you will work from, with the code on its clipboard:
 
-Changing `agent-control-remote` applies without a restart. To remove a pairing,
-use **Settings → Remote**. Removing a device on the controlled computer ends its
-open session at once.
+```sh
+wisptermctl add ws-a --clipboard
+wisptermctl --remote ws-a panes
+```
+
+The code works like a password: whoever has it can control the computer it came
+from. `pair --print` shows it instead of copying it, and `add` without
+`--clipboard` reads it from standard input.
+
+`host enable` edits the WispTerm config: `remote-enabled`, `remote-server-url`,
+`agent-control-remote` and, if there is none, a random `remote-session-key`.
+Restart WispTerm when it says so, which is after the first time or a new relay.
+For a portable install, put `wisptermctl` next to `wispterm.conf` or name that
+file with `--config`.
+
+| Command | |
+| --- | --- |
+| `host status` | Whether this computer can be controlled, by whom, and what is missing |
+| `host enable --access read` | Change the access. Applies without a restart |
+| `host disable` | Let nobody in. Applies without a restart and keeps the pairings |
+| `unpair NAME` | Remove a pairing, on either computer. On the controlled one it also ends an open session |
+
+Both sides can also be paired in WispTerm: **Pair Controlling Device** and **Add
+Remote Device** in the command center, and **Settings → Remote** to remove one.
+
+`wisptermctl` connects to the relay directly and does not use a proxy.
 
 ### What a paired device can do
 
@@ -380,14 +397,15 @@ open session at once.
 programs and type into any open terminal, including shells logged in to other
 servers. The lower of `agent-control-remote` and the device's own grant applies.
 
-While a device is connected the title bar says who is in control. Sessions and
+The title bar says who is in control, up to 30 seconds after their last command.
+Up to 16 commands from other devices can run at once. Sessions and
 commands that change something are recorded in
 `<config-dir>/agent-control-remote.log`, without the text that was typed.
 
 ### Differences from local use
 
 - Surface ids and labels are those of the other device. `events`, `skill` and
-  `remotes` work on this computer only.
+  the commands above work on this computer only.
 - `run` and `spawn` quote arguments for the OS `wisptermctl` runs on. Keep them
   plain when the other device runs a different OS.
 - A command that got no answer in time exits 2, and one whose link dropped exits

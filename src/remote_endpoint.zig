@@ -4,7 +4,7 @@
 //!
 //! Two clients use it: `remote_client.zig` (role `wispterm`, the instance the
 //! browser console watches) and `ctl/remote_wire.zig` (role `controller`,
-//! this instance driving another one).
+//! which drives the terminals of another machine).
 //!
 //! Pure: std only.
 

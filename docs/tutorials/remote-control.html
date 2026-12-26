@@ -67,6 +67,7 @@
           <li><strong>中继。</strong>可以部署在 Cloudflare，也可以用 Docker 放在自己的服务器上，步骤见 <a href="https://github.com/xuzhougeng/wispterm/blob/main/remote/README.md">中继部署说明</a>。以前部署过的，要用 1.50 的代码重新部署，旧版中继不支持这个功能。</li>
           <li><strong>wisptermctl。</strong>在笔记本上从 <a href="https://github.com/xuzhougeng/wispterm/releases/latest">发布页</a>下载 <code>wisptermctl</code> 压缩包，取出对应系统的那一个文件，放进 <code>PATH</code> 里的目录。它不随安装包附带。</li>
         </ol>
+        <div class="guide-note"><strong>1.52 之后的版本更简单。</strong>笔记本上只需要 <code>wisptermctl</code>，不用装 WispTerm，配对也能用命令完成：工作站运行 <code>wisptermctl host enable</code> 和 <code>wisptermctl pair</code>，笔记本运行 <code>wisptermctl add</code>。可以直接交给智能体，prompt 见 <a href="https://github.com/xuzhougeng/wispterm/blob/main/README.zh-CN.md">README「控制另一台电脑」</a>。下面用界面配对的步骤仍然有效。</div>
         <div class="guide-note"><strong>先想清楚再配对。</strong>拿到「可写」权限的设备，能在工作站上启动程序，也能往任何已打开的终端里输入，包括已经登录到其他服务器的终端。只配对你自己的、信得过的电脑。</div>
       </section>
 
@@ -182,7 +183,7 @@ wisptermctl --remote ws panes</code></pre>
         <details class="guide-detail"><summary>命令超时或连接断了，它执行了没有？</summary><p>都有可能。超时的退出码是 2，连接中断是 1，WispTerm 不会自动重发。先用 <code>panes</code> 和 <code>get-text</code> 看看工作站上的情况，再决定要不要再来一次。</p></details>
         <details class="guide-detail"><summary>中继能看到我的命令和输出吗？</summary><p>请求和回复用只有这两台电脑持有的密钥加密，中继读不到内容，也伪造不了命令。</p></details>
         <details class="guide-detail"><summary>笔记本是 Windows，工作站是 Linux 或 macOS，能用吗？</summary><p>可以配对，但 <code>run</code> 和 <code>spawn</code> 会按笔记本系统的规则处理引号。参数尽量写简单，复杂的命令先在工作站上存成脚本，再远程运行脚本。</p></details>
-        <details class="guide-detail"><summary>笔记本没有开 WispTerm，命令能用吗？</summary><p>不能。<code>wisptermctl</code> 通过笔记本上正在运行的 WispTerm 连接工作站，两边都要开着。</p></details>
+        <details class="guide-detail"><summary>笔记本没有开 WispTerm，命令能用吗？</summary><p>1.52 之后的 <code>wisptermctl</code> 可以，它自己连接中继，只要工作站上的 WispTerm 开着。1.52 及更早的版本不行，要通过笔记本上正在运行的 WispTerm 连接。</p></details>
         <div class="guide-next"><h3>制作信息</h3><p>WispTerm 1.50.0，macOS，2026 年 12 月 20 日实际操作并截图。为了不暴露真实环境，「工作站」和「笔记本」是同一台 Mac 上两份独立运行的 WispTerm，通过本机中继连接；两台真实电脑之间和 Windows 上目前只有自动测试。图 2 至图 5 裁掉了四周空白，没有其他修改。遇到问题请<a href="https://github.com/xuzhougeng/wispterm/issues">告诉我们</a>。</p><p>完整命令见 <a href="https://github.com/xuzhougeng/wispterm/blob/main/docs/agent-control.md#control-another-device">wisptermctl 说明（英文）</a>。</p><a href="./">← 回到全部教程</a></div>
       </section>
     </main>

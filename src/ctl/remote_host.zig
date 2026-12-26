@@ -36,8 +36,15 @@ const remote_audit = @import("remote_audit.zig");
 const long_wait = @import("long_wait.zig");
 const remote_hub = @import("../remote_hub.zig");
 
-/// Controllers served at once. The relay admits the same number.
-pub const max_sessions: usize = 4;
+/// Controllers served at once. The relay admits the same number. Each
+/// `wisptermctl --remote` that is running is one, so a few agents that wait
+/// for something on this device take several.
+pub const max_sessions: usize = 16;
+
+/// How long a device that has hung up still counts as being in control.
+/// `wisptermctl` connects for each command: without this the title bar would
+/// flicker and the audit log would get a session per command.
+pub const linger_ms: i64 = 30 * 1000;
 
 /// A session with no request for this long is forgotten.
 pub const idle_timeout_ms: i64 = 30 * 60 * 1000;
@@ -53,7 +60,7 @@ pub const open_lockout_ms: i64 = 60 * 1000;
 /// once, with what its surface shows now. Every held request is looked at
 /// once per `long_wait.poll_interval_ms`, all on the one worker thread.
 pub const max_waits_per_session: usize = 32;
-pub const max_waits: usize = max_sessions * max_waits_per_session;
+pub const max_waits: usize = 128;
 
 /// Largest reply sent in full (43 fragments). A larger one is replaced by an
 /// error, so a request for a huge scrollback cannot occupy the relay
@@ -155,6 +162,13 @@ const Session = struct {
     }
 };
 
+/// A device whose last session has just ended with the device hanging up.
+const Recent = struct {
+    key_id: remote_crypto.KeyId,
+    info: ControllerInfo,
+    until_ms: i64,
+};
+
 /// A request that is being held: answered once, when what it waits for is
 /// there or when its time is up.
 const Wait = struct {
@@ -179,6 +193,9 @@ pub const Core = struct {
     mode: Mode = .off,
 
     sessions: [max_sessions]?Session = @splat(null),
+    /// Devices that count as in control for a little longer. None of them has
+    /// a proven session.
+    recent: [max_sessions]?Recent = @splat(null),
     open_failures: u8 = 0,
     locked_until_ms: ?i64 = null,
     /// Changes whenever `controllers` would answer differently.
@@ -202,7 +219,7 @@ pub const Core = struct {
         switch (parsed.frame) {
             .open => |frame| self.handleOpen(now_ms, frame),
             .req => |frame| self.handleReq(now_ms, frame),
-            .peer_closed => |frame| if (self.findSession(frame.peer)) |i| self.removeSession(i),
+            .peer_closed => |frame| if (self.findSession(frame.peer)) |i| self.hangUp(now_ms, i),
             // What a host sends. A relay that reflects them gets no reaction.
             .open_ack, .res, .err => {},
         }
@@ -213,6 +230,7 @@ pub const Core = struct {
     /// uses that id next.
     pub fn linkDown(self: *Core) void {
         for (0..max_sessions) |i| self.removeSession(i);
+        for (&self.recent) |*slot| self.forget(slot);
     }
 
     /// Apply a changed `agent-control-remote`. Turning it off ends every
@@ -230,6 +248,11 @@ pub const Core = struct {
                 return;
             }
         }
+        for (&self.recent) |*slot| {
+            if (slot.* == null) continue;
+            self.generation += 1;
+            return;
+        }
     }
 
     /// The pairings changed. A session whose pairing is gone (the device was
@@ -239,7 +262,12 @@ pub const Core = struct {
         for (&self.sessions, 0..) |*slot, i| {
             const session = if (slot.*) |*s| s else continue;
             var grant = self.lookup.find_fn(self.lookup.ctx, session.key_id) orelse {
-                self.removeSession(i);
+                // Told, so that a command it is waiting on ends now and not
+                // when it gives up.
+                var peer_buf: [remote_frame.max_peer_len]u8 = undefined;
+                const peer = peer_buf[0..session.peer_len];
+                @memcpy(peer, session.peer());
+                self.abandon(i, peer, 0);
                 continue;
             };
             remote_crypto.wipe(&grant.key);
@@ -247,12 +275,34 @@ pub const Core = struct {
             session.access = grant.access;
             if (session.proven) self.generation += 1;
         }
+        for (&self.recent) |*slot| {
+            const recent = if (slot.*) |*r| r else continue;
+            var grant = self.lookup.find_fn(self.lookup.ctx, recent.key_id) orelse {
+                self.forget(slot);
+                continue;
+            };
+            remote_crypto.wipe(&grant.key);
+            if (grant.access == recent.info.access) continue;
+            recent.info.access = grant.access;
+            self.generation += 1;
+        }
+    }
+
+    /// Whether any device has a session or had one a moment ago.
+    pub fn inUse(self: *const Core) bool {
+        for (&self.sessions) |*slot| if (slot.* != null) return true;
+        for (&self.recent) |*slot| if (slot.* != null) return true;
+        return false;
     }
 
     pub fn expireIdle(self: *Core, now_ms: i64) void {
         for (&self.sessions, 0..) |*slot, i| {
             const last_active_ms = if (slot.*) |*session| session.last_active_ms else continue;
             if (now_ms - last_active_ms >= idle_timeout_ms) self.removeSession(i);
+        }
+        for (&self.recent) |*slot| {
+            const until_ms = if (slot.*) |*recent| recent.until_ms else continue;
+            if (now_ms >= until_ms) self.forget(slot);
         }
     }
 
@@ -262,6 +312,10 @@ pub const Core = struct {
         var next: ?i64 = null;
         for (&self.sessions) |*slot| {
             const deadline = if (slot.*) |*session| session.last_active_ms + idle_timeout_ms else continue;
+            if (next == null or deadline < next.?) next = deadline;
+        }
+        for (&self.recent) |*slot| {
+            const deadline = if (slot.*) |*recent| recent.until_ms else continue;
             if (next == null or deadline < next.?) next = deadline;
         }
         if (self.wait_count != 0 and (next == null or self.wait_poll_due_ms < next.?)) next = self.wait_poll_due_ms;
@@ -297,17 +351,26 @@ pub const Core = struct {
         return self.wait_count;
     }
 
-    /// The devices controlling this one: sessions that have proven their key.
+    /// The devices controlling this one: those with a session that has proven
+    /// its key, and those that had one until `linger_ms` ago. Each once,
+    /// however many sessions it has.
     pub fn controllers(self: *const Core, out: *[max_sessions]ControllerInfo) usize {
         const mode_access = self.mode.access() orelse return 0;
         var count: usize = 0;
         // By pointer throughout this file: a session holds a key, and keys
         // are not copied around the stack.
-        for (&self.sessions) |*slot| {
+        for (&self.sessions, 0..) |*slot, i| {
             const session = if (slot.*) |*s| s else continue;
-            if (!session.proven) continue;
+            if (!session.proven or self.provenBefore(i)) continue;
             out[count] = .{ .name_len = session.name_len, .access = session.access.min(mode_access) };
             @memcpy(out[count].name_buf[0..session.name_len], session.name());
+            count += 1;
+        }
+        for (&self.recent) |*slot| {
+            const recent = if (slot.*) |*r| r else continue;
+            if (count == out.len) break;
+            out[count] = recent.info;
+            out[count].access = recent.info.access.min(mode_access);
             count += 1;
         }
         return count;
@@ -422,10 +485,19 @@ pub const Core = struct {
         session.seq.commit();
         session.last_active_ms = now_ms;
         if (!session.proven) {
+            // A device that was here a moment ago, or is here already, goes
+            // on: that is neither a change nor worth another line in the log.
+            const goes_on = self.inControl(session.key_id);
             session.proven = true;
             self.open_failures = 0;
-            self.generation += 1;
-            self.record(.{ .device = session.name(), .event = .{ .session = session.access.min(mode_access) } });
+            for (&self.recent) |*entry| {
+                const recent = if (entry.*) |*r| r else continue;
+                if (std.mem.eql(u8, &recent.key_id, &session.key_id)) entry.* = null;
+            }
+            if (!goes_on) {
+                self.generation += 1;
+                self.record(.{ .device = session.name(), .event = .{ .session = session.access.min(mode_access) } });
+            }
         }
 
         const reply = (self.execute(now_ms, slot, frame.seq, plain, mode_access) catch {
@@ -669,6 +741,61 @@ pub const Core = struct {
         }
     }
 
+    /// The controller at `slot` has disconnected: its session ends, but the
+    /// device counts as in control a little longer.
+    fn hangUp(self: *Core, now_ms: i64, slot: usize) void {
+        const session = &self.sessions[slot].?;
+        const key_id = session.key_id;
+        const info: ?ControllerInfo = if (session.proven) info: {
+            var info: ControllerInfo = .{ .name_len = session.name_len, .access = session.access };
+            @memcpy(info.name_buf[0..session.name_len], session.name());
+            break :info info;
+        } else null;
+        const generation = self.generation;
+        self.removeSession(slot);
+        if (info == null) return;
+        // Whether another session of the device goes on or it lingers: what
+        // `controllers` returns is the same as before.
+        if (self.inControl(key_id)) {
+            self.generation = generation;
+            return;
+        }
+        for (&self.recent) |*entry| {
+            if (entry.* != null) continue;
+            entry.* = .{ .key_id = key_id, .info = info.?, .until_ms = now_ms + linger_ms };
+            self.generation = generation;
+            return;
+        }
+    }
+
+    fn forget(self: *Core, slot: *?Recent) void {
+        if (slot.* == null) return;
+        slot.* = null;
+        self.generation += 1;
+    }
+
+    fn inControl(self: *const Core, key_id: remote_crypto.KeyId) bool {
+        for (&self.sessions) |*slot| {
+            const session = if (slot.*) |*s| s else continue;
+            if (session.proven and std.mem.eql(u8, &session.key_id, &key_id)) return true;
+        }
+        for (&self.recent) |*slot| {
+            const recent = if (slot.*) |*r| r else continue;
+            if (std.mem.eql(u8, &recent.key_id, &key_id)) return true;
+        }
+        return false;
+    }
+
+    /// Whether a session before `slot` is proven under the same pairing.
+    fn provenBefore(self: *const Core, slot: usize) bool {
+        const key_id = &self.sessions[slot].?.key_id;
+        for (self.sessions[0..slot]) |*other| {
+            const session = if (other.*) |*s| s else continue;
+            if (session.proven and std.mem.eql(u8, &session.key_id, key_id)) return true;
+        }
+        return false;
+    }
+
     fn sendError(self: *Core, peer: []const u8, seq: u64, code: remote_frame.ErrorCode) void {
         const text = remote_frame.encode(self.allocator, .{ .err = .{ .peer = peer, .seq = seq, .code = code } }) catch return;
         defer self.allocator.free(text);
@@ -725,6 +852,9 @@ pub const Host = struct {
     link_down_pending: bool = false,
     pending_mode: ?Mode = null,
     recheck_pending: bool = false,
+    /// The pairing file as it was last seen, when it is what `core` looks
+    /// devices up in. The worker's own.
+    watched: ?PairingStamp = null,
     stop_requested: bool = false,
     thread: ?std.Thread = null,
 
@@ -761,6 +891,7 @@ pub const Host = struct {
                 .mode = options.mode,
             },
         };
+        if (options.lookup == null) self.watched = .read(allocator);
         self.thread = try std.Thread.spawn(.{}, workerMain, .{self});
         hub.registerCtlHandler(self, onHubEvent);
         return self;
@@ -898,7 +1029,7 @@ pub const Host = struct {
             const now = monotonicMs();
             if (link_down) self.core.linkDown();
             if (mode) |next| self.core.setMode(next);
-            if (recheck) self.core.recheckPairings();
+            if (recheck or self.pairingFileChanged()) self.core.recheckPairings();
             if (frame) |message| {
                 defer self.allocator.free(message);
                 self.core.handleMessage(now, message);
@@ -907,6 +1038,19 @@ pub const Host = struct {
             self.core.pollWaits(now);
             self.publish();
         }
+    }
+
+    /// `wisptermctl unpair` changes the file without telling anyone. Looked
+    /// at before each request and while one is held, so a device that was
+    /// removed gets nothing more; with nobody in control there is no session
+    /// to end.
+    fn pairingFileChanged(self: *Host) bool {
+        const before = self.watched orelse return false;
+        if (!self.core.inUse()) return false;
+        const now: PairingStamp = .read(self.allocator);
+        if (std.meta.eql(before, now)) return false;
+        self.watched = now;
+        return true;
     }
 
     fn publish(self: *Host) void {
@@ -944,6 +1088,22 @@ pub const Host = struct {
         remote_audit.append(self.allocator, entry) catch |err| {
             std.debug.print("agent-control-remote: cannot write {s}: {}\n", .{ remote_audit.basename, err });
         };
+    }
+};
+
+/// Tells one state of the pairing file from another: it is replaced as a
+/// whole each time it is written.
+const PairingStamp = struct {
+    inode: std.Io.File.INode = 0,
+    size: u64 = 0,
+    modified_ns: i96 = 0,
+
+    /// All zero when there is no file.
+    fn read(allocator: std.mem.Allocator) PairingStamp {
+        const path = peers_mod.filePath(allocator) catch return .{};
+        defer allocator.free(path);
+        const stat = std.Io.Dir.cwd().statFile(app_io.io(), path, .{}) catch return .{};
+        return .{ .inode = stat.inode, .size = stat.size, .modified_ns = stat.mtime.nanoseconds };
     }
 };
 
@@ -1454,6 +1614,8 @@ test "a device that is unpaired loses its session at once; the others keep their
     // The laptop is removed from the pairing file.
     rig.peers.grants = default_grants[1..];
     rig.core.recheckPairings();
+    // Told unasked: it may be waiting for an answer.
+    try expectError(try laptop.collect(&rig, 0), .bad_session);
     try t.expectEqual(@as(usize, 1), rig.controllerCount());
     try t.expect(rig.core.generation != generation);
     try expectError(try laptop.request(&rig, 2, send_text_line), .bad_session);
@@ -1486,6 +1648,7 @@ test "a device paired again under a new key loses the session of the old key; a 
     rig.peers.grants = &regranted;
     rig.core.recheckPairings();
 
+    try expectError(try laptop.collect(&rig, 0), .bad_session);
     try expectError(try laptop.request(&rig, 2, panes_line), .bad_session);
     try expectReply(try tablet.request(&rig, 2, send_text_line), "{\"ok\":true}\n");
     var out: [max_sessions]ControllerInfo = undefined;
@@ -1764,13 +1927,13 @@ test "the relay's notice that a controller left ends that controller's session o
     try t.expectEqual(@as(usize, 2), rig.controllerCount());
 
     rig.core.handleMessage(2, "{\"type\":\"ctl-peer-closed\",\"peer\":\"a1b2c3d4\"}");
-    try t.expectEqual(@as(usize, 1), rig.controllerCount());
+    try t.expectEqual(@as(usize, 1), rig.sessionCount());
     try expectError(try laptop.request(&rig, 3, panes_line), .bad_session);
     try expectReply(try tablet.request(&rig, 3, panes_line), panes_reply);
 
     // A notice about a peer nobody knows changes nothing.
     rig.core.handleMessage(4, "{\"type\":\"ctl-peer-closed\",\"peer\":\"ffffffff\"}");
-    try t.expectEqual(@as(usize, 1), rig.controllerCount());
+    try t.expectEqual(@as(usize, 1), rig.sessionCount());
 }
 
 test "losing the relay connection ends every session" {
@@ -1792,36 +1955,36 @@ test "losing the relay connection ends every session" {
     try expectReply(try laptop.request(&rig, 4, send_text_line), "{\"ok\":true}\n");
 }
 
-test "a fifth controller is told the device is busy; reopening reuses the same slot" {
+test "one controller too many is told the device is busy; reopening reuses the same slot" {
     var rig: Rig = .{};
     rig.start(.write);
     defer rig.deinit();
-    const peer_ids = [_][]const u8{ "00000001", "00000002", "00000003", "00000004" };
-    var four: [4]Controller = undefined;
-    for (&four, peer_ids) |*controller, peer| {
-        controller.* = .{ .peer = peer, .key = laptop_key };
+    var peer_ids: [max_sessions][8]u8 = undefined;
+    var all: [max_sessions]Controller = undefined;
+    for (&all, &peer_ids, 1..) |*controller, *peer, i| {
+        controller.* = .{ .peer = try std.mem.print(peer, "{d:0>8}", .{i}), .key = laptop_key };
         (try controller.open(&rig, 0)).deinit();
     }
     try t.expectEqual(max_sessions, rig.sessionCount());
 
-    var fifth: Controller = .{ .peer = "00000005", .key = laptop_key };
-    const refused = try fifth.open(&rig, 1);
+    var extra: Controller = .{ .peer = "0000beef", .key = laptop_key };
+    const refused = try extra.open(&rig, 1);
     try t.expect(refused == .err);
     try t.expectEqual(remote_frame.ErrorCode.busy, refused.err);
 
-    // One of the four starts over: its old key stops working, nobody is
+    // One of them starts over: its old key stops working, nobody is
     // pushed out.
-    const old_key = four[0].session_key;
-    (try four[0].open(&rig, 2)).deinit();
+    const old_key = all[0].session_key;
+    (try all[0].open(&rig, 2)).deinit();
     try t.expectEqual(max_sessions, rig.sessionCount());
-    try t.expect(!std.mem.eql(u8, &old_key, &four[0].session_key));
-    try expectReply(try four[0].request(&rig, 3, panes_line), panes_reply);
-    try expectReply(try four[3].request(&rig, 3, panes_line), panes_reply);
+    try t.expect(!std.mem.eql(u8, &old_key, &all[0].session_key));
+    try expectReply(try all[0].request(&rig, 3, panes_line), panes_reply);
+    try expectReply(try all[3].request(&rig, 3, panes_line), panes_reply);
 
     // A slot frees up when a controller leaves.
     rig.core.handleMessage(4, "{\"type\":\"ctl-peer-closed\",\"peer\":\"00000002\"}");
-    (try fifth.open(&rig, 5)).deinit();
-    try expectReply(try fifth.request(&rig, 6, panes_line), panes_reply);
+    (try extra.open(&rig, 5)).deinit();
+    try expectReply(try extra.request(&rig, 6, panes_line), panes_reply);
 }
 
 test "a session with no request for thirty minutes is forgotten" {
@@ -1990,10 +2153,95 @@ test "generation changes exactly when the set of controlling devices does" {
     try expectReply(try laptop.request(&rig, 2, panes_line), panes_reply);
     try t.expectEqual(@as(u64, 1), rig.core.generation);
 
+    // Hanging up is not leaving yet.
     rig.core.handleMessage(3, "{\"type\":\"ctl-peer-closed\",\"peer\":\"a1b2c3d4\"}");
+    try t.expectEqual(@as(u64, 1), rig.core.generation);
+    rig.core.linkDown();
     try t.expectEqual(@as(u64, 2), rig.core.generation);
     rig.core.linkDown();
     try t.expectEqual(@as(u64, 2), rig.core.generation);
+}
+
+test "a device that connects for each command is in control throughout, and logged once" {
+    var rig: Rig = .{};
+    rig.start(.write);
+    defer rig.deinit();
+    var out: [max_sessions]ControllerInfo = undefined;
+    const peer_ids = [_][]const u8{ "00000001", "00000002", "00000003" };
+    const closed = "{\"type\":\"ctl-peer-closed\",\"peer\":\"0000000";
+    var now: i64 = 0;
+    for (peer_ids, 1..) |peer, i| {
+        var laptop: Controller = .{ .peer = peer, .key = laptop_key };
+        (try laptop.open(&rig, now)).deinit();
+        try expectReply(try laptop.request(&rig, now, panes_line), panes_reply);
+        try t.expectEqual(@as(usize, 1), rig.core.controllers(&out));
+        var buf: [80]u8 = undefined;
+        rig.core.handleMessage(now, try std.mem.print(&buf, "{s}{d}\"}}", .{ closed, i }));
+        try t.expectEqual(@as(usize, 0), rig.sessionCount());
+        try t.expectEqual(@as(usize, 1), rig.core.controllers(&out));
+        try t.expectEqualStrings("laptop-b", out[0].name());
+        now += linger_ms - 1;
+        rig.core.expireIdle(now);
+    }
+    try t.expectEqual(@as(u64, 1), rig.core.generation);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, rig.audit.lines.items, "\n"));
+
+    // Then it stays away.
+    try t.expectEqual(@as(?i64, now + 1), rig.core.nextDeadlineMs());
+    rig.core.expireIdle(now + 1);
+    try t.expectEqual(@as(usize, 0), rig.controllerCount());
+    try t.expectEqual(@as(u64, 2), rig.core.generation);
+    try t.expect(rig.core.nextDeadlineMs() == null);
+}
+
+test "two sessions of one device are one device in control; one that never proved itself does not linger" {
+    var rig: Rig = .{};
+    rig.start(.write);
+    defer rig.deinit();
+    var first: Controller = .{ .peer = "00000001", .key = laptop_key };
+    var second: Controller = .{ .peer = "00000002", .key = laptop_key };
+    var tablet: Controller = .{ .peer = "0badcafe", .key = tablet_key };
+    (try first.open(&rig, 0)).deinit();
+    (try second.open(&rig, 0)).deinit();
+    (try tablet.open(&rig, 0)).deinit();
+    try expectReply(try first.request(&rig, 1, panes_line), panes_reply);
+    try expectReply(try second.request(&rig, 1, panes_line), panes_reply);
+    try t.expectEqual(@as(usize, 1), rig.controllerCount());
+
+    rig.core.handleMessage(2, "{\"type\":\"ctl-peer-closed\",\"peer\":\"0badcafe\"}");
+    rig.core.handleMessage(2, "{\"type\":\"ctl-peer-closed\",\"peer\":\"00000001\"}");
+    try t.expectEqual(@as(usize, 1), rig.controllerCount());
+    try t.expectEqual(@as(u64, 1), rig.core.generation);
+
+    // Unpaired while it lingers: gone at once.
+    rig.core.handleMessage(3, "{\"type\":\"ctl-peer-closed\",\"peer\":\"00000002\"}");
+    try t.expect(rig.core.inUse());
+    rig.peers.grants = &.{};
+    rig.core.recheckPairings();
+    try t.expect(!rig.core.inUse());
+    try t.expectEqual(@as(usize, 0), rig.controllerCount());
+}
+
+test "a pairing file that was written again is noticed" {
+    const platform_dirs = @import("../platform/dirs.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir_path = try tmp.dir.realPathFileAlloc(app_io.io(), ".", t.allocator);
+    defer t.allocator.free(dir_path);
+    platform_dirs.setTestConfigDirForCurrentThread(dir_path);
+    defer platform_dirs.clearTestConfigDirForCurrentThread();
+
+    var peers = peers_mod.Peers.init(t.allocator);
+    defer peers.deinit();
+    const none: PairingStamp = .read(t.allocator);
+    try peers.putAccept(.{ .name = "laptop-b", .key = laptop_key, .access = .read });
+    try peers_mod.write(t.allocator, &peers);
+    const first: PairingStamp = .read(t.allocator);
+    try t.expect(!std.meta.eql(none, first));
+    try t.expect(std.meta.eql(first, PairingStamp.read(t.allocator)));
+    try t.expect(peers.removeAccept("laptop-b"));
+    try peers_mod.write(t.allocator, &peers);
+    try t.expect(!std.meta.eql(first, PairingStamp.read(t.allocator)));
 }
 
 test "lowering the mode under a live session changes what is reported, and says so" {

@@ -7,17 +7,20 @@ commands themselves are the JSON lines of the local control API
 (`src/ctl/protocol.zig`); this page covers how they travel.
 
 In this page the **host** is the WispTerm being controlled and the
-**controller** is the one `wisptermctl --remote` runs on.
+**controller** is the `wisptermctl --remote` that controls it.
 
 ```
-wisptermctl --remote ws-a …
-  └─ loopback ─ controller WispTerm ─ /ws/controller ─ relay ─ /ws/wispterm ─ host WispTerm
+wisptermctl --remote ws-a … ─ /ws/controller ─ relay ─ /ws/wispterm ─ host WispTerm
 ```
 
-The client holds no pairing key and never talks to the relay. Its own instance
-forwards the request (`src/ctl/remote_link.zig`), and the host runs it
-(`src/ctl/remote_host.zig`) through the same `src/ctl/dispatch.zig` that serves
-a local request.
+`wisptermctl` reads the pairing file and connects by itself, one connection per
+running command (`src/ctl/remote_link.zig` over
+`src/platform/remote_transport_std.zig`). It needs no WispTerm on its machine.
+The host runs the request (`src/ctl/remote_host.zig`) through the same
+`src/ctl/dispatch.zig` that serves a local one.
+
+`wisptermctl` up to 1.52 instead sent the request to the WispTerm on its own
+machine, which forwarded it. WispTerm still does that for them.
 
 ## Relay envelope
 
@@ -85,8 +88,8 @@ that answers at once.
 
 | Limit | Value |
 | --- | --- |
-| Controllers per host | 4 |
-| Waits a host holds | 32 per controller |
+| Controllers per host | 16 (4 with a relay or a host up to 1.52) |
+| Waits a host holds | 32 per controller, 128 in all |
 | Requests for paired devices in flight on a controller instance | 32 |
 | Host session with no request | Ends after 30 minutes |
 | Idle controller link | Closes after 10 minutes |
@@ -98,6 +101,9 @@ the owner only.
 
 - `agent-control-peers.json` holds the pairings and their keys. `accept` lists
   the devices that may control this one; `targets` lists those it can control.
+  The host looks for changes before each request, and ends the sessions of a
+  device that is gone.
 - `agent-control-remote.log` on the host records each session and each command
   that changes something, with the time, device, command, surface id, byte count
-  and result. It never records the input itself.
+  and result. It never records the input itself. Sessions of
+  one device less than 30 seconds apart are recorded as one.
