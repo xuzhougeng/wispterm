@@ -347,6 +347,7 @@ test {
     _ = @import("whats_new_gate.zig");
     _ = @import("startup_tabs.zig");
     _ = @import("config.zig");
+    _ = @import("config_text.zig");
     _ = @import("platform/http_proxy.zig");
     _ = @import("agent/config.zig");
     _ = @import("agent/terminal_lease.zig");
@@ -404,6 +405,12 @@ test {
     _ = @import("ctl/remote_wire.zig");
     _ = @import("ctl/forwarder.zig");
     _ = @import("ctl/pairing.zig");
+    _ = @import("ctl/setup.zig");
+    _ = @import("ctl/setup_args.zig");
+    _ = @import("ctl/setup_cli.zig");
+    _ = @import("platform/clipboard_command.zig");
+    _ = @import("platform/device_name.zig");
+    _ = @import("platform/remote_transport_std.zig");
     _ = @import("ctl/pair_form.zig");
     _ = @import("ctl/pair_ui.zig");
     _ = @import("ctl/control_indicator.zig");

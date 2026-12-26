@@ -67,6 +67,8 @@ These `input.zig` compiled tests run only in the full app test binary (`zig buil
 
 When publishing a new **desktop app version**, keep the desktop version surfaces synchronized before tagging or releasing: `build.zig.zon`, matching tests, release notes under `release-notes/`, package `version.txt` output, `wispterm.exe --version`, and the command center `Version` entry. The compiled desktop app reads its version from `build.zig.zon` through `build_options.app_version`; do not hard-code a second desktop version constant.
 
+`wisptermctl` is released separately, under `wisptermctl-vX.Y.Z` tags. Its version lives in `src/ctl/version.zig`; do not bump it for a desktop release, and never let its GitHub release become **Latest** (the app's update check reads that one).
+
 Do **not** change version files under `remote/` (`remote/package.json`, `remote/package-lock.json`, `remote/src/client/version.ts`, or the WispTerm Remote web UI version label) unless the user explicitly says the remote web console is part of the release. When a remote release is explicitly requested, keep those remote version surfaces synchronized, and ensure the web UI renders its release version via `remoteBrandMarkup()`/`webVersionLabel()` on both login and console shells, even when a build-time label is injected.
 
 When working on implementing a plan from the plans directory:

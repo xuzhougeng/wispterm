@@ -11,8 +11,11 @@
 
 /** One WebSocket text message, in UTF-8 bytes. Matches `max_frame_bytes` in `src/ctl/remote_frame.zig`. */
 export const CTL_MAX_FRAME_BYTES = 256 * 1024;
-/** Controllers per session. Matches the host's session table in the desktop app. */
-export const CTL_MAX_CONTROLLERS = 4;
+/**
+ * Controllers per session. Matches the host's session table in the desktop
+ * app. Each `wisptermctl --remote` that is running holds one.
+ */
+export const CTL_MAX_CONTROLLERS = 16;
 /** Length of the `device` query parameter, in UTF-16 units. */
 export const CTL_MAX_DEVICE_LEN = 64;
 

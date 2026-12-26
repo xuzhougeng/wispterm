@@ -1,21 +1,20 @@
 name: Publish wisptermctl Release
 
-# Builds and publishes the standalone wisptermctl CLI client (the agent terminal
-# control API client). wisptermctl is deliberately NOT bundled into the app
-# packages (see build.zig) and the macOS/Windows/Linux release workflows only
-# copy named app files, so before this workflow existed it never shipped at all
-# (e.g. v1.21.0 had no wisptermctl asset).
+# Builds and publishes the standalone wisptermctl CLI, on its own schedule and
+# with its own version (src/ctl/version.zig). A WispTerm app tag (vX.Y.Z) does
+# not run this, and a wisptermctl tag does not run the app's release workflows.
 #
-# wisptermctl is lean pure-Zig (imports only ctl/* + platform/dirs.zig, no
-# SDL/GUI deps), so it cross-compiles to every desktop platform from a single
-# Linux runner with no native toolchain. We build all platforms and ship them in
-# ONE zip; users extract it and pick the binary for their OS/arch.
+# wisptermctl is lean pure Zig with nothing native to link, so it
+# cross-compiles to every desktop platform from a single Linux runner. All
+# platforms ship in ONE zip; users extract it and pick the binary for their
+# OS/arch.
+#
+# Run by hand, this builds the zip as an artifact and publishes nothing.
 
 on:
   push:
     tags:
-      - '[0-9]*'
-      - 'v[0-9]*'
+      - 'wisptermctl-v[0-9]*'
   workflow_dispatch:
 
 permissions:
@@ -28,15 +27,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate release tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Read the version
         shell: bash
         run: |
-          tag="${{ github.ref_name }}"
-          if [[ ! "$tag" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
-            echo "Release tag must match vX.Y.Z, X.Y, or X.Y.Z. Received: $tag" >&2
+          set -euo pipefail
+          version="$(sed -n 's/^pub const string = "\(.*\)";$/\1/p' src/ctl/version.zig)"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "No X.Y.Z version in src/ctl/version.zig: '${version}'" >&2
             exit 1
           fi
+          name="wisptermctl-v${version}"
+          if [[ "${GITHUB_REF_TYPE}" == tag && "${GITHUB_REF_NAME}" != "${name}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match src/ctl/version.zig (${name})" >&2
+            exit 1
+          fi
+          if [[ ! -f "release-notes/${name}.md" ]]; then
+            echo "release-notes/${name}.md is missing" >&2
+            exit 1
+          fi
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "NAME=${name}" >> "${GITHUB_ENV}"
 
       - name: Install Zig
         uses: mlugg/setup-zig@v2
@@ -47,10 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}"
-          stage="wisptermctl-${tag}"
-          rm -rf "${stage}"
-          mkdir -p "${stage}"
+          mkdir -p "${NAME}"
 
           # "<platform label>:<zig target triple>" — the label becomes the
           # subfolder name inside the zip so users know which file to pick.
@@ -65,74 +72,66 @@ jobs:
             echo "::group::build ${label} (${triple})"
             rm -rf zig-out
             zig build wisptermctl -Dtarget="${triple}" -Doptimize=safe
-            mkdir -p "${stage}/${label}"
+            mkdir -p "${NAME}/${label}"
             if [[ "${label}" == windows-* ]]; then
-              cp zig-out/bin/wisptermctl.exe "${stage}/${label}/wisptermctl.exe"
+              cp zig-out/bin/wisptermctl.exe "${NAME}/${label}/wisptermctl.exe"
             else
-              cp zig-out/bin/wisptermctl "${stage}/${label}/wisptermctl"
-              chmod +x "${stage}/${label}/wisptermctl"
+              cp zig-out/bin/wisptermctl "${NAME}/${label}/wisptermctl"
+              chmod +x "${NAME}/${label}/wisptermctl"
             fi
             echo "::endgroup::"
           done
 
-          cat > "${stage}/README.txt" <<EOF
-          wisptermctl ${tag} — standalone CLI client for the WispTerm agent
-          terminal control API.
+          printed="$("${NAME}/linux-x86_64/wisptermctl" --version)"
+          if [[ "${printed}" != "wisptermctl ${VERSION}" ]]; then
+            echo "The built program calls itself '${printed}'" >&2
+            exit 1
+          fi
 
-          This archive bundles every desktop build. Pick the one for your
-          OS/architecture and put it on your PATH:
+          cat > "${NAME}/README.txt" <<TXT
+          wisptermctl ${VERSION} — command line control of WispTerm terminals,
+          on this computer or on another one.
 
-            linux-x86_64/wisptermctl      Linux, Intel/AMD 64-bit
-            linux-aarch64/wisptermctl     Linux, ARM 64-bit
-            macos-x86_64/wisptermctl      macOS, Intel
-            macos-aarch64/wisptermctl     macOS, Apple Silicon
+          Pick the program for your system and put it in a folder on your PATH:
+
+            linux-x86_64/wisptermctl        Linux, Intel/AMD 64-bit
+            linux-aarch64/wisptermctl       Linux, ARM 64-bit
+            macos-x86_64/wisptermctl        macOS, Intel
+            macos-aarch64/wisptermctl       macOS, Apple Silicon
             windows-x86_64/wisptermctl.exe  Windows, 64-bit
 
-          On macOS/Linux the binary is already marked executable; if your
-          extractor dropped the bit run: chmod +x wisptermctl
+          If your extractor dropped the executable bit: chmod +x wisptermctl
 
-          Enable the API in WispTerm: set "agent-control-enabled = true" in your
-          config and restart, then run "wisptermctl panes".
-          EOF
+          Commands: wisptermctl --help
+          Guide:    https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/agent-control.md
+          TXT
 
-          zip -r "${stage}.zip" "${stage}"
-          ls -la "${stage}.zip"
+          zip -r "${NAME}.zip" "${NAME}"
+          ls -la "${NAME}.zip"
 
       - name: Upload wisptermctl artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wisptermctl-${{ github.ref_name }}
-          path: wisptermctl-${{ github.ref_name }}.zip
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.zip
           if-no-files-found: error
 
-      - name: Publish wisptermctl to the GitHub release
-        if: startsWith(github.ref, 'refs/tags/')
+      # Never "Latest": WispTerm's update check and the download page read the
+      # latest release and expect the app there.
+      - name: Publish the GitHub release
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${{ github.ref_name }}"
-          asset="wisptermctl-${tag}.zip"
-
-          if [[ ! -f "${asset}" ]]; then
-            echo "wisptermctl asset not found: ${asset}" >&2
-            exit 1
+          if gh release view "${NAME}" >/dev/null 2>&1; then
+            gh release upload "${NAME}" "${NAME}.zip" --clobber
+          else
+            gh release create "${NAME}" "${NAME}.zip" \
+              --verify-tag \
+              --latest=false \
+              --title "wisptermctl ${VERSION}" \
+              --notes-file "release-notes/${NAME}.md"
           fi
-
-          asset_notes=$(printf '%s\n' \
-            'wisptermctl (agent terminal control CLI) included in this release:' \
-            '' \
-            '- `wisptermctl-<version>.zip`: all desktop builds in one archive (Linux x86_64/aarch64, macOS Intel/Apple Silicon, Windows x86_64). Extract it and pick the binary for your platform — see the bundled `README.txt`.' \
-            '- Enable the API in WispTerm with `agent-control-enabled = true`, restart, then run `wisptermctl panes`.' \
-            '' \
-            '> wisptermctl 是 WispTerm 智能体终端控制 API 的独立命令行客户端。该压缩包内含所有桌面平台的构建,解压后按需选择对应平台的可执行文件即可(详见包内 `README.txt`)。')
-
-          # Other platform workflows publish to the same release; the shared
-          # script creates it if needed, uploads, and appends this section.
-          printf '%s\n' "${asset_notes}" > "${RUNNER_TEMP}/asset-notes.md"
-          bash .github/scripts/publish-release.sh "${tag}" \
-            'wisptermctl (agent terminal control CLI) included in this release:' \
-            "${RUNNER_TEMP}/asset-notes.md" \
-            "${asset}"

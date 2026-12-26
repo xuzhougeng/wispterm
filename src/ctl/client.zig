@@ -5,6 +5,7 @@
 const std = @import("std");
 const protocol = @import("protocol.zig");
 const key_names = @import("key_names.zig");
+const setup_args = @import("setup_args.zig");
 const screen_regex = @import("../terminal_agents/screen_regex.zig");
 const agent_detector = @import("../terminal_agents/detector.zig");
 
@@ -124,9 +125,12 @@ pub const Action = union(enum) {
         until: UntilSet,
         timeout_ms: u32,
     },
-    /// The paired devices this instance can control.
+    /// The paired devices this machine can control.
     remotes,
+    /// `host`, `pair`, `add`, `unpair`: set device control up.
+    setup: setup_args.Command,
     help,
+    version,
 };
 
 /// Longest device name `--remote` takes (the pairing file's own limit).
@@ -187,8 +191,8 @@ pub fn resolveKind(word: []const u8) ?struct { app: AgentApp, executable: []cons
 /// about this machine (see also `protocol.localOnly`).
 pub fn takesRemote(action: Action) bool {
     return switch (action) {
-        .skill, .skill_hook, .events, .remotes => false,
-        .panes, .get_text, .send_text, .label, .wait, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help => true,
+        .skill, .skill_hook, .events, .remotes, .setup => false,
+        .panes, .get_text, .send_text, .label, .wait, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help, .version => true,
     };
 }
 
@@ -398,6 +402,8 @@ pub fn parseArgs(args: []const []const u8) !Action {
     if (args.len == 0) return error.NoCommand;
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "--help")) return .help;
+    if (std.mem.eql(u8, cmd, "version") or std.mem.eql(u8, cmd, "--version")) return .version;
+    if (try setup_args.parse(args)) |command| return .{ .setup = command };
     if (std.mem.eql(u8, cmd, "skill")) {
         if (args.len == 3 and std.mem.eql(u8, args[1], "hook"))
             return .{ .skill_hook = std.meta.stringToEnum(protocol.Provider, args[2]) orelse return error.InvalidProvider };
@@ -650,6 +656,8 @@ test "parseArgs covers every command and required-flag errors" {
     try t.expectEqual(Action.help, try parseArgs(&.{"help"}));
     try t.expectEqual(Action.help, try parseArgs(&.{"-h"}));
     try t.expectEqual(Action.help, try parseArgs(&.{"--help"}));
+    try t.expectEqual(Action.version, try parseArgs(&.{"version"}));
+    try t.expectEqual(Action.version, try parseArgs(&.{"--version"}));
     // Unknown command is an error (non-zero exit), not silent help.
     try t.expectError(error.UnknownCommand, parseArgs(&.{"bogus"}));
 }
@@ -874,6 +882,9 @@ test "commands about this machine do not take a remote device" {
         &.{"remotes"},
         &.{ "events", "--json" },
         &.{ "skill", "status" },
+        &.{ "host", "status" },
+        &.{ "pair", "laptop" },
+        &.{ "add", "ws" },
     }) |args| try t.expect(!takesRemote(try parseArgs(args)));
     for ([_][]const []const u8{
         &.{"panes"},

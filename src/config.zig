@@ -18,6 +18,7 @@
 const Config = @This();
 
 const app_io = @import("runtime.zig");
+const config_text = @import("config_text.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const ai_agent_config = @import("agent/config.zig");
@@ -923,17 +924,8 @@ fn loadFile(self: *Config, allocator: std.mem.Allocator, path: []const u8) !void
 fn parseContent(self: *Config, allocator: std.mem.Allocator, content: []const u8, base_dir: []const u8) void {
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, " \t\r");
-        if (trimmed.len == 0 or trimmed[0] == '#') continue;
-
-        if (std.mem.indexOf(u8, trimmed, "=")) |eq_pos| {
-            const key = std.mem.trim(u8, trimmed[0..eq_pos], " \t");
-            const raw_value = stripInlineComment(std.mem.trim(u8, trimmed[eq_pos + 1 ..], " \t"));
-            // Strip optional quotes
-            const value = stripQuotes(raw_value);
-
-            self.applyKeyValue(allocator, key, value, base_dir);
-        }
+        const setting = config_text.parseLine(line) orelse continue;
+        self.applyKeyValue(allocator, setting.key, setting.value, base_dir);
     }
 }
 
@@ -1993,71 +1985,9 @@ pub fn setConfigValue(allocator: std.mem.Allocator, key: []const u8, value: []co
     try platform_atomic_file.writeFileReplaceSafe(path, out);
 }
 
-/// Pure: return a copy of `content` with `key`'s active value set to `value`.
-/// The first active occurrence is rewritten in place and any later duplicate
-/// occurrences are dropped, so the value the loader applies matches what was just
-/// set — config keys are last-wins during load, so without dropping duplicates a
-/// file with two active `font-size` lines would keep applying the second one and
-/// the Settings page (which only rewrote the first) would appear to do nothing.
-/// Comments and unrelated lines are preserved; the line is appended if the key is
-/// absent. Caller owns the returned slice.
-pub fn setConfigValueInContent(allocator: std.mem.Allocator, content: []const u8, key: []const u8, value: []const u8) ![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    defer out.deinit(allocator);
-
-    var replaced = false;
-    var lines = std.mem.splitScalar(u8, content, '\n');
-    while (lines.next()) |line_raw| {
-        const line = std.mem.trimEnd(u8, line_raw, "\r");
-        if (configLineMatchesKey(line, key)) {
-            if (!replaced) {
-                try out.print(allocator, "{s} = {s}\n", .{ key, value });
-                replaced = true;
-            }
-            // Drop later duplicate active lines for the same key.
-        } else if (line.len > 0 or lines.peek() != null) {
-            // Blank lines are kept (they separate the template's sections);
-            // only the empty piece after the file's final newline is skipped.
-            try out.appendSlice(allocator, line);
-            try out.append(allocator, '\n');
-        }
-    }
-
-    if (!replaced) {
-        if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') {
-            try out.append(allocator, '\n');
-        }
-        try out.print(allocator, "{s} = {s}\n", .{ key, value });
-    }
-
-    return out.toOwnedSlice(allocator);
-}
-
-/// Pure: return a copy of `content` with active `key = value` lines for any of
-/// `keys` removed. Comments and unrelated lines are preserved. Caller owns the
-/// returned slice.
-pub fn stripConfigKeys(allocator: std.mem.Allocator, content: []const u8, keys: []const []const u8) ![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    defer out.deinit(allocator);
-
-    var lines = std.mem.splitScalar(u8, content, '\n');
-    while (lines.next()) |line_raw| {
-        const line = std.mem.trimEnd(u8, line_raw, "\r");
-        var should_remove = false;
-        for (keys) |key| {
-            if (configLineMatchesKey(line, key)) {
-                should_remove = true;
-                break;
-            }
-        }
-        if (!should_remove and (line.len > 0 or lines.peek() != null)) {
-            try out.appendSlice(allocator, line);
-            try out.append(allocator, '\n');
-        }
-    }
-
-    return out.toOwnedSlice(allocator);
-}
+pub const setConfigValueInContent = config_text.setValue;
+pub const stripConfigKeys = config_text.removeKeys;
+const configLineMatchesKey = config_text.lineSetsKey;
 
 /// Remove active `key = value` lines from the main config file. Comments are left
 /// intact, so the generated template remains useful after UI changes.
@@ -2113,14 +2043,6 @@ pub const settings_reset_keys = [_][]const u8{
 /// keybinds, AI profiles, and window geometry are all preserved.
 pub fn resetSettingsToDefaults(allocator: std.mem.Allocator) !void {
     try removeConfigKeys(allocator, &settings_reset_keys);
-}
-
-fn configLineMatchesKey(line: []const u8, key: []const u8) bool {
-    const trimmed = std.mem.trim(u8, line, " \t\r");
-    if (trimmed.len == 0 or trimmed[0] == '#') return false;
-    const eq_pos = std.mem.indexOf(u8, trimmed, "=") orelse return false;
-    const lhs = std.mem.trim(u8, trimmed[0..eq_pos], " \t");
-    return std.mem.eql(u8, lhs, key);
 }
 
 const default_config_template =
@@ -2269,29 +2191,6 @@ const default_config_template =
 fn stripDashes(s: []const u8) []const u8 {
     if (s.len >= 2 and s[0] == '-' and s[1] == '-') return s[2..];
     if (s.len >= 1 and s[0] == '-') return s[1..];
-    return s;
-}
-
-fn stripQuotes(s: []const u8) []const u8 {
-    if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') return s[1 .. s.len - 1];
-    return s;
-}
-
-fn stripInlineComment(s: []const u8) []const u8 {
-    var in_quotes = false;
-    var escaped = false;
-    for (s, 0..) |ch, i| {
-        if (in_quotes and ch == '\\' and !escaped) {
-            escaped = true;
-            continue;
-        }
-        if (ch == '"' and !escaped) {
-            in_quotes = !in_quotes;
-        } else if (ch == '#' and !in_quotes and i > 0 and std.ascii.isWhitespace(s[i - 1])) {
-            return std.mem.trimEnd(u8, s[0..i], " \t");
-        }
-        escaped = false;
-    }
     return s;
 }
 

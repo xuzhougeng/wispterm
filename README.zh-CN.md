@@ -59,6 +59,42 @@
 
 通过 [SSH 端口转发](docs/port-forwarding.md)在内嵌浏览器里打开远程服务。把常用的标签页和分屏保存成工作区配方，下次直接恢复布局。还可以在多台电脑间[加密同步](docs/sync.md) SSH 主机、模型配置、密码和智能体历史。
 
+### 控制另一台电脑
+
+在一台电脑上操作另一台电脑的终端，比如用笔记本操作工作站。被控制的电脑要运行 WispTerm 1.50 或更新版本（Windows 或 macOS）；你手边这台只需要 [`wisptermctl`](docs/agent-control.md#control-another-device)，Windows、macOS、Linux 都行。两台电脑通过你自己部署的[中继](remote/README.md)连接。
+
+配置可以交给任何编程智能体：第一段 prompt 发给被控制电脑上的智能体，第二段发给你手边电脑上的。
+
+**1. 在被控制的电脑上。** 先填好开头三行。
+
+```text
+请配置这台电脑，让我能从另一台电脑控制它的 WispTerm。
+中继地址：<https://your-relay.example.com>
+权限：read（要让另一台电脑能输入和运行命令，就改成 write）
+另一台电脑的名字：laptop
+
+1. 直接在这台电脑上操作，不要通过 SSH。如果你在 WSL 里，用 Windows 版的 wisptermctl.exe。中继地址没有填，就停下来问我。
+2. 如果 wisptermctl --help 里没有 host enable，就到 GitHub 仓库 xuzhougeng/wispterm 的 releases 里，找标签以 wisptermctl-v 开头的最新一版（v 开头的是 WispTerm 本体），下载其中的 zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
+3. 运行：wisptermctl host enable --relay <中继地址> --access <权限>
+4. 运行：wisptermctl pair <另一台电脑的名字>
+   配对码会放进我的剪贴板。它等同于密码：不要读剪贴板，也不要用 --print。提醒我把它带到另一台电脑。
+5. 如果 wisptermctl 提示 WispTerm 还没连上中继，请我自己退出并重新打开 WispTerm。你不要去重启它，因为你可能就运行在它里面。之后 wisptermctl host status 应该显示 "online":true。
+```
+
+**2. 在你手边的电脑上。** 不用填任何内容。
+
+```text
+请配置这台电脑，让我能用 wisptermctl 控制另一台电脑上的 WispTerm。这台电脑不需要安装 WispTerm。
+
+1. 如果 wisptermctl --help 里没有 host enable，就到 GitHub 仓库 xuzhougeng/wispterm 的 releases 里，找标签以 wisptermctl-v 开头的最新一版（v 开头的是 WispTerm 本体），下载其中的 zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
+2. 请我把另一台电脑上的配对码复制到这台电脑的剪贴板，等我说好了再继续。它等同于密码：不要让我粘贴给你，也不要读剪贴板。
+3. 运行：wisptermctl add ws --clipboard
+4. 运行：wisptermctl --remote ws panes
+   能列出另一台电脑的面板，就说明配好了。
+```
+
+配好以后，直接告诉智能体要做什么，例如：*用 `wisptermctl --remote ws` 在我的工作站上跑测试，告诉我退出码*。拿到**可写**（write）权限的设备能在对方电脑上运行任意命令，所以只配对你信得过的电脑。命令、权限和取消配对的方法见[控制另一台设备](docs/agent-control.md#control-another-device)（英文）。
+
 <details>
 <summary>终端渲染、智能体工具与隐私</summary>
 

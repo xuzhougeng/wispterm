@@ -58,6 +58,42 @@ Open **Command Center** with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> (
 
 Open a remote service in the embedded browser through an [SSH tunnel](docs/port-forwarding.md). Save your tabs and splits as a workspace recipe to use again. [Encrypted sync](docs/sync.md) can carry SSH hosts, AI profiles, passwords and agent history between machines.
 
+### Control another computer
+
+Use the terminals of one computer from another, for example your workstation from your laptop. The computer to be controlled runs WispTerm 1.50 or later on Windows or macOS. The other one needs only [`wisptermctl`](docs/agent-control.md#control-another-device), on Windows, macOS or Linux. They meet at a [relay](remote/README.md) you host yourself.
+
+Any coding agent can do the setup. Paste the first prompt on the computer to be controlled and the second on the computer you work from.
+
+**1. On the computer to be controlled.** Fill in the first three lines.
+
+```text
+Set up this computer so that I can control its WispTerm from another computer.
+Relay URL: <https://your-relay.example.com>
+Access: read   (change to "write" to let the other computer type and run commands)
+Name of the other computer: laptop
+
+1. Work on this computer itself, not through SSH. In WSL, use the Windows wisptermctl.exe. If the relay URL is not filled in, stop and ask me.
+2. If "wisptermctl --help" does not list "host enable", download the zip from the newest GitHub release of xuzhougeng/wispterm whose tag starts with "wisptermctl-v" (the "v..." releases are the WispTerm app), check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
+3. Run: wisptermctl host enable --relay <relay URL> --access <access>
+4. Run: wisptermctl pair <name of the other computer>
+   This puts a pairing code on my clipboard. It works like a password: do not read the clipboard and do not use --print. Tell me to take it to the other computer.
+5. If wisptermctl says that WispTerm is not on the relay, ask me to quit and reopen WispTerm. Do not restart it yourself: you may be running inside it. Then "wisptermctl host status" should show "online":true.
+```
+
+**2. On the computer you work from.** Nothing to fill in.
+
+```text
+Set up this computer so that I can control WispTerm on my other computer with wisptermctl. WispTerm is not needed here.
+
+1. If "wisptermctl --help" does not list "host enable", download the zip from the newest GitHub release of xuzhougeng/wispterm whose tag starts with "wisptermctl-v" (the "v..." releases are the WispTerm app), check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
+2. Ask me to copy the pairing code from the other computer to this computer's clipboard, and wait until I have. It works like a password: do not have me paste it to you, and do not read the clipboard.
+3. Run: wisptermctl add ws --clipboard
+4. Run: wisptermctl --remote ws panes
+   If it lists the other computer's panes, it works.
+```
+
+After that, ask your agent for what you need, for example: *use `wisptermctl --remote ws` to run the tests on my workstation and tell me the exit code*. A device with **write** access can run any command on the other computer, so pair only computers you trust. See [Control another device](docs/agent-control.md#control-another-device) for the commands, permissions and how to remove a pairing.
+
 <details>
 <summary>Terminal rendering, agent tools and privacy</summary>
 

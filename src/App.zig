@@ -15,6 +15,7 @@ const keybind = @import("keybind.zig");
 const memory_digest_scheduler = @import("memory_digest/scheduler.zig");
 const console_host_policy = @import("platform/console_host_policy.zig");
 const platform_com = @import("platform/com.zig");
+const platform_device_name = @import("platform/device_name.zig");
 const platform_display = @import("platform/display.zig");
 const font_backend = @import("platform/font_backend.zig");
 const platform_pty_command = @import("platform/pty_command.zig");
@@ -594,7 +595,7 @@ pub fn startAgentControl(self: *App, cfg: *const Config) void {
 /// this costs an idle thread when no device is paired. Null (and `--remote`
 /// answers "not available") if it cannot be set up.
 fn createAgentControlLinks(self: *App, cfg: *const Config) ?*ctl_remote_link.Manager {
-    var name_buf: [host_name_max]u8 = undefined;
+    var name_buf: platform_device_name.Buffer = undefined;
     self.agent_control_dialer = ctl_remote_wire.Dialer.init(self.localDeviceName(cfg, &name_buf));
     const manager = ctl_remote_link.Manager.create(self.allocator, .{
         .wires = self.agent_control_dialer.factory(),
@@ -623,7 +624,7 @@ pub fn startAgentControlRemote(self: *App, cfg: *const Config) void {
     if (self.remote_client == null) return;
 
     const mode = self.agentControlRemoteMode(cfg);
-    var name_buf: [host_name_max]u8 = undefined;
+    var name_buf: platform_device_name.Buffer = undefined;
     const host = ctl_remote_host.Host.create(self.allocator, hub, AppWindow.agentControl(), .{
         .device_name = self.localDeviceName(cfg, &name_buf),
         .mode = mode,
@@ -709,23 +710,10 @@ fn agentControlRemoteMode(self: *const App, cfg: *const Config) ctl_remote_host.
     return requested;
 }
 
-const host_name_max = if (builtin.os.tag == .windows) 256 else std.posix.HOST_NAME_MAX;
-
 /// The name a controller sees for this device: `remote-device-name`, else the
 /// machine's host name.
-fn localDeviceName(self: *const App, cfg: *const Config, buf: *[host_name_max]u8) []const u8 {
-    if (cfg.@"remote-device-name") |raw| {
-        const name = std.mem.trim(u8, raw, " \t\r\n");
-        if (name.len != 0) return name;
-    }
-    if (comptime builtin.os.tag == .windows) {
-        const name = app_io.environ().getAlloc(self.allocator, "COMPUTERNAME") catch return "WispTerm";
-        defer self.allocator.free(name);
-        if (name.len == 0 or name.len > buf.len) return "WispTerm";
-        @memcpy(buf[0..name.len], name);
-        return buf[0..name.len];
-    }
-    return std.posix.gethostname(buf) catch "WispTerm";
+fn localDeviceName(self: *const App, cfg: *const Config, buf: *platform_device_name.Buffer) []const u8 {
+    return platform_device_name.local(self.allocator, cfg.@"remote-device-name", buf);
 }
 
 /// Starts the LAN screen stream (Bonjour `_wispterm._tcp`) when enabled. The

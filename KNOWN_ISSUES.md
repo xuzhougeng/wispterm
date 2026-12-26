@@ -109,7 +109,8 @@ tested passes.
 - Embedded browser panel is disabled. `url-open-mode = embedded` falls back to
   the system browser.
 - WispTerm Remote transport is not implemented on Linux; `remote-enabled = true`
-  cannot connect to the relay there.
+  cannot connect to the relay there. A Linux computer can control others with
+  `wisptermctl --remote`, but not be controlled.
 - Global hotkeys are not implemented, so Quake mode cannot bind a system-wide
   shortcut.
 - Live config reload is not implemented; config changes require restart.
