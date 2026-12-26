@@ -358,6 +358,8 @@ decline, the agent learns what would have changed and has to find another way.
 
 - Covered: `conda`, `mamba` and `micromamba` (`install`, `update`, `remove`,
   `env remove`, and `create` over an existing environment), `pip` and `uv pip`.
+- The environment is the one the command points at (`--python`, `--system`,
+  `VIRTUAL_ENV=…`), not the one that happens to be active.
 - Not covered: managers without a dry run, such as R's `install.packages` and
   `make install`, and installs started from inside a script file.
 - Newer versions of packages the command does not name do not trigger the

@@ -29,13 +29,15 @@ const MAX_CHANGES = 120;
 const MAX_LISTED = 12;
 
 pub const Step = struct {
-    kind: enum { conda, env_remove, env_create, pip, pip_remove },
+    kind: enum { conda, env_remove, env_create, pip, pip_remove, uv },
     /// From the manager on, without redirections.
     command: []const u8,
     /// The manager as called: "mamba", "python3 -m pip", "conda run -n x pip".
     manager: []const u8,
     /// The environment named by the command itself.
     target: ?[]const u8 = null,
+    /// `--python` as written, when pip was told to work on another one.
+    python: ?[]const u8 = null,
     /// Packages the command names.
     named: []const []const u8 = &.{},
     /// `update` and `--upgrade`: newer versions are what was asked for.
@@ -96,6 +98,10 @@ const Scan = struct {
     setup: std.ArrayListUnmanaged([]const u8) = .empty,
     /// The command activated an environment of the agent.
     in_own: bool = false,
+    /// What is set for the current part only (`A=b uv …`, `env -u A uv …`).
+    lead: std.ArrayListUnmanaged([]const u8) = .empty,
+    /// The environment those variables select for uv.
+    lead_env: ?[]const u8 = null,
 
     fn read(self: *Scan, text: []const u8, depth: u8) Allocator.Error!void {
         const command = try std.mem.replaceOwned(u8, self.arena, text, "\\\n", " ");
@@ -114,14 +120,33 @@ const Scan = struct {
                 if (std.mem.endsWith(u8, word, ">") or std.mem.endsWith(u8, word, "<")) _ = words.next();
                 continue;
             };
+            // `$(which python)` is one word.
+            const last = if (raw.items.len > 0) &raw.items[raw.items.len - 1] else null;
+            if (last) |open| if (std.mem.count(u8, open.*, "$(") > std.mem.count(u8, open.*, ")")) {
+                open.* = try arena.print("{s} {s}", .{ open.*, word });
+                continue;
+            };
             try raw.append(arena, word);
         }
         var plain: std.ArrayListUnmanaged([]const u8) = .empty;
         for (raw.items) |word| try plain.append(arena, try shell.unquote(arena, word));
 
+        self.lead = .empty;
+        self.lead_env = null;
         var at: usize = 0;
         while (at < plain.items.len) {
             const word = plain.items[at];
+            if (shell.isAssignment(word)) {
+                try self.lead.append(arena, try arena.print("export {s}", .{raw.items[at]}));
+                if (uvVariable(word)) |value| self.lead_env = value;
+            } else if (std.mem.eql(u8, word, "env")) {
+                while (at + 1 < plain.items.len and std.mem.startsWith(u8, plain.items[at + 1], "-")) {
+                    at += 1;
+                    if (!shell.inList(plain.items[at], &.{ "-u", "--unset" }) or at + 1 >= plain.items.len) continue;
+                    at += 1;
+                    try self.lead.append(arena, try arena.print("unset {s}", .{raw.items[at]}));
+                }
+            }
             if (std.mem.eql(u8, word, "timeout")) {
                 at += 1;
                 while (at < plain.items.len and std.mem.startsWith(u8, plain.items[at], "-")) at += 1;
@@ -132,6 +157,7 @@ const Scan = struct {
         }
         if (at >= plain.items.len) {
             if (plain.items.len > 0 and shell.isAssignment(plain.items[0])) try self.setup.append(arena, segment);
+            if (self.lead_env != null) self.in_own = false;
             return;
         }
         const w = plain.items[at..];
@@ -151,6 +177,10 @@ const Scan = struct {
             if (w.len > 1 and std.mem.endsWith(u8, w[1], "/activate")) {
                 self.in_own = owns(self.own.items, w[1]);
             }
+            // The trial run finds out which environment that is.
+            if (std.mem.eql(u8, name, "export")) for (w[1..]) |word| if (uvVariable(word) != null) {
+                self.in_own = false;
+            };
             return self.setup.append(arena, segment);
         }
         if (isVenv(w)) |dir| return self.own.append(arena, dir);
@@ -172,7 +202,7 @@ const Scan = struct {
             .manager = raw.items[at],
             .target = options.target,
             .named = options.named,
-            .setup = try arena.dupe([]const u8, self.setup.items),
+            .setup = try std.mem.concat(arena, []const u8, &.{ self.setup.items, self.lead.items }),
         };
         if (std.mem.eql(u8, verb, "create")) {
             const target = options.target orelse return;
@@ -191,35 +221,70 @@ const Scan = struct {
         try self.steps.append(arena, step);
     }
 
-    fn readPip(self: *Scan, raw: []const []const u8, w: []const []const u8, pip: usize) !void {
-        if (pip + 1 >= w.len) return;
-        const verb = w[pip + 1];
-        const rest = w[pip + 2 ..];
-        const install = std.mem.eql(u8, verb, "install");
-        if (!install and !std.mem.eql(u8, verb, "uninstall")) return;
+    fn readPip(self: *Scan, raw: []const []const u8, w: []const []const u8, pip: Pip) !void {
+        // Options may stand before the verb: `pip --python x install y`.
+        const at = skipOptions(w, pip.at + 1, &PIP_VALUES);
+        if (at >= w.len) return;
+        const verb = w[at];
+        const rest = w[at + 1 ..];
+        const remove = std.mem.eql(u8, verb, "uninstall");
+        if (!remove and !std.mem.eql(u8, verb, "install") and !(pip.uv and std.mem.eql(u8, verb, "sync"))) return;
         // Into a folder of its own, or nothing at all.
         if (hasAny(rest, &.{ "--dry-run", "--help", "-h", "-t", "--target", "--root" })) return;
-        const env: ?[]const u8 = if (shell.inList(shell.baseName(w[0]), &CONDA))
-            (try readOptions(self.arena, w[1..pip], &.{ "-n", "--name", "-p", "--prefix", "--cwd" })).target
+        for (rest) |word| if (std.mem.startsWith(u8, word, "--target=") or std.mem.startsWith(u8, word, "--root=")) return;
+
+        var env: ?[]const u8 = if (shell.inList(shell.baseName(w[0]), &CONDA))
+            (try readOptions(self.arena, w[1..pip.at], &.{ "-n", "--name", "-p", "--prefix", "--cwd" })).target
         else
             null;
-        if (if (env) |target| self.isOwn(target) else self.in_own or owns(self.own.items, w[0])) return;
-        const options = try readOptions(self.arena, rest, &.{
-            "-r",         "--requirement", "-c",             "--constraint", "-i",      "--index-url", "--extra-index-url",
-            "-f",         "--find-links",  "--trusted-host", "--timeout",    "--proxy", "--prefix",    "-e",
-            "--editable", "--python",      "--cache-dir",    "--retries",
-        });
+        // What the command points at counts, whatever is active: uv takes
+        // `--python` after the verb, pip before it.
+        var elsewhere = false;
+        var python: ?[]const u8 = null;
+        const from = if (pip.uv) at + 1 else pip.at + 1;
+        const upto = if (pip.uv) w.len else at;
+        if (pip.uv) if (self.lead_env) |value| {
+            env = value;
+            elsewhere = true;
+        };
+        for (w[from..upto], from..) |word, i| {
+            if (std.mem.startsWith(u8, word, "--python=")) {
+                env = word["--python=".len..];
+                python = raw[i];
+            } else if (std.mem.eql(u8, word, "--python") or (pip.uv and std.mem.eql(u8, word, "-p"))) {
+                if (i + 1 >= upto) return;
+                env = w[i + 1];
+                python = raw[i + 1];
+            } else if (pip.uv and std.mem.eql(u8, word, "--system")) {
+                env = null;
+                elsewhere = true;
+            }
+        }
+        if (python) |word| {
+            elsewhere = true;
+            // Only shown to the user, so not worth running `$(which python)`.
+            if (std.mem.indexOfAny(u8, word, "(`") != null) python = null;
+        }
+        if (if (env) |target| self.isOwn(target) else !elsewhere and (self.in_own or owns(self.own.items, w[0]))) return;
+
+        const options = try readOptions(self.arena, rest, &PIP_VALUES);
+        // What would change is only printed when the manager is not quiet.
+        const quiet = [_][]const u8{ "-q", "-qq", "-qqq", "--quiet" };
         var kept: std.ArrayListUnmanaged([]const u8) = .empty;
-        // "Would install" is only printed when pip is not quiet.
-        for (raw) |word| if (!shell.inList(word, &.{ "-q", "-qq", "-qqq", "--quiet" })) try kept.append(self.arena, word);
+        var manager: []const u8 = "";
+        for (raw, 0..) |word, i| {
+            if (i == at) manager = try std.mem.join(self.arena, " ", kept.items);
+            if (!shell.inList(word, &quiet)) try kept.append(self.arena, word);
+        }
         try self.steps.append(self.arena, .{
-            .kind = if (install) .pip else .pip_remove,
+            .kind = if (pip.uv) .uv else if (remove) .pip_remove else .pip,
             .command = try std.mem.join(self.arena, " ", kept.items),
-            .manager = try std.mem.join(self.arena, " ", raw[0 .. pip + 1]),
+            .manager = manager,
             .target = env,
+            .python = python,
             .named = options.named,
-            .upgrades = hasAny(rest, &.{ "-U", "--upgrade" }),
-            .setup = try self.arena.dupe([]const u8, self.setup.items),
+            .upgrades = hasAny(rest, &.{ "-U", "--upgrade", "-P", "--upgrade-package" }),
+            .setup = try std.mem.concat(self.arena, []const u8, &.{ self.setup.items, self.lead.items }),
         });
     }
 
@@ -227,6 +292,36 @@ const Scan = struct {
         return shell.containsText(self.own.items, target) or owns(self.own.items, target);
     }
 };
+
+/// Options of pip and uv that take the next word.
+const PIP_VALUES = [_][]const u8{
+    "-r",                  "--requirement",     "-c",                  "--constraint",      "-i",
+    "--index-url",         "--index",           "--default-index",     "--extra-index-url", "-f",
+    "--find-links",        "--trusted-host",    "--timeout",           "--proxy",           "--prefix",
+    "-e",                  "--editable",        "--python",            "-p",                "--cache-dir",
+    "--retries",           "--log",             "--cert",              "--client-cert",     "--exists-action",
+    "--no-binary",         "--only-binary",     "--python-version",    "--python-platform", "--platform",
+    "--resolution",        "--prerelease",      "--exclude-newer",     "--link-mode",       "-P",
+    "--index-strategy",    "--upgrade-package", "--reinstall-package", "--torch-backend",   "--directory",
+    "--project",           "--config-file",     "--color",             "--progress-bar",    "--allow-insecure-host",
+    "--python-preference",
+};
+
+fn skipOptions(w: []const []const u8, from: usize, with_value: []const []const u8) usize {
+    var i = from;
+    while (i < w.len and std.mem.startsWith(u8, w[i], "-")) : (i += 1) {
+        if (shell.inList(w[i], with_value)) i += 1;
+    }
+    return i;
+}
+
+/// The value, when `word` sets a variable by which uv picks the environment.
+fn uvVariable(word: []const u8) ?[]const u8 {
+    for ([_][]const u8{ "VIRTUAL_ENV=", "UV_PYTHON=", "UV_SYSTEM_PYTHON=" }) |name| {
+        if (std.mem.startsWith(u8, word, name)) return word[name.len..];
+    }
+    return null;
+}
 
 /// Whether `path` is in an environment of the agent, given by name or path.
 fn owns(own: []const []const u8, path: []const u8) bool {
@@ -284,20 +379,25 @@ fn packageName(arena: Allocator, spec: []const u8) ![]const u8 {
     return name;
 }
 
-/// Index of the word "pip" in `pip …`, `python -m pip …`, `uv pip …` and
+const Pip = struct { at: usize, uv: bool = false };
+
+/// The word "pip" in `pip …`, `python -m pip …`, `uv pip …` and
 /// `conda run -n x pip …`.
-fn pipAt(w: []const []const u8) ?usize {
+fn pipAt(w: []const []const u8) ?Pip {
     const name = shell.baseName(w[0]);
-    if (std.mem.startsWith(u8, name, "pip") and std.mem.indexOfNone(u8, name[3..], "0123456789.") == null) return 0;
-    if (std.mem.eql(u8, name, "uv")) return if (w.len > 1 and std.mem.eql(u8, w[1], "pip")) 1 else null;
+    if (std.mem.startsWith(u8, name, "pip") and std.mem.indexOfNone(u8, name[3..], "0123456789.") == null) return .{ .at = 0 };
+    if (std.mem.eql(u8, name, "uv")) {
+        const at = skipOptions(w, 1, &PIP_VALUES);
+        return if (at < w.len and std.mem.eql(u8, w[at], "pip")) .{ .at = at, .uv = true } else null;
+    }
     if (std.mem.startsWith(u8, name, "python")) {
-        return if (w.len > 2 and std.mem.eql(u8, w[1], "-m") and std.mem.eql(u8, w[2], "pip")) 2 else null;
+        return if (w.len > 2 and std.mem.eql(u8, w[1], "-m") and std.mem.eql(u8, w[2], "pip")) .{ .at = 2 } else null;
     }
     if (!shell.inList(name, &CONDA) or w.len < 3 or !std.mem.eql(u8, w[1], "run")) return null;
     for (w[2..], 2..) |word, i| {
         if (std.mem.startsWith(u8, word, "-") or shell.inList(w[i - 1], &.{ "-n", "--name", "-p", "--prefix", "--cwd" })) continue;
         const inner = pipAt(w[i..]) orelse return null;
-        return i + inner;
+        return .{ .at = i + inner.at, .uv = inner.uv };
     }
     return null;
 }
@@ -312,8 +412,10 @@ fn isVenv(w: []const []const u8) ?[]const u8 {
         w[3..]
     else
         return null;
-    for (rest) |word| if (!std.mem.startsWith(u8, word, "-")) return if (std.mem.indexOfScalar(u8, word, '/') != null) word else null;
-    return null;
+    // `uv venv --python 3.12 ~/x`: the version is not the folder.
+    const at = skipOptions(rest, 0, &(PIP_VALUES ++ [_][]const u8{"--prompt"}));
+    if (at >= rest.len or std.mem.indexOfScalar(u8, rest[at], '/') == null) return null;
+    return rest[at];
 }
 
 fn hasAny(words: []const []const u8, wanted: []const []const u8) bool {
@@ -340,19 +442,29 @@ const PIP_AWK =
     \\function key(t) { t = tolower(t); gsub(/[-_.]+/, "-", t); return t }
     \\function see(n, v) { n = key(n); if ((n in cur) && cur[n] != v) print "C " n " " cur[n] " " v }
     \\$0 == "@@PLAN" { plan = 1; next }
+    \\!plan && $1 == "at" { sub(/^at (--python=)?/, ""); print "P " $0; next }
     \\!plan && $1 == "pip" && $3 == "from" { sub(/\/pip$/, "", $4); print "P " $4; next }
     \\!plan { at = index($0, "=="); if (at) cur[key(substr($0, 1, at - 1))] = substr($0, at + 2); next }
     \\/^Would install / { for (i = 3; i <= NF; i++) if (match($i, /-[^-]*$/)) see(substr($i, 1, RSTART - 1), substr($i, RSTART + 1)) }
-    \\$1 == "+" { at = index($2, "=="); if (at) see(substr($2, 1, at - 1), substr($2, at + 2)) }
     \\$1 == "gone" { see($2, "-") }
+;
+/// uv names the environment and both versions itself, on stderr. The folder
+/// is given relative to the current one when it is inside it.
+const UV_AWK =
+    \\/^Using Python .* environment at: / { sub(/^.* environment at: /, ""); print "P " (substr($0, 1, 1) == "/" ? $0 : d "/" $0); next }
+    \\/unexpected argument .--dry-run/ { print "slow" }
+    \\($1 == "-" || $1 == "+") && (at = index($2, "==")) { n = tolower(substr($2, 1, at - 1)); gsub(/[-_.]+/, "-", n); v = substr($2, at + 2); if ($1 == "-") o[n] = v; else w[n] = v }
+    \\END { for (n in o) { new = (n in w) ? w[n] : "-"; if (new != o[n]) print "C " n " " o[n] " " new } }
 ;
 
 /// A script for the shell that will run the command. It changes nothing there.
 pub fn allocProbe(allocator: Allocator, nonce: i64, step: Step) ![]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    try out.print(allocator, "(\n__wt_f=\"${{TMPDIR:-/tmp}}/.wispterm-plan-{d}\"\n", .{nonce});
+    try out.print(allocator, "(\n__wt_f=\"${{TMPDIR:-/tmp}}/.wispterm-plan-{d}\"\n__wt_p=$PATH\n", .{nonce});
     for (step.setup) |line| try out.print(allocator, "{{ {s}\n}} >/dev/null 2>&1\n", .{line});
+    // `PATH=/x/bin uv …` must not hide awk and the like from this script.
+    if (step.setup.len > 0) try out.appendSlice(allocator, "PATH=\"$PATH:$__wt_p\"\n");
     switch (step.kind) {
         .conda => {
             const trial = try std.mem.concat(allocator, u8, &.{ step.command, " --dry-run --json" });
@@ -383,7 +495,16 @@ pub fn allocProbe(allocator: Allocator, nonce: i64, step: Step) ![]u8 {
             };
             defer allocator.free(trial);
             try appendTrial(allocator, &out, nonce, step.manager, trial, "2>&1");
-            try out.print(allocator, "{{ {s} --version; {s} list --format=freeze; echo @@PLAN; cat \"$__wt_f\"; }} 2>/dev/null </dev/null | awk '{s}'", .{ step.manager, step.manager, PIP_AWK });
+            try out.appendSlice(allocator, "{ ");
+            // `--version` tells where this pip is, not what `--python` names.
+            if (step.python) |python| try out.print(allocator, "printf 'at %s\\n' {s}; ", .{python}) else try out.print(allocator, "{s} --version; ", .{step.manager});
+            try out.print(allocator, "{s} list --format=freeze; echo @@PLAN; cat \"$__wt_f\"; }} 2>/dev/null </dev/null | awk '{s}'", .{ step.manager, PIP_AWK });
+        },
+        .uv => {
+            const trial = try std.mem.concat(allocator, u8, &.{ step.command, " --dry-run" });
+            defer allocator.free(trial);
+            try appendTrial(allocator, &out, nonce, step.manager, trial, "2>&1");
+            try out.print(allocator, "awk -v d=\"$PWD\" '{s}' \"$__wt_f\"", .{UV_AWK});
         },
     }
     try out.print(allocator, " | head -n {d} | sed 's/^/@@PLAN{d} /'\nprintf '\\n@@PLAN{d} end\\n'\nrm -f \"$__wt_f\"\n)", .{ MAX_CHANGES, nonce, nonce });
@@ -577,7 +698,7 @@ test "install guard: finds what may change existing software" {
     try expectSteps("mamba install -c bioconda blast=2.16.0 -y", &.{}, &.{"conda|mamba install -c bioconda blast=2.16.0 -y|"});
     try expectSteps("conda config --show channels; mamba install -y -n base -c conda-forge samtools 2>&1 | tail -30", &.{}, &.{"conda|mamba install -y -n base -c conda-forge samtools|base"});
     try expectSteps("python3 -m pip install --no-deps -q -e .", &.{}, &.{"pip|python3 -m pip install --no-deps -e .|"});
-    try expectSteps("uv pip install --system clusterProfiler==4.14.0", &.{}, &.{"pip|uv pip install --system clusterProfiler==4.14.0|"});
+    try expectSteps("uv pip install --system clusterProfiler==4.14.0", &.{}, &.{"uv|uv pip install --system clusterProfiler==4.14.0|"});
     try expectSteps("nohup bash -lc \"mamba install -y blast\" > log 2>&1 &", &.{}, &.{"conda|mamba install -y blast|"});
     try expectSteps("timeout 600 conda install \\\n  -y blast", &.{}, &.{"conda|conda install -y blast|"});
     try expectSteps("(conda remove -y blast)", &.{}, &.{"conda|conda remove -y blast|"});
@@ -759,6 +880,125 @@ test "install guard: pip, existing environments and unknown managers" {
     // The manager fails, and so will the command itself.
     const failed = try probeWith(arena, "conda", "#!/bin/sh\nexit 1\n", "conda install -y nothing");
     try testing.expect(failed.finished and !failed.needsConsent());
+}
+
+/// A `uv` with two environments: base with idna 3.11, and `sci` with idna
+/// 3.10. Any other one is new and empty. Without a choice it refuses, as the
+/// real one does outside a virtual environment. Output as uv 0.9 prints it.
+const FAKE_UV =
+    \\#!/bin/sh
+    \\env=$VIRTUAL_ENV; dry=; verb=
+    \\while [ $# -gt 0 ]; do
+    \\  case $1 in
+    \\    --python|-p) env=${2%/bin/python}; shift ;;
+    \\    --python=*) env=${1#--python=}; env=${env%/bin/python} ;;
+    \\    --system) env=/m ;;
+    \\    --dry-run) dry=1 ;;
+    \\    --cache-dir) shift ;;
+    \\    pip) ;;
+    \\    -*) ;;
+    \\    *) [ -n "$verb" ] || verb=$1 ;;
+    \\  esac
+    \\  shift
+    \\done
+    \\case $verb in list) env=${env:-/m} ;; esac
+    \\[ -n "$env" ] || { echo "error: No virtual environment found" >&2; exit 2; }
+    \\case $env in /m) old=3.11 ;; */sci) old=3.10 ;; *) old= ;; esac
+    \\echo "Using Python 3.12.12 environment at: ${env#$PWD/}" >&2
+    \\case $verb in
+    \\  list) [ -z "$old" ] || echo "idna==$old"; exit ;;
+    \\  install) [ -n "$dry" ] || { echo changed >&2; exit 9; }
+    \\    [ -z "$old" ] || echo " - idna==$old (from file:///x)" >&2
+    \\    echo " + idna==3.4" >&2; echo " + new-pkg==1.0" >&2 ;;
+    \\  uninstall|sync) [ -n "$dry" ] || { echo changed >&2; exit 9; }
+    \\    [ -z "$old" ] || echo " - idna==$old" >&2 ;;
+    \\esac
+    \\
+;
+
+test "install guard: uv changes the environment the command points at, not the active one" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Case = struct { command: []const u8, old: ?[]const u8 = null, prefix: []const u8 = "", new: []const u8 = "3.4" };
+    for ([_]Case{
+        // A new environment, while base is active: nothing of the user changes.
+        .{ .command = "uv pip install --python /m/envs/new/bin/python 'idna==3.4'", .prefix = "/m/envs/new" },
+        .{ .command = "uv pip install -p /m/envs/new idna==3.4", .prefix = "/m/envs/new" },
+        .{ .command = "VIRTUAL_ENV=/m/envs/new uv pip install idna==3.4", .prefix = "/m/envs/new" },
+        // The other way round: an environment of the user, not the active one.
+        .{ .command = "uv pip install --python /home/me/sci/bin/python idna==3.4", .old = "3.10", .prefix = "/home/me/sci" },
+        .{ .command = "uv pip install --python=/home/me/sci idna==3.4", .old = "3.10", .prefix = "/home/me/sci" },
+        .{ .command = "VIRTUAL_ENV=/home/me/sci uv pip install -q idna==3.4 2>&1 | tail -3", .old = "3.10", .prefix = "/home/me/sci" },
+        .{ .command = "env -u CONDA_PREFIX -u X VIRTUAL_ENV=/home/me/sci uv pip install idna==3.4", .old = "3.10", .prefix = "/home/me/sci" },
+        .{ .command = "export VIRTUAL_ENV=/home/me/sci; uv pip install --system idna==3.4", .old = "3.11", .prefix = "/m" },
+        .{ .command = "uv --cache-dir /tmp/c pip install --system idna==3.4", .old = "3.11", .prefix = "/m" },
+        .{ .command = "cd /usr && VIRTUAL_ENV=/usr/sci uv pip install idna==3.4", .old = "3.10", .prefix = "/usr/sci" },
+        .{ .command = "uv pip uninstall --python /home/me/sci idna", .old = "3.10", .prefix = "/home/me/sci", .new = "-" },
+        .{ .command = "PATH=/nowhere uv pip install --system idna==3.4", .old = "3.11", .prefix = "/m" },
+        .{ .command = "uv pip install --python \"$(echo /home/me/sci/bin/python)\" idna==3.4", .old = "3.10", .prefix = "/home/me/sci" },
+        .{ .command = "uv pip sync --python /home/me/sci req.txt", .old = "3.10", .prefix = "/home/me/sci", .new = "-" },
+        // uv refuses, and so will the command itself.
+        .{ .command = "uv pip install idna==3.4" },
+    }) |case| {
+        errdefer std.debug.print("command: {s}\n", .{case.command});
+        const plan = try probeWith(arena, "uv", FAKE_UV, case.command);
+        try testing.expect(plan.finished and !plan.slow);
+        try testing.expectEqualStrings(case.prefix, plan.prefix);
+        try testing.expectEqual(@as(usize, if (case.old == null) 0 else 1), plan.changes.len);
+        if (case.old) |old| {
+            try testing.expectEqualStrings(old, plan.changes[0].old);
+            try testing.expectEqualStrings(case.new, plan.changes[0].new);
+        }
+    }
+}
+
+test "install guard: pip told to use another Python" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // `--version` names the pip that runs, not the environment it works on.
+    const pip =
+        \\#!/bin/sh
+        \\old=3.11; case "$*" in *"--python /home/me/sci/bin/python"*) old=3.10 ;; esac
+        \\case "$*" in
+        \\  *--version*) echo "pip 25.2 from /m/lib/python3.12/site-packages/pip (python 3.12)" ;;
+        \\  *list*) echo "idna==$old" ;;
+        \\  *--dry-run*) echo "Would install idna-3.4" ;;
+        \\  *) echo changed >&2; exit 9 ;;
+        \\esac
+        \\
+    ;
+    const plan = try probeWith(arena, "pip", pip, "pip --python /home/me/sci/bin/python install idna==3.4");
+    try testing.expectEqual(@as(usize, 1), plan.changes.len);
+    try testing.expectEqualStrings("3.10", plan.changes[0].old);
+    try testing.expectEqualStrings("/home/me/sci/bin/python", plan.prefix);
+    for ([_][]const u8{ "pip --python $(which python) install idna==3.4", "pip --python=\"/home/me/sci/bin/python\" install idna==3.4" }) |command| {
+        const found = try probeWith(arena, "pip", pip, command);
+        try testing.expect(found.finished);
+        try testing.expectEqual(@as(usize, 1), found.changes.len);
+    }
+    const quiet = try probeWith(arena, "pip", pip, "PIP_NO_INPUT=1 pip -q --timeout 60 install idna==3.4");
+    try testing.expectEqualStrings("3.11", quiet.changes[0].old);
+    try testing.expectEqualStrings("/m/lib/python3.12/site-packages", quiet.prefix);
+}
+
+test "install guard: a Python named by the command counts, whatever is active" {
+    // The agent's own environment is active, but the command points at base.
+    try expectSteps("source ~/v/a/bin/activate && uv pip install --python /m/bin/python x", &.{"~/v/a"}, &.{"uv|uv pip install --python /m/bin/python x|/m/bin/python"});
+    try expectSteps("conda activate b16 && uv pip install --system x", &.{"b16"}, &.{"uv|uv pip install --system x|"});
+    try expectSteps("conda activate b16 && VIRTUAL_ENV=/m/sci uv pip install x", &.{"b16"}, &.{"uv|uv pip install x|/m/sci"});
+    try expectSteps("conda activate b16 && pip --python /m/bin/python install x", &.{"b16"}, &.{"pip|pip --python /m/bin/python install x|/m/bin/python"});
+    // Its own, also when base is active.
+    try expectSteps("uv pip install --python /m/envs/b16/bin/python x; uv pip install -p ~/v/a x; pip --python ~/v/a/bin/python install x", &.{ "b16", "~/v/a" }, &.{});
+    try expectSteps("conda activate b16 && uv pip install x && pip install y", &.{"b16"}, &.{});
+    try expectSteps("uv venv ~/n && uv pip install --python ~/n/bin/python x", &.{}, &.{});
+    try expectSteps("uv venv --python 3.12 ~/n && VIRTUAL_ENV=~/n uv pip install x", &.{}, &.{});
+    try expectSteps("uv pip install --target=/m/x x; uv --version; uv pip; uv pip --help; pip --python", &.{}, &.{});
+    // Found in an environment given relative to the current folder.
+    try testing.expect(owns(&.{"~/v/a"}, "/home/me/v/a"));
 }
 
 const FakeUser = struct {
