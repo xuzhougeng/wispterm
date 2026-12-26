@@ -3,9 +3,10 @@
 //! so they are unit-testable with an in-memory buffer. Masking XOR, length encoding,
 //! and opcode handling are identical to the spike.
 //!
-//! TLS connect (std.http.Client.connect + ca_bundle.rescan) is the CALLER's job
-//! (M2.7 longconn). This module only does handshake + framing on an already-connected
-//! *std.http.Client.Connection.
+//! TLS connect is the CALLER's job (M2.7 longconn): `ca_bundle.rescan`, then set
+//! `client.now` (std.http.Client.connect asserts it is non-null for `.tls`), then
+//! `client.connect`. This module only does handshake + framing on an
+//! already-connected *std.http.Client.Connection.
 const app_io = @import("../runtime.zig");
 const std = @import("std");
 

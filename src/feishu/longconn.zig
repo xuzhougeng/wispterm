@@ -182,12 +182,10 @@ fn connectLoop(self: *Client) !void {
     // service_id is a small int, not a secret; used for ping.
     const service_id_raw = ws.queryParam(ep.url, "service_id") orelse "";
 
-    // 2. TLS connect (spike-proven: rescan BEFORE connect).
+    // 2. TLS connect.
     var client: std.http.Client = .{ .io = app_io.io(), .allocator = self.allocator };
     defer client.deinit();
-    try client.ca_bundle.rescan(self.allocator, app_io.io(), .now(app_io.io(), .real));
-
-    const conn_ptr = try client.connect(try .init(u.host), u.port, .tls);
+    const conn_ptr = try connectTls(&client, u.host, u.port);
     // Sole owner: destroy here on every exit. Before destroying, clear the
     // published pointer under conn_mu so a concurrent stop() can't shutdown a
     // freed socket.
@@ -278,6 +276,17 @@ fn connWriteAck(
 fn connSinkWrite(ctx: *anyopaque, bytes: []const u8) anyerror!void {
     const conn: *ws.Conn = @ptrCast(@alignCast(ctx));
     return conn.writeBinary(bytes);
+}
+
+/// Open a TLS connection outside the client's request path. `client.request`
+/// loads the CA bundle and sets `client.now` by itself; `client.connect` does
+/// neither, and it asserts that `now` is set (certificate validity is checked
+/// against it), so both have to happen here first.
+fn connectTls(client: *std.http.Client, host: []const u8, port: u16) !*std.http.Client.Connection {
+    const now: std.Io.Timestamp = .now(client.io, .real);
+    try client.ca_bundle.rescan(client.allocator, client.io, now);
+    client.now = now;
+    return client.connect(try .init(host), port, .tls);
 }
 
 fn releaseUpgradedConnection(client: *std.http.Client, conn: *std.http.Client.Connection) void {
@@ -475,4 +484,42 @@ test "upgraded websocket connection is released before http client deinit" {
 
     const conn = try client.connect(try .init("127.0.0.1"), server.socket.address.getPort(), .plain);
     releaseUpgradedConnection(&client, conn);
+}
+
+test "connectTls starts the TLS handshake instead of panicking on an unset client.now" {
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try addr.listen(app_io.io(), .{});
+    defer server.deinit(app_io.io());
+
+    // Read the first byte the client sends, then hang up: no certificate or
+    // network is needed to show that the client got as far as its ClientHello.
+    const Peer = struct {
+        server: *std.Io.net.Server,
+        first_byte: ?u8 = null,
+
+        fn run(self: *@This()) void {
+            const stream = self.server.accept(app_io.io()) catch return;
+            defer stream.close(app_io.io());
+            var buf: [64]u8 = undefined;
+            var reader = stream.reader(app_io.io(), &buf);
+            self.first_byte = reader.interface.takeByte() catch null;
+        }
+    };
+    var peer: Peer = .{ .server = &server };
+    const th = try std.Thread.spawn(.{}, Peer.run, .{&peer});
+
+    var client: std.http.Client = .{ .io = app_io.io(), .allocator = t.allocator };
+    defer client.deinit();
+    const result = connectTls(&client, "127.0.0.1", server.socket.address.getPort());
+
+    // If connectTls failed before connecting, the peer is still in accept().
+    if (server.socket.address.connect(app_io.io(), .{ .mode = .stream })) |s| s.close(app_io.io()) else |_| {}
+    th.join();
+
+    if (result) |conn| {
+        releaseUpgradedConnection(&client, conn);
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    const tls_handshake_record: u8 = 0x16;
+    try t.expectEqual(@as(?u8, tls_handshake_record), peer.first_byte);
 }
