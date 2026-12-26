@@ -37,7 +37,7 @@ wisptermctl --remote ws panes
   both need a [relay](https://github.com/xuzhougeng/wispterm/blob/main/remote/README.md)
   you host yourself. Linux can control other computers but not be controlled.
 - Restart WispTerm once after the first `host enable`.
-- With WispTerm 1.52 or earlier, or a relay of that age, at most 4 commands can
+- With WispTerm 1.51 or earlier, or a relay of that age, at most 4 commands can
   run on a device at once. Later versions allow 16.
 - `wisptermctl` connects directly and does not use a proxy.
 - Pairings made in WispTerm keep working.
@@ -53,6 +53,6 @@ Please [report](https://github.com/xuzhougeng/wispterm/issues) what you find.
 
 - 被控制的电脑需要 WispTerm 1.50 或更新版本（Windows 或 macOS），第一次启用后要重启一次 WispTerm。
 - 两台电脑通过你自己部署的中继连接。Linux 只能控制别的电脑，不能被控制。
-- 被控制的 WispTerm 或中继是 1.52 及更早版本时，同时最多运行 4 条命令；之后的版本是 16 条。
+- 被控制的 WispTerm 或中继是 1.51 及更早版本时，同时最多运行 4 条命令；之后的版本是 16 条。
 - 拿到可写（write）权限的电脑能运行任意命令，只配对你信得过的电脑。
 - 还没有在两台真实电脑之间试过，也没有在 Windows 和 Linux 上实际远程控制过。
