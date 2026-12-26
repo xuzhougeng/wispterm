@@ -183,7 +183,7 @@ wisptermctl --remote ws panes</code></pre>
         <details class="guide-detail"><summary>命令超时或连接断了，它执行了没有？</summary><p>都有可能。超时的退出码是 2，连接中断是 1，WispTerm 不会自动重发。先用 <code>panes</code> 和 <code>get-text</code> 看看工作站上的情况，再决定要不要再来一次。</p></details>
         <details class="guide-detail"><summary>中继能看到我的命令和输出吗？</summary><p>请求和回复用只有这两台电脑持有的密钥加密，中继读不到内容，也伪造不了命令。</p></details>
         <details class="guide-detail"><summary>笔记本是 Windows，工作站是 Linux 或 macOS，能用吗？</summary><p>可以配对，但 <code>run</code> 和 <code>spawn</code> 会按笔记本系统的规则处理引号。参数尽量写简单，复杂的命令先在工作站上存成脚本，再远程运行脚本。</p></details>
-        <details class="guide-detail"><summary>笔记本没有开 WispTerm，命令能用吗？</summary><p><code>wisptermctl</code> 1.0.0 起可以，它自己连接中继，只要工作站上的 WispTerm 开着。随 WispTerm 1.52 及更早版本发布的不行，要通过笔记本上正在运行的 WispTerm 连接。</p></details>
+        <details class="guide-detail"><summary>笔记本没有开 WispTerm，命令能用吗？</summary><p><code>wisptermctl</code> 1.0.0 起可以，它自己连接中继，只要工作站上的 WispTerm 开着。以前随 WispTerm 一起发布的不行，要通过笔记本上正在运行的 WispTerm 连接。</p></details>
         <div class="guide-next"><h3>制作信息</h3><p>WispTerm 1.50.0，macOS，2026 年 12 月 20 日实际操作并截图。为了不暴露真实环境，「工作站」和「笔记本」是同一台 Mac 上两份独立运行的 WispTerm，通过本机中继连接；两台真实电脑之间和 Windows 上目前只有自动测试。图 2 至图 5 裁掉了四周空白，没有其他修改。遇到问题请<a href="https://github.com/xuzhougeng/wispterm/issues">告诉我们</a>。</p><p>完整命令见 <a href="https://github.com/xuzhougeng/wispterm/blob/main/docs/agent-control.md#control-another-device">wisptermctl 说明（英文）</a>。</p><a href="./">← 回到全部教程</a></div>
       </section>
     </main>

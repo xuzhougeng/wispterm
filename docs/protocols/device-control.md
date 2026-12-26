@@ -19,7 +19,7 @@ running command (`src/ctl/remote_link.zig` over
 The host runs the request (`src/ctl/remote_host.zig`) through the same
 `src/ctl/dispatch.zig` that serves a local one.
 
-The `wisptermctl` released with WispTerm 1.52 and earlier instead sent the
+The `wisptermctl` that came with older WispTerm releases instead sent the
 request to the WispTerm on its own machine, which forwarded it. WispTerm still
 does that for it.
 
@@ -89,7 +89,7 @@ that answers at once.
 
 | Limit | Value |
 | --- | --- |
-| Controllers per host | 16 (4 if the relay or the host is WispTerm 1.52 or earlier) |
+| Controllers per host | 16 (4 if the relay or the host is WispTerm 1.51 or earlier) |
 | Waits a host holds | 32 per controller, 128 in all |
 | Requests for paired devices in flight on a controller instance | 32 |
 | Host session with no request | Ends after 30 minutes |
