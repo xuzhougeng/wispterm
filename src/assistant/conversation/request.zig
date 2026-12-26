@@ -23,8 +23,13 @@ const pubmed = @import("../../research/pubmed.zig");
 const ai_chat_types = @import("types.zig");
 const question_answer = @import("question_answer.zig");
 const followup_promise = @import("followup_promise.zig");
+const usage_review = @import("usage_review.zig");
+const install_guard = @import("../../agent_tools/install_guard.zig");
+const existing_copies = @import("../../agent_tools/existing_copies.zig");
 const unusable_reply = @import("unusable_reply.zig");
 const i18n = @import("../../i18n.zig");
+const agent_exec = @import("../../agent_tools/exec.zig");
+const software_state = @import("../../agent_tools/software_state.zig");
 const session_question_answer = @import("session_question_answer.zig");
 const ai_loop_store = @import("../loop/store.zig");
 const platform_agent_prompt = @import("../../platform/agent_prompt.zig");
@@ -341,6 +346,12 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
     var nudged = false;
     var asked_for_answer = false;
     var called_tools = false;
+    var usage_nudges: u8 = 0;
+    // The machine as it was after the last tool call.
+    var after: ?Afterwards = null;
+    defer if (after) |*found| found.deinit();
+    // The model was told to undo something, so look whatever it does next.
+    var look_again = false;
     var context: AgentContext = .{};
     while (true) {
         if (session_results.requestCancelled(request)) return error.Canceled;
@@ -373,8 +384,37 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
                 result.deinit(request.allocator);
                 continue;
             }
+            // Only after work that may have changed software, so ordinary turns cost
+            // nothing. Also when a follow-up is scheduled: the user may act on this
+            // reply. Work whose comparison failed before, for example because the
+            // terminal was busy, is compared now, also when this turn called no tool.
+            if (comparesSoftware(request) and !result.api_error and (request.session.software.unchecked or look_again) and after == null) {
+                const waited_ms = request.session.question_wait_ms;
+                after = lookAfterwards(request, transcript.items) catch null;
+                user_wait_ms += request.session.question_wait_ms - waited_ms;
+                if (session_results.requestCancelled(request)) return error.Canceled;
+            }
+            const now: ?usage_review.After = if (after) |found| found.state else null;
+            const findings: ?usage_review.Findings = if (!result.api_error and (checksUsage(request) or now != null))
+                usage_review.review(request.allocator, transcript.items, result.content, now, checksUsage(request)) catch null
+            else
+                null;
+            defer if (findings) |found| found.deinit(request.allocator);
+            // Undoing a new default and testing the usage again takes one more.
+            const max_nudges = MAX_USAGE_NUDGES + @as(u8, @intFromBool(now != null and now.?.answer.len > 0));
+            if (findings) |found| if (usage_nudges < max_nudges) {
+                usage_nudges += 1;
+                std.log.scoped(.usage_check).info("reply sent back ({d}), untested:\n{s}unreached:\n{s}harmed:\n{s}", .{ usage_nudges, found.untested, found.unreached, found.harmed });
+                errdefer result.deinit(request.allocator);
+                const nudge = try usage_review.allocNudge(request.allocator, found);
+                defer request.allocator.free(nudge);
+                try sendReplyBack(request.allocator, &transcript, result, nudge);
+                result.deinit(request.allocator);
+                continue;
+            };
             applySubagentUsage(request, &total_usage, &has_usage);
             var final = result;
+            if (now) |state| settleChanges(request.session, state.harms);
             const s = i18n.s();
             const too_long = result.api_error and unusable_reply.isTooLong(result.content);
             if (if (empty) s.ai_end_empty else if (garbled) s.ai_end_garbled else if (too_long) s.ai_end_too_long else null) |text| {
@@ -383,10 +423,30 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
                     final.content = content;
                 } else |_| {}
             }
+            const software = &request.session.software;
+            if (comparesSoftware(request) and !result.api_error and software.unchecked and !software.told and
+                !followup_scheduled and !hasPendingFollowUp(request))
+            {
+                software.told = true;
+                if (unusable_reply.allocWithNotice(request.allocator, final.content, s.ai_end_unchecked)) |content| {
+                    request.allocator.free(final.content);
+                    final.content = content;
+                } else |_| {}
+            }
             if (broken_promise) {
                 if (std.mem.concat(request.allocator, u8, &.{ final.content, followup_promise.NOTICE })) |text| {
                     request.allocator.free(final.content);
                     final.content = text;
+                } else |_| {}
+            }
+            if (findings) |found| {
+                std.log.scoped(.usage_check).info("reply shown with a note, untested:\n{s}unreached:\n{s}harmed:\n{s}", .{ found.untested, found.unreached, found.harmed });
+                if (usage_review.allocNotice(request.allocator, found)) |notice| {
+                    defer request.allocator.free(notice);
+                    if (std.mem.concat(request.allocator, u8, &.{ final.content, notice })) |text| {
+                        request.allocator.free(final.content);
+                        final.content = text;
+                    } else |_| {}
                 } else |_| {}
             }
             if (has_usage) final.usage = total_usage;
@@ -419,15 +479,23 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
             const asks_user = std.mem.eql(u8, call.name, question_answer.TOOL_NAME);
             session_results.appendProgressMessageCollapsed(request.session, progress, asks_user) catch {};
 
-            const tool_started_ms = app_io.milliTimestamp();
+            // Any tool may ask: an install waits for the user's consent.
+            const waited_before_ms = request.session.question_wait_ms;
+            request.transcript = transcript.items;
+            defer request.transcript = &.{};
             called_tools = true;
+            if (after) |*found| {
+                look_again = found.state.harms.len > 0;
+                found.deinit();
+            }
+            after = null;
             const tool_result = executeToolCall(request, call) catch |err| switch (err) {
                 error.OutOfMemory, error.Canceled => return err,
                 // One tool that cannot do its work must not end the conversation.
                 else => try request.allocator.print("Tool {s} failed: {s}. Nothing more is known; try another way.", .{ call.name, @errorName(err) }),
             };
             defer request.allocator.free(tool_result);
-            if (asks_user) user_wait_ms += @max(@as(i64, 0), app_io.milliTimestamp() - tool_started_ms);
+            user_wait_ms += request.session.question_wait_ms - waited_before_ms;
             if (session_results.requestCancelled(request)) return error.Canceled;
             if (std.mem.eql(u8, call.name, "skill_info")) {
                 session_results.appendReplayableToolMessage(request.session, call.id, call.name, tool_result) catch {};
@@ -446,6 +514,105 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
         if (mcp_specs_dirty) ai_chat.refreshRequestMcpTools(request);
         result.deinit(request.allocator);
     }
+}
+
+/// How often a reply goes back for untested usage before the user gets it
+/// with a note.
+const MAX_USAGE_NUDGES = 2;
+
+const Afterwards = struct {
+    arena: std.heap.ArenaAllocator,
+    state: usage_review.After,
+
+    fn deinit(self: *Afterwards) void {
+        self.arena.deinit();
+    }
+};
+
+/// Compares the machine with how it was before the work, and asks the user
+/// when a name now starts another program. Null when nothing was noted before.
+fn lookAfterwards(request: *ChatRequest, messages: []const RequestMessage) !?Afterwards {
+    const software = &request.session.software;
+    if (software.hosts.items.len == 0) return null;
+    var arena_state = std.heap.ArenaAllocator.init(request.allocator);
+    errdefer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tool_ctx = toolContextFromRequest(request);
+    const sweep = try agent_exec.sweepSoftware(&tool_ctx, arena, try usage_review.mentionedWords(arena, messages));
+    request.tool_snapshot = tool_ctx.tool_snapshot;
+    if (!sweep.missed) software.compared();
+    if (!sweep.finished) {
+        arena_state.deinit();
+        return null;
+    }
+    const state = try decideChanges(&tool_ctx, arena, request.session.allocator, software, sweep);
+    return .{ .arena = arena_state, .state = state };
+}
+
+/// Leaves out what the user knows already and asks about new defaults, once
+/// for each name.
+fn decideChanges(
+    tool_ctx: *const ai_chat_types.ToolContext,
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    software: *software_state.State,
+    sweep: existing_copies.Sweep,
+) !usage_review.After {
+    var kept: std.ArrayListUnmanaged(usage_review.Harm) = .empty;
+    var new_defaults: std.ArrayListUnmanaged(usage_review.Harm) = .empty;
+    var refused = false;
+    for (sweep.harms) |harm| {
+        if (software.isSettled(try changeKey(arena, harm))) continue;
+        if (harm.kind != .default) {
+            try kept.append(arena, harm);
+        } else if (software.isRefused(harm.what)) {
+            refused = true;
+            try kept.append(arena, harm);
+        } else try new_defaults.append(arena, harm);
+    }
+    var said: []const u8 = "";
+    if (new_defaults.items.len > 0) {
+        const options = existing_copies.questionOptions();
+        const answer = tool_ctx.askUser(try existing_copies.allocQuestion(arena, new_defaults.items), &options);
+        const agreed = existing_copies.agreed(answer);
+        std.log.scoped(.usage_check).info("asked about {d} new defaults, kept={}", .{ new_defaults.items.len, agreed });
+        if (agreed) {
+            for (new_defaults.items) |harm| try software.settle(gpa, try changeKey(arena, harm));
+        } else {
+            refused = true;
+            if (answer == .custom) said = try arena.dupe(u8, answer.custom);
+            for (new_defaults.items) |harm| try software.refuse(gpa, harm.what);
+            try kept.appendSlice(arena, new_defaults.items);
+        }
+    }
+    return .{
+        .new_programs = sweep.new_programs,
+        .harms = kept.items,
+        .answer = if (!refused) "" else if (said.len > 0) said else "Start what I had before.",
+    };
+}
+
+fn changeKey(arena: std.mem.Allocator, harm: usage_review.Harm) ![]const u8 {
+    return arena.print("{t} {s} {s}", .{ harm.kind, harm.what, harm.now });
+}
+
+/// The user sees the reply and its notes now, so the next one need not repeat
+/// them.
+fn settleChanges(session: *Session, harms: []const usage_review.Harm) void {
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    for (harms) |harm| session.software.settle(session.allocator, changeKey(arena_state.allocator(), harm) catch return) catch return;
+}
+
+/// Whether changes to the user's software are looked for and asked about.
+fn comparesSoftware(request: *const ChatRequest) bool {
+    return request.toolset == .full and ai_chat.currentAgentSettings().install_check;
+}
+
+fn checksUsage(request: *const ChatRequest) bool {
+    return request.usage_check and request.toolset == .full and
+        !first_party_tools.isDisabledName(request.disabled_first_party_tools, usage_review.TOOL_NAME);
 }
 
 /// Continues the loop with the model's reply and WispTerm's objection to it.
@@ -1277,6 +1444,7 @@ fn toolContextFromRequest(request: *ChatRequest) ai_chat_types.ToolContext {
         .write_context_surface_id = request.write_context_surface_id,
         .write_context_surface_id_len = request.write_context_surface_id_len,
         .secret_filter = &request.session.secret_filter,
+        .software = &request.session.software,
         .approve = toolApprove,
         .cancelled = toolCancelled,
         .note = toolNote,
@@ -1301,6 +1469,9 @@ fn executeToolCallUnmasked(request: *ChatRequest, call: ToolCall) ![]u8 {
     if (std.mem.eql(u8, call.name, "webread") and first_party_tools.isDisabledName(request.disabled_first_party_tools, "subagent"))
         return request.allocator.dupe(u8, "Webread analysis requires the disabled subagent tool. No source was fetched.");
     var tool_ctx = toolContextFromRequest(request);
+    var arena_state = std.heap.ArenaAllocator.init(request.allocator);
+    defer arena_state.deinit();
+    if (tool_ctx.settings.install_check) tool_ctx.created_envs = try install_guard.createdEnvironments(arena_state.allocator(), request.transcript);
     const result = try agent_tools.executeToolCall(&tool_ctx, call);
     // Write-context state may have changed inside the tool (e.g. terminal_select).
     request.write_context_surface_id = tool_ctx.write_context_surface_id;
@@ -1965,8 +2136,12 @@ const AgentTestEnv = struct {
     store: ai_loop_store.Store,
     session: *Session,
     request: *ChatRequest,
+    saved_settings: ai_chat_types.AgentSettings,
 
     fn init(self: *AgentTestEnv, a: std.mem.Allocator) !void {
+        self.saved_settings = ai_chat.currentAgentSettings();
+        // Nobody is there to approve a command.
+        ai_chat.configureAgent(.{ .permission = .full });
         self.tmp = std.testing.tmpDir(.{});
         const dir_path = try self.tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
         defer a.free(dir_path);
@@ -1983,6 +2158,7 @@ const AgentTestEnv = struct {
     }
 
     fn deinit(self: *AgentTestEnv, a: std.mem.Allocator) void {
+        ai_chat.configureAgent(self.saved_settings);
         self.request.deinit();
         self.session.deinit();
         ai_loop_store.clearActive();
@@ -2104,6 +2280,168 @@ test "agent loop shortens older tool output when the model cannot read it all" {
     defer stopped.deinit(a);
     try std.testing.expectStringStartsWith(stopped.content, "> **WispTerm:** ");
     try std.testing.expect(std.mem.indexOf(u8, stopped.content, "69441 tokens") != null);
+}
+
+test "agent loop compares unchecked work also without a tool call, and says when it could not" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    ai_chat.configureAgent(.{ .permission = .full, .install_check = true });
+    const software = &env.session.software;
+    try software.note(a, .{ .kind = .ssh, .surface_id = "gone" });
+    // Counts how often the terminals are looked up, which every comparison does.
+    const Looks = struct {
+        count: usize = 0,
+        fn collect(ctx: *anyopaque, _: std.mem.Allocator) anyerror!ai_chat_types.ToolSnapshot {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.count += 1;
+            return error.NoTerminals;
+        }
+    };
+    var looks = Looks{};
+    var host: ai_chat_types.ToolHost = undefined;
+    host.ctx = &looks;
+    host.collectSnapshot = Looks.collect;
+    env.request.tool_host = host;
+
+    // Nothing that could change software ran: nothing to say.
+    var stub = AgentStubModel{ .steps = &.{.{ .content = "Hello." }} };
+    const plain = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer plain.deinit(a);
+    try std.testing.expectEqualStrings("Hello.", plain.content);
+    // Neither after a tool call: ordinary work is not compared, so the closed
+    // terminal does not matter.
+    stub = AgentStubModel{ .steps = &.{ .{ .tool = "no_such_tool" }, .{ .content = "Done." } } };
+    const worked = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer worked.deinit(a);
+    try std.testing.expectEqualStrings("Done.", worked.content);
+    try std.testing.expectEqual(@as(usize, 0), looks.count);
+
+    // The terminal cannot be compared; the user reads that once.
+    software.expectChange();
+    stub = AgentStubModel{ .steps = &.{.{ .content = "Installed." }} };
+    const marked = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer marked.deinit(a);
+    try std.testing.expectStringStartsWith(marked.content, "Installed.\n\n> **WispTerm:** ");
+    try std.testing.expect(looks.count > 0);
+    stub = AgentStubModel{ .steps = &.{.{ .content = "Anything else?" }} };
+    const again = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer again.deinit(a);
+    try std.testing.expectEqualStrings("Anything else?", again.content);
+    try std.testing.expect(software.unchecked);
+
+    // Switched off, nothing is looked for.
+    software.expectChange();
+    ai_chat.configureAgent(.{ .permission = .full });
+    stub = AgentStubModel{ .steps = &.{.{ .content = "Installed." }} };
+    const off = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer off.deinit(a);
+    try std.testing.expectEqualStrings("Installed.", off.content);
+    ai_chat.configureAgent(.{ .permission = .full, .install_check = true });
+
+    // A follow-up will look again, so a reply before it needs no note.
+    software.expectChange();
+    _ = try env.store.registerContinuation(60_000, "check", .{ .session_id = "session-abc", .model = "m", .title = "t" }, 0);
+    stub = AgentStubModel{ .steps = &.{.{ .content = "Still downloading." }} };
+    const waiting = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer waiting.deinit(a);
+    try std.testing.expectEqualStrings("Still downloading.", waiting.content);
+}
+
+test "a new default is asked about once, and the answer decides" {
+    const a = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(a);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Asked = struct {
+        answer: ai_chat_types.AskResult,
+        count: usize = 0,
+        fn ask(ctx: *anyopaque, question: []const u8, _: []const ai_chat_types.QuestionOption) ai_chat_types.AskResult {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.count += 1;
+            std.debug.assert(std.mem.indexOf(u8, question, "/new/flow") != null);
+            return self.answer;
+        }
+        fn approve(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) bool {
+            return true;
+        }
+        fn cancelled(_: *anyopaque) bool {
+            return false;
+        }
+    };
+    const sweep = existing_copies.Sweep{ .finished = true, .new_programs = 1, .harms = &.{.{ .kind = .default, .what = "flow", .now = "/new/flow", .before = "/old/flow" }} };
+    for ([_]struct { answer: ai_chat_types.AskResult, left: usize, said: []const u8 }{
+        .{ .answer = .{ .option_index = 1 }, .left = 0, .said = "" },
+        .{ .answer = .{ .option_index = 0 }, .left = 1, .said = "Start what I had before." },
+        .{ .answer = .{ .custom = "别动我原来的环境" }, .left = 1, .said = "别动我原来的环境" },
+    }) |case| {
+        var asked = Asked{ .answer = case.answer };
+        const ctx = ai_chat_types.ToolContext{ .allocator = a, .ctx = &asked, .tool_host = null, .tool_snapshot = null, .settings = .{}, .approve = Asked.approve, .cancelled = Asked.cancelled, .ask = Asked.ask };
+        var software = software_state.State{};
+        defer software.deinit(a);
+        const first = try decideChanges(&ctx, arena, a, &software, sweep);
+        try std.testing.expectEqual(case.left, first.harms.len);
+        try std.testing.expectEqualStrings(case.said, first.answer);
+        const second = try decideChanges(&ctx, arena, a, &software, sweep);
+        try std.testing.expectEqual(case.left, second.harms.len);
+        try std.testing.expectEqual(@as(usize, 1), asked.count);
+        // Undone: nothing is left to say.
+        const undone = try decideChanges(&ctx, arena, a, &software, .{ .finished = true, .new_programs = 1 });
+        try std.testing.expectEqual(@as(usize, 0), undone.harms.len + undone.answer.len);
+    }
+}
+
+const USAGE_REPLY = "Done.\n```bash\nconda activate st13\nsamtools --version\n```";
+/// An install that the stub agent "runs"; the tool itself fails without a host.
+const USAGE_INSTALL = AgentStep{ .tool = "ssh_session_exec", .arguments = "{\"surface_id\":\"s\",\"command\":\"conda create -y -n st13 samtools=1.3\"}" };
+
+test "agent loop sends a reply with untested usage back twice, then marks it" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    env.request.usage_check = true;
+
+    var stub = AgentStubModel{ .steps = &.{ USAGE_INSTALL, .{ .content = USAGE_REPLY }, .{ .content = USAGE_REPLY }, .{ .content = USAGE_REPLY } } };
+    const result = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer result.deinit(a);
+
+    try std.testing.expectEqual(@as(usize, 4), stub.at);
+    try std.testing.expectStringStartsWith(result.content, USAGE_REPLY ++ "\n\n> **WispTerm:**");
+    try std.testing.expect(std.mem.endsWith(u8, result.content, "\n> - `samtools --version`"));
+}
+
+test "agent loop accepts a corrected reply, and leaves replies alone when it is off" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+
+    env.request.usage_check = true;
+    var stub = AgentStubModel{ .steps = &.{ USAGE_INSTALL, .{ .content = USAGE_REPLY }, .{ .content = "Installed, but I could not make it usable." } } };
+    const corrected = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer corrected.deinit(a);
+    try std.testing.expectEqualStrings("Installed, but I could not make it usable.", corrected.content);
+
+    env.request.usage_check = false;
+    stub = AgentStubModel{ .steps = &.{ USAGE_INSTALL, .{ .content = USAGE_REPLY } } };
+    const untouched = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer untouched.deinit(a);
+    try std.testing.expectEqualStrings(USAGE_REPLY, untouched.content);
+}
+
+test "usage_check is offered only when it is on" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    for ([_]bool{ false, true }) |on| {
+        env.request.usage_check = on;
+        const json = try buildRequestJsonForMessages(a, env.request, env.request.messages, true);
+        defer a.free(json);
+        try std.testing.expectEqual(on, std.mem.indexOf(u8, json, "\"name\":\"usage_check\"") != null);
+    }
 }
 
 test "tool calls of a finished turn are sent with the next request but not persisted" {

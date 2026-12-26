@@ -441,6 +441,13 @@ test {
     _ = @import("assistant/conversation/tool_replay.zig");
     _ = @import("assistant/conversation/unusable_reply.zig");
     _ = @import("assistant/conversation/webread_summary.zig");
+    _ = @import("assistant/conversation/usage_review.zig");
+    _ = @import("agent_tools/usage_check.zig");
+    _ = @import("agent_tools/shell_text.zig");
+    _ = @import("agent_tools/install_guard.zig");
+    _ = @import("agent_tools/existing_copies.zig");
+    _ = @import("agent_tools/login_shell.zig");
+    _ = @import("agent_tools/software_state.zig");
     _ = @import("assistant/conversation/followup_promise.zig");
     _ = @import("assistant/conversation/composer.zig");
     _ = @import("composer_detail_wrap.zig");

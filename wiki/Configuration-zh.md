@@ -87,6 +87,8 @@ feishu-app-secret = your-app-secret
 | `ai-agent-permission` | `ask` | Agent 工具权限模式：`ask`、`auto` 或 `full` |
 | `ai-agent-command-timeout-ms` | `60000` | Agent shell/SSH 命令超时时间 |
 | `ai-agent-output-limit` | `16384` | 单次工具结果最多返回的字节数 |
+| `ai-agent-usage-check` | `false` | 实验功能：回答前先在全新登录终端里试跑要告诉你的用法 |
+| `ai-agent-install-check` | `false` | AI 要降级、移除或替换你原有的软件，或换掉平时用的默认程序时，先问你，`full` 权限下也一样 |
 | `ai-agent-working-dir` | *(无)* | Agent 本地命令默认工作目录。空值表示不设置 |
 | `copilot-hint` | `true` | 显示右边缘 Copilot 召出握柄和一次性微闪提示。设为 `false` 可隐藏该发现入口 |
 | `remote-enabled` | `false` | 为本实例启动共享出站 RemoteClient —— 见 [[远程访问|Remote-Access-zh]] |

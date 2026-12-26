@@ -37,6 +37,7 @@ const first_party_tools = @import("../../tools/first_party.zig");
 const terminal_lease = @import("../../agent/terminal_lease.zig");
 const session_identity = @import("identity.zig");
 const tool_replay = @import("tool_replay.zig");
+const usage_review = @import("usage_review.zig");
 const prompt_queue = @import("prompt_queue.zig");
 const session_queue = @import("session_queue.zig");
 const session_effort = @import("session_effort.zig");
@@ -242,6 +243,9 @@ pub const ChatRequest = struct {
     agent_enabled: bool,
     agent_instance_id: terminal_lease.AgentId = 0,
     memory_enabled: bool = false,
+    usage_check: bool = false,
+    /// The turn so far, borrowed while a tool runs.
+    transcript: []const RequestMessage = &.{},
     dynamic_tools: []const ai_chat_protocol.DynamicToolSpec = &.{},
     dynamic_binary_tools: []const ai_chat_types.DynamicBinaryTool = &.{},
     mcp_tool_specs: []const ai_chat_protocol.McpToolSpec = &.{},
@@ -294,6 +298,7 @@ pub const ChatRequest = struct {
             .stream = self.stream,
             .max_tokens = self.max_tokens,
             .memory_enabled = self.memory_enabled,
+            .usage_check_enabled = self.usage_check,
             .dynamic_tools = self.dynamic_tools,
             .mcp_tools = self.mcp_tool_specs,
             .disabled_first_party_tools = self.disabled_first_party_tools,
@@ -1189,6 +1194,10 @@ pub const Session = struct {
     question_mutex: app_io.Mutex = .{},
     question_cond: app_io.Condition = .{},
     question_pending: bool = false,
+    /// Notes about the software the user had; used by the worker thread.
+    software: @import("../../agent_tools/software_state.zig").State = .{},
+    /// Total time questions waited for the user; written by the worker thread.
+    question_wait_ms: i64 = 0,
     question_resolved: bool = false,
     /// Set when the wait was broken by a stop/close rather than a real answer.
     question_cancelled: bool = false,
@@ -1496,6 +1505,7 @@ pub const Session = struct {
         if (self.distill_candidate) |*candidate| candidate.deinit(self.allocator);
         self.freeQuestionPayloadLocked();
         self.freeQuestionAnswerLocked();
+        self.software.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -2520,6 +2530,8 @@ pub const Session = struct {
         self.question_mutex.unlock();
 
         self.setStatus("Waiting for your answer");
+        const asked_ms = app_io.milliTimestamp();
+        defer self.question_wait_ms += @max(@as(i64, 0), app_io.milliTimestamp() - asked_ms);
 
         self.question_mutex.lock();
         defer self.question_mutex.unlock();
@@ -4194,7 +4206,7 @@ pub const Session = struct {
         errdefer if (model_owned) self.allocator.free(model_name);
         const working_dir = self.effectiveWorkingDirLocked() orelse "";
         const base_prompt = try composeSystemPromptWithMemory(self.allocator, self.systemPrompt(), settings.memory_enabled, working_dir);
-        const system_prompt = appendToolCatalogDigest(self.allocator, base_prompt);
+        const system_prompt = appendUsageClause(self.allocator, appendToolCatalogDigest(self.allocator, base_prompt), agent_enabled and settings.usage_check);
         var system_prompt_owned = true;
         errdefer if (system_prompt_owned) self.allocator.free(system_prompt);
         const reasoning_effort = try self.allocator.dupe(u8, self.reasoningEffort());
@@ -4248,6 +4260,7 @@ pub const Session = struct {
             .agent_enabled = agent_enabled,
             .agent_instance_id = self.agentInstanceId(),
             .memory_enabled = settings.memory_enabled,
+            .usage_check = agent_enabled and settings.usage_check,
             .dynamic_tools = dynamic_tools,
             .dynamic_binary_tools = dynamic_binary_tools,
             .mcp_tool_specs = mcp_tool_specs,
@@ -4507,6 +4520,14 @@ fn composeToolCatalogDigest(allocator: std.mem.Allocator) ?[]u8 {
         if (mcp_part != null and skills_part != null) "\n" else "",
         if (skills_part) |p| p else "",
     }) catch null;
+}
+
+/// Takes ownership of `prompt`. Out of memory leaves it as it was.
+fn appendUsageClause(allocator: std.mem.Allocator, prompt: []u8, enabled: bool) []u8 {
+    if (!enabled) return prompt;
+    const text = std.mem.concat(allocator, u8, &.{ prompt, usage_review.PROMPT_CLAUSE }) catch return prompt;
+    allocator.free(prompt);
+    return text;
 }
 
 /// Returns base prompt, or base + memory index block when memory is enabled.
@@ -7857,6 +7878,25 @@ test "askUser blocks until an option is selected, then clears the question" {
     try std.testing.expect(runner.result == .option_index);
     try std.testing.expectEqual(@as(usize, 1), runner.result.option_index);
     try std.testing.expect(session.questionView() == null); // cleared on resolve
+}
+
+test "a question leaves what is known about the user's software" {
+    const a = std.testing.allocator;
+    var session = try Session.init(a, "chat", "https://api.example.com", "key", "m1", "sys", "false", "", "false", "false");
+    defer session.deinit();
+    try session.software.note(a, .{ .kind = .ssh, .surface_id = "1" });
+    try session.software.refuse(a, "nextflow");
+    session.software.expectChange();
+
+    var runner = AskRunner{ .session = session, .question = "Pick one", .options = &.{ .{ .label = "A" }, .{ .label = "B" } } };
+    var thread = try std.Thread.spawn(.{}, AskRunner.run, .{&runner});
+    waitForQuestion(session);
+    try std.testing.expect(session.resolveQuestionOption(0));
+    thread.join();
+
+    try std.testing.expect(session.software.isNoted(.{ .kind = .ssh, .surface_id = "1" }));
+    try std.testing.expect(session.software.isRefused("nextflow"));
+    try std.testing.expect(session.software.unchecked);
 }
 
 test "askUser returns a free-text custom answer" {

@@ -158,6 +158,8 @@ ai_agent_output_limit: u32,
 ai_agent_working_dir: []const u8,
 ai_subagent_profile: []const u8,
 jina_api_key: []const u8,
+ai_agent_usage_check: bool,
+ai_agent_install_check: bool,
 ai_memory_enabled: bool,
 ai_distill_suggest: bool,
 console_host_preference: console_host_policy.Preference,
@@ -366,6 +368,8 @@ pub fn init(allocator: std.mem.Allocator, cfg: Config) !App {
         .ai_agent_working_dir = ai_agent_working_dir,
         .ai_subagent_profile = ai_subagent_profile,
         .jina_api_key = jina_api_key,
+        .ai_agent_usage_check = cfg.@"ai-agent-usage-check",
+        .ai_agent_install_check = cfg.@"ai-agent-install-check",
         .ai_memory_enabled = cfg.@"ai-memory-enabled",
         .ai_distill_suggest = cfg.@"ai-distill-suggest",
         .console_host_preference = cfg.@"windows-conpty",
@@ -873,6 +877,8 @@ pub fn updateConfig(self: *App, cfg: *const Config) void {
     self.replaceStr(&self.ai_agent_working_dir, cfg.@"ai-agent-working-dir");
     self.replaceStr(&self.ai_subagent_profile, cfg.@"ai-subagent-profile");
     self.replaceStr(&self.jina_api_key, cfg.@"jina-api-key");
+    self.ai_agent_usage_check = cfg.@"ai-agent-usage-check";
+    self.ai_agent_install_check = cfg.@"ai-agent-install-check";
     self.ai_memory_enabled = cfg.@"ai-memory-enabled";
     self.ai_distill_suggest = cfg.@"ai-distill-suggest";
     self.console_host_preference = cfg.@"windows-conpty";

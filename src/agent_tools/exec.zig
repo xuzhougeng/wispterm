@@ -10,6 +10,9 @@ const terminal_lease = @import("../agent/terminal_lease.zig");
 const platform_process = @import("../platform/process.zig");
 const process_runner = @import("../process_runner.zig");
 const terminal_tools = @import("terminal.zig");
+const install_guard = @import("install_guard.zig");
+const existing_copies = @import("existing_copies.zig");
+const software_state = @import("software_state.zig");
 const tool_access = @import("access.zig");
 const tool_output = @import("output.zig");
 
@@ -52,17 +55,24 @@ pub fn accessGate(ctx: *const ToolContext, command: []const u8, cwd: ?[]const u8
 }
 
 pub fn localCommandExec(ctx: *const ToolContext, command: []const u8, cwd: ?[]const u8, timeout_ms: u32) ![]u8 {
+    return localCommandExecShown(ctx, command, command, cwd, timeout_ms);
+}
+
+/// Runs `command`, but judges and shows `shown`: the part of a generated
+/// wrapper that the user has to decide about.
+pub fn localCommandExecShown(ctx: *const ToolContext, shown: []const u8, command: []const u8, cwd: ?[]const u8, timeout_ms: u32) ![]u8 {
     if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
     const effective_cwd = cwd orelse ctx.settings.working_dir;
-    const gate = accessGate(ctx, command, effective_cwd);
+    const gate = accessGate(ctx, shown, effective_cwd);
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
         const bl_reason = if (gate.blacklisted) tool_access.allocBlacklistReason(ctx.allocator, gate.matched) else null;
         defer if (bl_reason) |r| ctx.allocator.free(r);
         const reason = bl_reason orelse if (gate.dangerous) DANGEROUS_COMMAND_APPROVAL_REASON else platform_process.localCommandApprovalLabel();
-        if (!ctx.requestApproval(platform_process.localCommandToolName(), command, reason)) {
-            return tool_output.deniedResult(ctx.allocator, command, platform_process.localCommandDeniedReason());
+        if (!ctx.requestApproval(platform_process.localCommandToolName(), shown, reason)) {
+            return tool_output.deniedResult(ctx.allocator, shown, platform_process.localCommandDeniedReason());
         }
     }
+    if (try beforeChange(ctx, .{ .local = effective_cwd }, shown)) |message| return message;
     const result = runShellCommand(ctx.allocator, command, effective_cwd, ctx.settings.output_limit, timeout_ms, ctx) catch |err| {
         return ctx.allocator.print("{s} failed: {}", .{ platform_process.localCommandFailureLabel(), err });
     };
@@ -393,10 +403,46 @@ pub fn terminalReplExec(ctx: *ToolContext, surface_id: []const u8, repl_name: []
         return sendControlKey(ctx, host, surface, std.mem.trim(u8, code, " \t\r\n"), byte);
     }
 
+    // Plain text typed at a shell prompt is a command like any other.
+    if (repl == .plain and (surface.is_ssh or surface.is_wsl)) {
+        const wait = try needsDryRun(ctx, code) or needsNote(ctx, .{ .kind = if (surface.is_ssh) .ssh else .wsl, .surface_id = surface.id }, code) != null;
+        if (try waitForShellPrompt(ctx, host, surface, wait)) {
+            const kind: UnixSessionKind = if (surface.is_ssh) .ssh else .wsl;
+            if (try beforeChange(ctx, .{ .unix = .{ .ctx = ctx, .kind = kind, .surface_id = surface.id } }, code)) |message| return message;
+        } else if (try needsDryRun(ctx, code)) return install_guard.allocNoPrompt(ctx.allocator);
+    }
+
     return switch (repl) {
         .r, .python, .plain => lineReplEvalTool(ctx, host, surface, repl, code, timeout_ms),
         .codex, .claude_code, .pi => plainReplInputTool(ctx, host, surface, repl, code, timeout_ms),
     };
+}
+
+/// After <ctrl-c> the prompt takes a moment to come back. A command that has to
+/// be looked at first waits for it.
+const PROMPT_WAIT_MS = 5_000;
+
+fn waitForShellPrompt(ctx: *const ToolContext, host: ToolHost, surface: ToolSurface, waits: bool) !bool {
+    const deadline = app_io.milliTimestamp() + PROMPT_WAIT_MS;
+    while (!try atShellPrompt(ctx, host, surface)) {
+        if (!waits or ctx.isCancelled() or app_io.milliTimestamp() >= deadline) return false;
+        app_io.sleep(100 * std.time.ns_per_ms);
+    }
+    return true;
+}
+
+fn needsDryRun(ctx: *const ToolContext, command: []const u8) !bool {
+    if (!ctx.settings.install_check) return false;
+    var arena_state = std.heap.ArenaAllocator.init(ctx.allocator);
+    defer arena_state.deinit();
+    return (try install_guard.findSteps(arena_state.allocator(), command, ctx.created_envs)).len > 0;
+}
+
+fn atShellPrompt(ctx: *const ToolContext, host: ToolHost, surface: ToolSurface) !bool {
+    const text = host.surfaceSnapshot(host.ctx, ctx.allocator, surface.id, surface.ptr) catch return false;
+    defer ctx.allocator.free(text);
+    const line = std.mem.trimEnd(u8, extractPromptLine(text), " \t\r");
+    return line.len > 0 and std.mem.indexOfScalar(u8, "$#%", line[line.len - 1]) != null;
 }
 
 fn allocPromptOptionsHint(allocator: std.mem.Allocator, options: []const agent_prompt_answer.Option, screen: []const u8) ![]u8 {
@@ -885,8 +931,156 @@ fn agentCommandStillRunning(snapshot: []const u8) bool {
 }
 
 fn unixSessionExecTool(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []const u8, command: []const u8, timeout_ms: u32) ![]u8 {
+    return unixSessionExecShown(ctx, kind, surface_id, command, command, timeout_ms);
+}
+
+/// Where a command runs, for the trial run before an install.
+const InstallHost = union(enum) {
+    local: ?[]const u8,
+    unix: struct { ctx: *ToolContext, kind: UnixSessionKind, surface_id: []const u8 },
+};
+
+fn beforeChange(ctx: *const ToolContext, host: InstallHost, command: []const u8) !?[]u8 {
+    if (try installObjection(ctx, host, command)) |message| return message;
+    return noteSoftware(ctx, host, command);
+}
+
+/// Notes what the user has before the first command that may change it (see
+/// existing_copies.zig). Returns a tool result only when the terminal hangs.
+fn noteSoftware(ctx: *const ToolContext, host: InstallHost, command: []const u8) !?[]u8 {
+    const place: software_state.Host = switch (host) {
+        .local => .{ .kind = .local },
+        .unix => |unix| .{ .kind = if (unix.kind == .ssh) .ssh else .wsl, .surface_id = unix.surface_id },
+    };
+    const conversation = needsNote(ctx, place, command) orelse {
+        if (ctx.software) |state| if (state.isNoted(place) and existing_copies.mayChange(command)) state.expectChange();
+        return null;
+    };
+    ctx.emitProgress("noting the software you already have");
+    const note = try existing_copies.allocNoteCommand(ctx.allocator, conversation);
+    defer ctx.allocator.free(note);
+    switch (host) {
+        .local => |cwd| {
+            const result = runShellCommand(ctx.allocator, note, cwd, 4096, existing_copies.NOTE_TIMEOUT_MS, ctx) catch return null;
+            defer ctx.allocator.free(result.stdout);
+            defer ctx.allocator.free(result.stderr);
+            if (existing_copies.wasNoted(result.stdout)) {
+                try ctx.software.?.note(ctx.allocator, place);
+                ctx.software.?.expectChange();
+            }
+        },
+        .unix => |unix| {
+            const text = try unixSessionRun(unix.ctx, unix.kind, unix.surface_id, note, existing_copies.NOTE_TIMEOUT_MS);
+            defer ctx.allocator.free(text);
+            if (std.mem.indexOf(u8, text, STILL_RUNNING) != null) return try ctx.allocator.dupe(u8, install_guard.NOT_RUN ++
+                "WispTerm is still listing the installed software in this terminal. Interrupt it with terminal_repl_exec repl=plain code=<ctrl-c>, then run the command again.");
+            // The command itself would be refused for the same reason.
+            if (std.mem.startsWith(u8, text, BUSY_PREFIX)) return try ctx.allocator.dupe(u8, text);
+            if (existing_copies.wasNoted(text)) {
+                try ctx.software.?.note(ctx.allocator, place);
+                ctx.software.?.expectChange();
+            } else std.log.scoped(.usage_check).info("the software was not noted before: {s}", .{command});
+        },
+    }
+    return if (ctx.isCancelled()) try ctx.allocator.dupe(u8, "Canceled.") else null;
+}
+
+/// The conversation when the software has to be noted before `command`.
+fn needsNote(ctx: *const ToolContext, place: software_state.Host, command: []const u8) ?[]const u8 {
+    if (!ctx.settings.install_check) return null;
+    if (place.kind == .local and builtin.os.tag == .windows) return null;
+    const state = ctx.software orelse return null;
+    const conversation = (ctx.schedule_context orelse return null).session_id;
+    return if (state.isNoted(place) or !existing_copies.mayChange(command)) null else conversation;
+}
+
+/// Compares every machine this conversation worked on with the notes from
+/// before the work (see existing_copies.zig). `words` are names it is about. A
+/// terminal that is busy or gone is left out. The result lives in `arena`.
+pub fn sweepSoftware(ctx: *ToolContext, arena: std.mem.Allocator, words: []const []const u8) !existing_copies.Sweep {
+    var total = existing_copies.Sweep{ .missed = true };
+    const state = ctx.software orelse return total;
+    const conversation = (ctx.schedule_context orelse return total).session_id;
+    var harms: std.ArrayListUnmanaged(@import("../assistant/conversation/usage_review.zig").Harm) = .empty;
+    var compared: usize = 0;
+    for (state.hosts.items) |place| {
+        if (ctx.isCancelled()) break;
+        ctx.emitProgress("checking the software you already had");
+        const nonce = app_io.milliTimestamp();
+        const command = try existing_copies.allocSweepCommand(arena, nonce, conversation, words);
+        const raw: []const u8 = switch (place.kind) {
+            .local => blk: {
+                const result = runShellCommand(ctx.allocator, command, null, 64 * 1024, existing_copies.SWEEP_TIMEOUT_MS, ctx) catch continue;
+                defer ctx.allocator.free(result.stdout);
+                defer ctx.allocator.free(result.stderr);
+                break :blk try arena.dupe(u8, result.stdout);
+            },
+            .ssh, .wsl => blk: {
+                const text = try unixSessionRun(ctx, if (place.kind == .ssh) .ssh else .wsl, place.surface_id, command, existing_copies.SWEEP_TIMEOUT_MS);
+                defer ctx.allocator.free(text);
+                break :blk try arena.dupe(u8, text);
+            },
+        };
+        const found = try existing_copies.readReport(arena, nonce, raw);
+        std.log.scoped(.usage_check).info("sweep: finished={} new={d} changes={d}", .{ found.finished, found.new_programs, found.harms.len });
+        if (!found.finished) continue;
+        compared += 1;
+        total.finished = true;
+        total.new_programs += found.new_programs;
+        total.partial = total.partial or found.partial;
+        try harms.appendSlice(arena, found.harms);
+    }
+    total.harms = harms.items;
+    total.missed = compared < state.hosts.items.len;
+    return total;
+}
+
+/// Asks the user when an install would change software they already have (see
+/// install_guard.zig). Returns the tool result when the command must not run.
+fn installObjection(ctx: *const ToolContext, host: InstallHost, command: []const u8) !?[]u8 {
+    if (!ctx.settings.install_check) return null;
+    if (host == .local and builtin.os.tag == .windows) return null;
+    var arena_state = std.heap.ArenaAllocator.init(ctx.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (try install_guard.findSteps(arena, command, ctx.created_envs)) |step| {
+        ctx.emitProgress("checking what this install would change");
+        const nonce = app_io.milliTimestamp();
+        const probe = try install_guard.allocProbe(arena, nonce, step);
+        const raw: []const u8 = switch (host) {
+            .local => |cwd| blk: {
+                const result = runShellCommand(ctx.allocator, probe, cwd, 64 * 1024, install_guard.PROBE_TIMEOUT_MS, ctx) catch return null;
+                defer ctx.allocator.free(result.stdout);
+                defer ctx.allocator.free(result.stderr);
+                break :blk try arena.dupe(u8, result.stdout);
+            },
+            .unix => |unix| blk: {
+                const text = try unixSessionRun(unix.ctx, unix.kind, unix.surface_id, probe, install_guard.PROBE_TIMEOUT_MS);
+                defer ctx.allocator.free(text);
+                break :blk try arena.dupe(u8, text);
+            },
+        };
+        if (ctx.isCancelled()) return try ctx.allocator.dupe(u8, "Canceled.");
+        const plan = try install_guard.parsePlan(arena, nonce, raw, step, ctx.created_envs);
+        if (!plan.finished) {
+            if (std.mem.indexOf(u8, raw, STILL_RUNNING) != null) return try install_guard.allocStuck(ctx.allocator);
+            // The terminal refused the trial run; it refuses the command too.
+            return null;
+        }
+        std.log.scoped(.install_guard).info("{s}: {d} to confirm, {d} updates, whole={}, slow={}", .{ step.command, plan.changes.len, plan.updates, plan.whole, plan.slow });
+        if (!plan.needsConsent()) continue;
+        const question = try install_guard.allocQuestion(arena, step.command, plan);
+        const choices = install_guard.questionOptions();
+        const answer = ctx.askUser(question, &choices);
+        if (!install_guard.agreed(answer)) return try install_guard.allocRefusal(ctx.allocator, plan, answer);
+    }
+    return null;
+}
+
+/// Types `command`, but judges and shows `shown` (see localCommandExecShown).
+pub fn unixSessionExecShown(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []const u8, shown: []const u8, command: []const u8, timeout_ms: u32) ![]u8 {
     if (ctx.isCancelled()) return ctx.allocator.dupe(u8, "Canceled.");
-    const gate = accessGate(ctx, command, null);
+    const gate = accessGate(ctx, shown, null);
     if (tool_access.approvalRequired(ctx.settings.permission, gate)) {
         var reason_buf: [64]u8 = undefined;
         const bl_reason = if (gate.blacklisted) tool_access.allocBlacklistReason(ctx.allocator, gate.matched) else null;
@@ -895,10 +1089,16 @@ fn unixSessionExecTool(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []c
             DANGEROUS_COMMAND_APPROVAL_REASON
         else
             std.mem.print(&reason_buf, "Type command into opened {s} terminal", .{kind.label()}) catch "Type command into terminal";
-        if (!ctx.requestApproval(kind.toolName(), command, reason)) {
-            return tool_output.deniedResult(ctx.allocator, command, if (kind == .ssh) "operator rejected SSH PTY command" else "operator rejected WSL PTY command");
+        if (!ctx.requestApproval(kind.toolName(), shown, reason)) {
+            return tool_output.deniedResult(ctx.allocator, shown, if (kind == .ssh) "operator rejected SSH PTY command" else "operator rejected WSL PTY command");
         }
     }
+    if (try beforeChange(ctx, .{ .unix = .{ .ctx = ctx, .kind = kind, .surface_id = surface_id } }, shown)) |message| return message;
+    return unixSessionRun(ctx, kind, surface_id, command, timeout_ms);
+}
+
+/// Types a command that has already been approved.
+fn unixSessionRun(ctx: *ToolContext, kind: UnixSessionKind, surface_id: []const u8, command: []const u8, timeout_ms: u32) ![]u8 {
     const snapshot = terminal_tools.collectToolSnapshot(ctx) catch return ctx.allocator.dupe(u8, "No terminal snapshot host is available.");
     defer snapshot.deinit(ctx.allocator);
     const host = ctx.tool_host orelse return ctx.allocator.dupe(u8, "No terminal tool host is available.");
@@ -961,21 +1161,26 @@ fn allocUnixSessionCommand(allocator: std.mem.Allocator, nonce: i64, command: []
     );
 }
 
+/// First words of the result when the terminal took no command.
+/// Says first that nothing ran: models took the rest for the state of the
+/// command they had just sent.
+pub const BUSY_PREFIX = "NOT RUN: your command was not typed. A previous command";
+
 /// Timeout result for a sentinel command that never reported completion. Frames
 /// it as "still running, do not re-issue" with recovery hints, so the model
 /// waits/re-checks instead of re-running the command (which duplicates side
 /// effects, e.g. a second git clone).
 fn allocStillRunningBusyGuard(allocator: std.mem.Allocator, label: []const u8) ![]u8 {
-    // Says first that nothing ran: models took the rest for the state of the
-    // command they had just sent.
-    return allocator.print("NOT RUN: your command was not typed. A previous command is still running in this {s} terminal. Do not start another command. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt it first with terminal_repl_exec repl=plain code=<ctrl-c>.", .{label});
+    return allocator.print(BUSY_PREFIX ++ " is still running in this {s} terminal. Do not start another command. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt it first with terminal_repl_exec repl=plain code=<ctrl-c>.", .{label});
 }
+
+const STILL_RUNNING = " command has not returned after ";
 
 fn allocStillRunningTimeout(allocator: std.mem.Allocator, label: []const u8, elapsed_s: i64, snapshot: ?[]const u8) ![]u8 {
     if (snapshot) |text| {
-        return allocator.print("The {s} command has not returned after {d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.\nLatest snapshot:\n{s}", .{ label, elapsed_s, text });
+        return allocator.print("The {s}" ++ STILL_RUNNING ++ "{d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.\nLatest snapshot:\n{s}", .{ label, elapsed_s, text });
     }
-    return allocator.print("The {s} command has not returned after {d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.", .{ label, elapsed_s });
+    return allocator.print("The {s}" ++ STILL_RUNNING ++ "{d}s; it is most likely still running. Do NOT re-issue it. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt with terminal_repl_exec repl=plain code=<ctrl-c>.", .{ label, elapsed_s });
 }
 
 fn waitForSentinelResult(
@@ -1716,6 +1921,48 @@ test "accessGate with no rules degrades to dangerous-only behavior" {
     };
     try std.testing.expect(!accessGate(&ctx, "cat foo.txt", null).force);
     try std.testing.expect(accessGate(&ctx, "rm foo.txt", null).force); // dangerous still forces
+}
+
+test "an install typed right after <ctrl-c> waits for the prompt, and is not typed without one" {
+    const allocator = std.testing.allocator;
+    var dummy: u8 = 0;
+    const Case = struct { busy_until: usize, on: bool = true, code: []const u8 = "conda install -y mafft=7.505", prompt: bool, needs: bool };
+    for ([_]Case{
+        .{ .busy_until = 3, .prompt = true, .needs = true },
+        .{ .busy_until = 1_000_000, .prompt = false, .needs = true },
+        // Nothing to look at first: no waiting.
+        .{ .busy_until = 3, .code = "ls", .prompt = false, .needs = false },
+        .{ .busy_until = 3, .on = false, .prompt = false, .needs = false },
+    }) |case| {
+        var host_ctx = ReplWaitTestHost.Ctx{ .busy_until = case.busy_until, .settled_text = "^C\n(base) me@host:~$ " };
+        const ctx = ToolContext{
+            .allocator = allocator,
+            .ctx = &dummy,
+            .tool_host = ReplWaitTestHost.host(&host_ctx),
+            .tool_snapshot = null,
+            .settings = .{ .install_check = case.on },
+            .approve = fakeApprove,
+            .cancelled = fakeCancelled,
+        };
+        const surface = ToolSurface{
+            .id = @constCast("s"),
+            .title = @constCast("CPU"),
+            .cwd = @constCast("/"),
+            .snapshot = @constCast(""),
+            .tab_index = 0,
+            .focused = true,
+            .is_ssh = true,
+            .is_wsl = false,
+            .agent_app = .none,
+            .agent_state = .none,
+            .agent_confidence = 0,
+            .ptr = @ptrCast(&host_ctx),
+        };
+        const needs = try needsDryRun(&ctx, case.code);
+        try std.testing.expectEqual(case.needs, needs);
+        try std.testing.expectEqual(case.prompt, try waitForShellPrompt(&ctx, ReplWaitTestHost.host(&host_ctx), surface, needs));
+        if (!case.needs) try std.testing.expectEqual(@as(usize, 1), host_ctx.snap_calls);
+    }
 }
 
 test "Claude Code REPL input settles off the live surface snapshot, not the worker-empty collectSnapshot" {

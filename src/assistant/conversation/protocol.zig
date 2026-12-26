@@ -371,6 +371,7 @@ pub const RequestParams = struct {
     stream: bool,
     max_tokens: u32 = 8192,
     memory_enabled: bool = false,
+    usage_check_enabled: bool = false,
     toolset: Toolset = .full,
     dynamic_tools: []const DynamicToolSpec = &.{},
     mcp_tools: []const McpToolSpec = &.{},
@@ -607,7 +608,7 @@ fn buildChatCompletionsRequestJsonForMessages(
         try out.appendSlice(allocator, ",\"stream_options\":{\"include_usage\":true}");
     }
     if (include_tools) {
-        try appendToolSchemas(allocator, &out, .{ .include_memory = params.memory_enabled, .toolset = params.toolset, .dynamic_tools = params.dynamic_tools, .mcp_tools = params.mcp_tools, .disabled_first_party_tools = params.disabled_first_party_tools });
+        try appendToolSchemas(allocator, &out, .{ .include_memory = params.memory_enabled, .include_usage_check = params.usage_check_enabled, .toolset = params.toolset, .dynamic_tools = params.dynamic_tools, .mcp_tools = params.mcp_tools, .disabled_first_party_tools = params.disabled_first_party_tools });
     }
     try out.append(allocator, '}');
 
@@ -678,7 +679,7 @@ fn buildResponsesRequestJsonForMessages(
     try out.appendSlice(allocator, if (wire_stream) "true" else "false");
     if (params.protocol == .codex) try out.appendSlice(allocator, ",\"store\":false");
     if (include_tools) {
-        try appendResponseToolSchemas(allocator, &out, .{ .include_memory = params.memory_enabled, .toolset = params.toolset, .dynamic_tools = params.dynamic_tools, .mcp_tools = params.mcp_tools, .disabled_first_party_tools = params.disabled_first_party_tools });
+        try appendResponseToolSchemas(allocator, &out, .{ .include_memory = params.memory_enabled, .include_usage_check = params.usage_check_enabled, .toolset = params.toolset, .dynamic_tools = params.dynamic_tools, .mcp_tools = params.mcp_tools, .disabled_first_party_tools = params.disabled_first_party_tools });
         if (params.protocol == .codex) try out.appendSlice(allocator, ",\"parallel_tool_calls\":true");
     }
     try out.append(allocator, '}');
@@ -705,7 +706,7 @@ fn buildAnthropicRequestJsonForMessages(
     try out.appendSlice(allocator, ",\"messages\":[");
     try appendAnthropicMessages(allocator, &out, messages);
     try out.append(allocator, ']');
-    if (include_tools) try appendAnthropicTools(allocator, &out, .{ .include_memory = params.memory_enabled, .toolset = params.toolset, .dynamic_tools = params.dynamic_tools, .mcp_tools = params.mcp_tools, .disabled_first_party_tools = params.disabled_first_party_tools });
+    if (include_tools) try appendAnthropicTools(allocator, &out, .{ .include_memory = params.memory_enabled, .include_usage_check = params.usage_check_enabled, .toolset = params.toolset, .dynamic_tools = params.dynamic_tools, .mcp_tools = params.mcp_tools, .disabled_first_party_tools = params.disabled_first_party_tools });
     try out.append(allocator, '}');
     return out.toOwnedSlice(allocator);
 }
@@ -884,6 +885,7 @@ pub const Toolset = enum { full, subagent };
 
 pub const ToolSpecOpts = struct {
     include_memory: bool,
+    include_usage_check: bool = false,
     toolset: Toolset = .full,
     dynamic_tools: []const DynamicToolSpec = &.{},
     mcp_tools: []const McpToolSpec = &.{},
@@ -916,6 +918,7 @@ pub fn builtinToolNameReserved(name: []const u8) bool {
         "powershell_exec",
         "ssh_session_exec",
         "wsl_session_exec",
+        "usage_check",
         "terminal_repl_exec",
         "terminal_answer_prompt",
         "ask_user",
@@ -1004,6 +1007,9 @@ fn forEachToolSpec(
     try Filtered.emitTool(ctx, opts, "ssh_session_exec", "Run a POSIX shell command in the selected already-open SSH terminal surface. The surface_id must match the current terminal_select context. Use only when the surface is at a shell prompt and the command returns. Never use heredocs or multiline shell input to create or feed scripts; use write_file for the content, including large or temporary scripts, then run the file separately. For R, Python, Codex, Claude Code, Pi, other REPLs, or launching full-screen agent apps, use terminal_repl_exec.", "{\"surface_id\":{\"type\":\"string\",\"description\":\"Selected surface id from terminal_select.\"},\"command\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\"}}");
     if (platform_pty_command.wslSessionToolsEnabled()) {
         try Filtered.emitTool(ctx, opts, platform_pty_command.wslSessionToolName(), platform_pty_command.wslSessionToolDescription(), platform_pty_command.wslSessionToolPropertiesJson());
+    }
+    if (opts.include_usage_check) {
+        try Filtered.emitToolWithRequired(ctx, opts, "usage_check", "Test the usage you are about to give the user. Runs the steps one after the other in a brand-new login shell on the machine of the selected terminal, where nothing from your own session is set, and passes only if every step succeeds and the expected text is printed. Use it after an install or when you point the user at an existing copy, before you answer. Write the steps exactly as you will write them for the user, in the same order and with every option you will show, with small real input instead of placeholders. It refuses to install, remove or change anything.", "{\"steps\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"What the user types, one entry per command, in order. Example: [\\\"conda activate myenv\\\", \\\"mytool --version\\\"].\"},\"program_input\":{\"type\":\"string\",\"description\":\"Optional code the user types in the program that the last step opens, such as R or python.\"},\"expect\":{\"type\":\"string\",\"description\":\"Text the output must contain, normally the intended version, e.g. 1.3. A version matches only as a whole.\"},\"surface_id\":{\"type\":\"string\",\"description\":\"Optional; defaults to the selected terminal.\"},\"timeout_ms\":{\"type\":\"integer\"}}", &.{ "steps", "expect" });
     }
     try Filtered.emitTool(ctx, opts, "terminal_repl_exec", "Send code or text to the selected already-open interactive REPL/app terminal without shell syntax. The surface_id must match the current terminal_select context. Use repl=r for R, repl=python for Python, repl=codex for Codex, repl=claude_code for Claude Code, repl=pi for Pi, or repl=plain for raw text input. For Codex, Claude Code, and Pi, this waits until the app settles, requests approval/input, reports completion/failure, or reaches timeout_ms.", "{\"surface_id\":{\"type\":\"string\",\"description\":\"Selected surface id from terminal_select.\"},\"repl\":{\"type\":\"string\",\"description\":\"r, python, codex, claude_code, pi, or plain\"},\"code\":{\"type\":\"string\",\"description\":\"Code or plain text to submit. To send a control key instead, set code to exactly one of <ctrl-c>, <ctrl-d>, <ctrl-u>, <esc>, <enter> — e.g. to interrupt a stuck command or leave a `>` continuation prompt.\"},\"timeout_ms\":{\"type\":\"integer\"}}");
     try Filtered.emitTool(ctx, opts, "terminal_answer_prompt", "Answer a Claude Code, Codex, or Pi confirmation/approval prompt in a terminal surface. Reads the on-screen options and sends the correct keystroke (digits for Claude Code/Codex menus, arrow keys + Enter for Pi selectors). Prefer this over terminal_repl_exec to confirm or reject an agent approval menu. Only acts when a prompt is awaiting input; otherwise it reports the screen and sends nothing.", "{\"surface_id\":{\"type\":\"string\",\"description\":\"Optional surface id; defaults to the focused terminal.\"},\"answer\":{\"type\":\"string\",\"description\":\"approve (the plain Yes), approve_all (Yes + allow all / don't ask again), reject (No / cancel), enter, esc, or an explicit option digit 1-9.\"}}");
@@ -2082,7 +2088,7 @@ test "collectBuiltinToolNamesForTesting names all active first-party catalog too
     const definitions = try first_party_tools.activeDefinitions(a);
     defer first_party_tools.freeDefinitions(a, definitions);
 
-    const names = try collectBuiltinToolNamesForTesting(a, .{ .include_memory = true });
+    const names = try collectBuiltinToolNamesForTesting(a, .{ .include_memory = true, .include_usage_check = true });
     defer freeCollectedToolNamesForTesting(a, names);
 
     for (definitions) |definition| {

@@ -87,6 +87,8 @@ feishu-app-secret = your-app-secret
 | `ai-agent-permission` | `ask` | Agent tool permission mode: `ask`, `auto`, or `full` |
 | `ai-agent-command-timeout-ms` | `60000` | Timeout budget for agent shell/SSH commands |
 | `ai-agent-output-limit` | `16384` | Maximum bytes returned from a single tool result |
+| `ai-agent-usage-check` | `false` | Experimental: try the usage in a new login shell before answering |
+| `ai-agent-install-check` | `false` | Ask before the agent downgrades, removes or replaces software you already have, or changes which program a name starts, even with `full` permission |
 | `ai-agent-working-dir` | *(none)* | Default working directory for agent local commands. Empty leaves it unset |
 | `copilot-hint` | `true` | Show the right-edge Copilot summon handle and one-time shimmer hint. Set to `false` to hide that discovery affordance |
 | `remote-enabled` | `false` | Start the shared outbound RemoteClient for this instance — see [[Remote-Access]] |
