@@ -73,7 +73,7 @@ Access: read   (change to "write" to let the other computer type and run command
 Name of the other computer: laptop
 
 1. Work on this computer itself, not through SSH. In WSL, use the Windows wisptermctl.exe. If the relay URL is not filled in, stop and ask me.
-2. If "wisptermctl --help" does not list "host enable", get the newest wisptermctl-v<version>.zip from https://github.com/xuzhougeng/wispterm/releases, check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
+2. If "wisptermctl --help" does not list "host enable", download the zip from the newest GitHub release of xuzhougeng/wispterm whose tag starts with "wisptermctl-v" (the "v..." releases are the WispTerm app), check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
 3. Run: wisptermctl host enable --relay <relay URL> --access <access>
 4. Run: wisptermctl pair <name of the other computer>
    This puts a pairing code on my clipboard. It works like a password: do not read the clipboard and do not use --print. Tell me to take it to the other computer.
@@ -85,7 +85,7 @@ Name of the other computer: laptop
 ```text
 Set up this computer so that I can control WispTerm on my other computer with wisptermctl. WispTerm is not needed here.
 
-1. If "wisptermctl --help" does not list "host enable", get the newest wisptermctl-v<version>.zip from https://github.com/xuzhougeng/wispterm/releases, check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
+1. If "wisptermctl --help" does not list "host enable", download the zip from the newest GitHub release of xuzhougeng/wispterm whose tag starts with "wisptermctl-v" (the "v..." releases are the WispTerm app), check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
 2. Ask me to copy the pairing code from the other computer to this computer's clipboard, and wait until I have. It works like a password: do not have me paste it to you, and do not read the clipboard.
 3. Run: wisptermctl add ws --clipboard
 4. Run: wisptermctl --remote ws panes

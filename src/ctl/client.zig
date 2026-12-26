@@ -130,6 +130,7 @@ pub const Action = union(enum) {
     /// `host`, `pair`, `add`, `unpair`: set device control up.
     setup: setup_args.Command,
     help,
+    version,
 };
 
 /// Longest device name `--remote` takes (the pairing file's own limit).
@@ -191,7 +192,7 @@ pub fn resolveKind(word: []const u8) ?struct { app: AgentApp, executable: []cons
 pub fn takesRemote(action: Action) bool {
     return switch (action) {
         .skill, .skill_hook, .events, .remotes, .setup => false,
-        .panes, .get_text, .send_text, .label, .wait, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help => true,
+        .panes, .get_text, .send_text, .label, .wait, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help, .version => true,
     };
 }
 
@@ -401,6 +402,7 @@ pub fn parseArgs(args: []const []const u8) !Action {
     if (args.len == 0) return error.NoCommand;
     const cmd = args[0];
     if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "--help")) return .help;
+    if (std.mem.eql(u8, cmd, "version") or std.mem.eql(u8, cmd, "--version")) return .version;
     if (try setup_args.parse(args)) |command| return .{ .setup = command };
     if (std.mem.eql(u8, cmd, "skill")) {
         if (args.len == 3 and std.mem.eql(u8, args[1], "hook"))
@@ -654,6 +656,8 @@ test "parseArgs covers every command and required-flag errors" {
     try t.expectEqual(Action.help, try parseArgs(&.{"help"}));
     try t.expectEqual(Action.help, try parseArgs(&.{"-h"}));
     try t.expectEqual(Action.help, try parseArgs(&.{"--help"}));
+    try t.expectEqual(Action.version, try parseArgs(&.{"version"}));
+    try t.expectEqual(Action.version, try parseArgs(&.{"--version"}));
     // Unknown command is an error (non-zero exit), not silent help.
     try t.expectError(error.UnknownCommand, parseArgs(&.{"bogus"}));
 }

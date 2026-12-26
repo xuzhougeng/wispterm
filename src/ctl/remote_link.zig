@@ -1,6 +1,6 @@
 //! Controller side of ctl-over-relay: runs a control request on a paired
-//! device. `wisptermctl --remote <name>` uses it directly; one up to 1.52
-//! reaches it through the loopback server's Forwarder. From here the request
+//! device. `wisptermctl --remote <name>` uses it directly; the one
+//! released with WispTerm 1.52 and earlier reaches it through the loopback server's Forwarder. From here the request
 //! travels sealed through the relay to that device's remote_host.zig.
 //! Spec: docs/protocols/device-control.md
 //!

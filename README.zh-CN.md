@@ -74,7 +74,7 @@
 另一台电脑的名字：laptop
 
 1. 直接在这台电脑上操作，不要通过 SSH。如果你在 WSL 里，用 Windows 版的 wisptermctl.exe。中继地址没有填，就停下来问我。
-2. 如果 wisptermctl --help 里没有 host enable，就从 https://github.com/xuzhougeng/wispterm/releases 下载最新的 wisptermctl-v<版本号>.zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
+2. 如果 wisptermctl --help 里没有 host enable，就到 GitHub 仓库 xuzhougeng/wispterm 的 releases 里，找标签以 wisptermctl-v 开头的最新一版（v 开头的是 WispTerm 本体），下载其中的 zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
 3. 运行：wisptermctl host enable --relay <中继地址> --access <权限>
 4. 运行：wisptermctl pair <另一台电脑的名字>
    配对码会放进我的剪贴板。它等同于密码：不要读剪贴板，也不要用 --print。提醒我把它带到另一台电脑。
@@ -86,7 +86,7 @@
 ```text
 请配置这台电脑，让我能用 wisptermctl 控制另一台电脑上的 WispTerm。这台电脑不需要安装 WispTerm。
 
-1. 如果 wisptermctl --help 里没有 host enable，就从 https://github.com/xuzhougeng/wispterm/releases 下载最新的 wisptermctl-v<版本号>.zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
+1. 如果 wisptermctl --help 里没有 host enable，就到 GitHub 仓库 xuzhougeng/wispterm 的 releases 里，找标签以 wisptermctl-v 开头的最新一版（v 开头的是 WispTerm 本体），下载其中的 zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
 2. 请我把另一台电脑上的配对码复制到这台电脑的剪贴板，等我说好了再继续。它等同于密码：不要让我粘贴给你，也不要读剪贴板。
 3. 运行：wisptermctl add ws --clipboard
 4. 运行：wisptermctl --remote ws panes

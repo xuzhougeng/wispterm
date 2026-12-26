@@ -12,6 +12,10 @@ its own version surfaces (`remote/package.json`, `remote/package-lock.json`,
 `remote/src/client/version.ts`, and the rendered web label). Do not bump Remote
 versions for a desktop-only release.
 
+`wisptermctl` is also released on its own. Its version is the constant in
+`src/ctl/version.zig`. A desktop release does not touch it, and a `wisptermctl`
+release does not touch `build.zig.zon`.
+
 ## Building
 
 ### Windows (PowerShell)
@@ -675,7 +679,6 @@ Several GitHub Actions workflows publish release assets whenever a tag matching
 - `.github/workflows/macos-release.yml` — Apple Silicon macOS DMG (signed and notarized)
 - `.github/workflows/macos-release-x86_64.yml` — Intel macOS DMG, triggered automatically after the Apple Silicon release workflow succeeds
 - `.github/workflows/linux-release.yml` — experimental Linux x86_64 AppImage
-- `.github/workflows/wisptermctl-release.yml` — standalone `wisptermctl` CLI bundle for all desktop platforms
 
 **Windows assets** (per tagged release):
 
@@ -830,12 +833,21 @@ by Apple. Open the DMG and drag `WispTerm.app` to Applications to install.
   bundles SDL3. It is published for community testing and is not yet considered
   stable.
 
-**CLI asset** (per tagged release):
-
-- `wisptermctl-vX.Y.Z.zip` — standalone agent terminal-control CLI builds for
-  Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows x86_64.
-
 Release notes are checked in under `release-notes/vX.Y.Z.md` when a release
 needs curated notes. If a matching file is present, the workflow prepends it to
 the GitHub release body; otherwise GitHub generated notes are used with the
 asset summary.
+
+### wisptermctl
+
+`.github/workflows/wisptermctl-release.yml` publishes `wisptermctl-vX.Y.Z.zip`,
+with builds for Linux x86_64/aarch64, macOS Intel/Apple Silicon and Windows
+x86_64, in a GitHub release of its own:
+
+1. Set the version in `src/ctl/version.zig` and write
+   `release-notes/wisptermctl-vX.Y.Z.md`.
+2. Once that is on `main`, push the tag `wisptermctl-vX.Y.Z`.
+
+The release is never marked **Latest**. WispTerm's update check and the download
+page follow the latest release, which has to be the app. Running the workflow by
+hand builds the zip without publishing it.

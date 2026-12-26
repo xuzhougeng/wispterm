@@ -17,6 +17,7 @@
 //!   wisptermctl wait-agent  -t <surface-id> [--until STATE]... [--timeout SECONDS]
 //!   wisptermctl prompt      -t <surface-id> "<text>" [--wait] [--until STATE]... [--timeout SECONDS]
 //!   wisptermctl host enable|disable|status, pair, add, unpair, remotes
+//!   wisptermctl --version
 //!
 //! `--remote <device>` before or among a command's options runs it on a paired
 //! device instead. The client reads the pairing file and connects to the relay
@@ -39,6 +40,7 @@ const remote_link = @import("ctl/remote_link.zig");
 const remote_wire = @import("ctl/remote_wire.zig");
 const setup_args = @import("ctl/setup_args.zig");
 const setup_cli = @import("ctl/setup_cli.zig");
+const version = @import("ctl/version.zig");
 const platform_device_name = @import("platform/device_name.zig");
 
 const ResultKind = enum { raw, text, ok_only };
@@ -102,6 +104,10 @@ pub fn main(context: std.process.Init) !void {
         try stdoutAll(USAGE); // explicit help: usage to stdout, exit 0
         return;
     }
+    if (action == .version) {
+        try stdoutAll("wisptermctl " ++ version.string ++ "\n");
+        return;
+    }
     if (split.remote.len != 0 and !client.takesRemote(action)) {
         try stderrPrint(allocator, "wisptermctl: {s} is for this machine only; it does not take --remote\n", .{@tagName(action)});
         std.process.exit(2);
@@ -161,7 +167,7 @@ fn runSetup(arena: std.mem.Allocator, dialer: *remote_wire.StdDialer, command: s
 
 fn runAction(allocator: std.mem.Allocator, info: Link, action: client.Action) !void {
     switch (action) {
-        .skill, .skill_hook, .setup, .remotes => unreachable, // done by `main`
+        .skill, .skill_hook, .setup, .remotes, .version => unreachable, // done by `main`
         .panes => try runOnce(allocator, info, .{ .token = info.token, .cmd = .panes }, .raw),
         .ui_state => try runOnce(allocator, info, .{ .token = info.token, .cmd = .ui_state }, .raw),
         .get_text => |g| try runOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = g.id, .recent = g.recent }, .text),
@@ -770,6 +776,8 @@ const USAGE =
     \\      run there. Arguments after `--` are quoted for this machine's shell,
     \\      so keep them plain when the other device runs another OS.
     \\      Like every option it is read only before a literal `--`.
+    \\  --version
+    \\      Print the version of wisptermctl. It is not WispTerm's.
     \\
     \\To control the WispTerm on this machine, set in its config:
     \\  agent-control-enabled = true

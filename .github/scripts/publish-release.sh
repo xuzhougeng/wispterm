@@ -3,7 +3,7 @@
 #
 #   publish-release.sh <tag> <notes-marker> <asset-notes-file> <asset>...
 #
-# Several workflows (Windows, macOS, Linux, wisptermctl) run on the same tag
+# Several workflows (Windows, macOS, Linux) run on the same tag
 # push and all end here. Each used to do `gh release view || gh release create
 # ... <assets>`, so two that arrived together both tried to create the release:
 # the loser failed and its assets were never attached, and only the winner's

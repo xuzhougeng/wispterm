@@ -9,6 +9,15 @@ collaborating in one workspace.
 It is the same low-level capability the built-in Copilot uses internally, opened
 through a local door. The built-in Copilot does **not** need `wisptermctl`.
 
+## Installing
+
+`wisptermctl` is released on its own, with its own version: take the zip from
+the newest
+[`wisptermctl-v…` release](https://github.com/xuzhougeng/wispterm/releases?q=wisptermctl-v&expanded=true),
+and put the program for your system in a folder on your `PATH`.
+`wisptermctl --version` prints the version. The copies released with WispTerm
+1.52 and earlier (`wisptermctl-v1.52.0.zip`) are older than 1.0.0.
+
 ## Enabling
 
 Off by default. In your WispTerm config:
