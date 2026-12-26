@@ -966,7 +966,9 @@ fn allocUnixSessionCommand(allocator: std.mem.Allocator, nonce: i64, command: []
 /// waits/re-checks instead of re-running the command (which duplicates side
 /// effects, e.g. a second git clone).
 fn allocStillRunningBusyGuard(allocator: std.mem.Allocator, label: []const u8) ![]u8 {
-    return allocator.print("A previous command is still running in this {s} terminal. Do not start another command. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt it first with terminal_repl_exec repl=plain code=<ctrl-c>.", .{label});
+    // Says first that nothing ran: models took the rest for the state of the
+    // command they had just sent.
+    return allocator.print("NOT RUN: your command was not typed. A previous command is still running in this {s} terminal. Do not start another command. Use continue_later to re-check with terminal_snapshot after a sensible delay, or interrupt it first with terminal_repl_exec repl=plain code=<ctrl-c>.", .{label});
 }
 
 fn allocStillRunningTimeout(allocator: std.mem.Allocator, label: []const u8, elapsed_s: i64, snapshot: ?[]const u8) ![]u8 {
@@ -1563,6 +1565,7 @@ test "agent exec busy guard message points at continue_later" {
     const allocator = std.testing.allocator;
     const msg = try allocStillRunningBusyGuard(allocator, "SSH");
     defer allocator.free(msg);
+    try std.testing.expectStringStartsWith(msg, "NOT RUN: ");
     try std.testing.expect(std.mem.indexOf(u8, msg, "previous command is still running") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, "continue_later") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, "terminal_snapshot") != null);

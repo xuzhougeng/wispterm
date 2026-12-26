@@ -250,6 +250,12 @@ fn ensureLocalParent(path: []const u8) !void {
     }
 }
 
+/// Often the path was meant for a server and the terminal was not named.
+fn allocNoLocalFolder(allocator: std.mem.Allocator, path: []const u8, err: anyerror) ![]u8 {
+    return allocator.print("Not copied: the folder for {s} cannot be made on the computer WispTerm runs on ({s}). " ++
+        "For a path on a server, name its terminal: dest_surface_id for the destination, source_surface_id for the source.", .{ path, @errorName(err) });
+}
+
 fn openLocalReadFile(path: []const u8) !std.Io.File {
     if (std.fs.path.isAbsolute(path)) return std.Io.Dir.openFileAbsolute(app_io.io(), path, .{});
     return std.Io.Dir.cwd().openFile(app_io.io(), path, .{});
@@ -341,7 +347,7 @@ pub fn copyFile(
                 return ctx.allocator.print("Failed to map destination path {s}: {s}", .{ dest_path, @errorName(err) });
             };
             defer ctx.allocator.free(local_dest);
-            try ensureLocalParent(local_dest);
+            ensureLocalParent(local_dest) catch |err| return allocNoLocalFolder(ctx.allocator, local_dest, err);
             var remote_buf: [512]u8 = undefined;
             const remote_src = remoteSpecChecked(&remote_buf, &src_remote.conn, source_path) catch |err| {
                 return ctx.allocator.print("Failed to build SSH source path: {s}", .{@errorName(err)});
@@ -371,6 +377,7 @@ pub fn copyFile(
                         return ctx.allocator.print("Failed to map destination path {s}: {s}", .{ dest_path, @errorName(err) });
                     };
                     defer ctx.allocator.free(local_dest);
+                    ensureLocalParent(local_dest) catch |err| return allocNoLocalFolder(ctx.allocator, local_dest, err);
                     const bytes = copyLocalFileStreaming(local_source, local_dest) catch |err| {
                         return ctx.allocator.print("Failed to copy {s} to {s}: {s}", .{ local_source, local_dest, @errorName(err) });
                     };
@@ -860,6 +867,34 @@ test "write_file creates a local file in full permission mode" {
     const written = try tmp.dir.readFileAlloc(app_io.io(), "w.txt", a, .limited(1024));
     defer a.free(written);
     try std.testing.expectEqualStrings("hello\n", written);
+}
+
+test "copy_file into a folder that cannot be made is a result, not the end of the conversation" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(app_io.io(), .{ .sub_path = "plain", .data = "x" });
+    const dir_abs = try tmp.dir.realPathFileAlloc(app_io.io(), ".", a);
+    defer a.free(dir_abs);
+    const source = try std.fs.path.join(a, &.{ dir_abs, "plain" });
+    defer a.free(source);
+    // A file where a folder would have to be, like /home on macOS.
+    const dest = try std.fs.path.join(a, &.{ dir_abs, "plain", "tools", "nextflow" });
+    defer a.free(dest);
+    var dummy: u8 = 0;
+    var ctx = ToolContext{
+        .allocator = a,
+        .ctx = &dummy,
+        .tool_host = null,
+        .tool_snapshot = null,
+        .settings = .{ .permission = .full, .access_rules = null },
+        .approve = fakeApprove,
+        .cancelled = fakeCancelled,
+    };
+    const out = try copyFile(&ctx, source, null, null, dest, null);
+    defer a.free(out);
+    try std.testing.expectStringStartsWith(out, "Not copied: ");
+    try std.testing.expect(std.mem.indexOf(u8, out, "dest_surface_id") != null);
 }
 
 test "write_file can truncate to an empty file" {

@@ -23,6 +23,8 @@ const pubmed = @import("../../research/pubmed.zig");
 const ai_chat_types = @import("types.zig");
 const question_answer = @import("question_answer.zig");
 const followup_promise = @import("followup_promise.zig");
+const unusable_reply = @import("unusable_reply.zig");
+const i18n = @import("../../i18n.zig");
 const session_question_answer = @import("session_question_answer.zig");
 const ai_loop_store = @import("../loop/store.zig");
 const platform_agent_prompt = @import("../../platform/agent_prompt.zig");
@@ -337,6 +339,8 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
     var user_wait_ms: i64 = 0;
     var followup_scheduled = false;
     var nudged = false;
+    var asked_for_answer = false;
+    var called_tools = false;
     var context: AgentContext = .{};
     while (true) {
         if (session_results.requestCancelled(request)) return error.Canceled;
@@ -350,29 +354,38 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
             has_usage = true;
         }
         if (result.tool_calls == null or result.tool_calls.?.len == 0) {
+            const empty = !result.api_error and std.mem.trim(u8, result.content, " \t\r\n").len == 0;
+            const garbled = !result.api_error and called_tools and unusable_reply.isGarbled(result.content);
+            if ((empty or garbled) and !asked_for_answer) {
+                asked_for_answer = true;
+                std.log.scoped(.agent_loop).info("{s} reply, asking once for the answer", .{if (empty) "empty" else "garbled"});
+                errdefer result.deinit(request.allocator);
+                try appendObjection(request.allocator, &transcript, unusable_reply.NUDGE);
+                result.deinit(request.allocator);
+                continue;
+            }
             const broken_promise = !followup_scheduled and canScheduleFollowUp(request) and
                 followup_promise.promisesFollowUp(result.content) and !hasPendingFollowUp(request);
             if (broken_promise and !nudged) {
                 nudged = true;
                 errdefer result.deinit(request.allocator);
-                var said = try requestMessageWithClonedFields(request.allocator, .assistant, result.content, result.reasoning, null, null, null);
-                transcript.append(request.allocator, said) catch |err| {
-                    said.deinit(request.allocator);
-                    return err;
-                };
-                var nudge = try requestMessageWithClonedFields(request.allocator, .user, followup_promise.NUDGE, null, null, null, null);
-                transcript.append(request.allocator, nudge) catch |err| {
-                    nudge.deinit(request.allocator);
-                    return err;
-                };
+                try sendReplyBack(request.allocator, &transcript, result, followup_promise.NUDGE);
                 result.deinit(request.allocator);
                 continue;
             }
             applySubagentUsage(request, &total_usage, &has_usage);
             var final = result;
+            const s = i18n.s();
+            const too_long = result.api_error and unusable_reply.isTooLong(result.content);
+            if (if (empty) s.ai_end_empty else if (garbled) s.ai_end_garbled else if (too_long) s.ai_end_too_long else null) |text| {
+                if (unusable_reply.allocWithNotice(request.allocator, final.content, text)) |content| {
+                    request.allocator.free(final.content);
+                    final.content = content;
+                } else |_| {}
+            }
             if (broken_promise) {
-                if (std.mem.concat(request.allocator, u8, &.{ result.content, followup_promise.NOTICE })) |text| {
-                    request.allocator.free(result.content);
+                if (std.mem.concat(request.allocator, u8, &.{ final.content, followup_promise.NOTICE })) |text| {
+                    request.allocator.free(final.content);
                     final.content = text;
                 } else |_| {}
             }
@@ -407,7 +420,12 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
             session_results.appendProgressMessageCollapsed(request.session, progress, asks_user) catch {};
 
             const tool_started_ms = app_io.milliTimestamp();
-            const tool_result = try executeToolCall(request, call);
+            called_tools = true;
+            const tool_result = executeToolCall(request, call) catch |err| switch (err) {
+                error.OutOfMemory, error.Canceled => return err,
+                // One tool that cannot do its work must not end the conversation.
+                else => try request.allocator.print("Tool {s} failed: {s}. Nothing more is known; try another way.", .{ call.name, @errorName(err) }),
+            };
             defer request.allocator.free(tool_result);
             if (asks_user) user_wait_ms += @max(@as(i64, 0), app_io.milliTimestamp() - tool_started_ms);
             if (session_results.requestCancelled(request)) return error.Canceled;
@@ -428,6 +446,25 @@ fn runAgentRequestWithModel(request: *ChatRequest, model: SubagentModel) !ApiRes
         if (mcp_specs_dirty) ai_chat.refreshRequestMcpTools(request);
         result.deinit(request.allocator);
     }
+}
+
+/// Continues the loop with the model's reply and WispTerm's objection to it.
+/// The user sees neither.
+fn sendReplyBack(allocator: std.mem.Allocator, transcript: *std.ArrayListUnmanaged(RequestMessage), result: ApiResult, objection: []const u8) !void {
+    var said = try requestMessageWithClonedFields(allocator, .assistant, result.content, result.reasoning, null, null, null);
+    transcript.append(allocator, said) catch |err| {
+        said.deinit(allocator);
+        return err;
+    };
+    try appendObjection(allocator, transcript, objection);
+}
+
+fn appendObjection(allocator: std.mem.Allocator, transcript: *std.ArrayListUnmanaged(RequestMessage), objection: []const u8) !void {
+    var nudge = try requestMessageWithClonedFields(allocator, .user, objection, null, null, null, null);
+    transcript.append(allocator, nudge) catch |err| {
+        nudge.deinit(allocator);
+        return err;
+    };
 }
 
 fn canScheduleFollowUp(request: *const ChatRequest) bool {
@@ -468,8 +505,7 @@ const AgentContext = struct {
         _ = try tool_replay.boundLiveResults(a, messages, self.budget);
         const result = try model.call(model.ctx, request, messages);
         if (!result.api_error or self.budget == reduced_budget or session_results.requestCancelled(request)) return result;
-        if (std.ascii.findIgnoreCase(result.content, "maximum context length") == null and
-            std.ascii.findIgnoreCase(result.content, "context_length_exceeded") == null) return result;
+        if (!unusable_reply.isTooLong(result.content)) return result;
 
         const reduced = tool_replay.boundLiveResults(a, messages, reduced_budget) catch |err| {
             result.deinit(a);
@@ -1897,23 +1933,26 @@ test "applySubagentUsage merges into the loop total" {
 
 // --- Agent loop: earlier tool calls and promised follow-ups -------------------
 
-const AgentStep = struct { content: []const u8 = "", tool: []const u8 = "", arguments: []const u8 = "{}" };
+const AgentStep = struct { content: []const u8 = "", tool: []const u8 = "", arguments: []const u8 = "{}", api_error: bool = false };
 
 const AgentStubModel = struct {
     steps: []const AgentStep,
     at: usize = 0,
     last_messages: usize = 0,
+    last_bytes: usize = 0,
     saw_nudge: bool = false,
 
     fn call(ctx: ?*anyopaque, request: *const ChatRequest, messages: []const RequestMessage) anyerror!ApiResult {
         const self: *AgentStubModel = @ptrCast(@alignCast(ctx.?));
         const a = request.allocator;
         self.last_messages = messages.len;
+        self.last_bytes = 0;
+        for (messages) |message| self.last_bytes += message.content.len;
         const last = messages[messages.len - 1];
         if (last.role == .user and std.mem.eql(u8, last.content, followup_promise.NUDGE)) self.saw_nudge = true;
         const step = self.steps[self.at];
         self.at += 1;
-        if (step.tool.len == 0) return .{ .content = try a.dupe(u8, step.content) };
+        if (step.tool.len == 0) return .{ .content = try a.dupe(u8, step.content), .api_error = step.api_error };
         const calls = try a.alloc(ToolCall, 1);
         calls[0] = .{ .id = try a.dupe(u8, "c1"), .name = try a.dupe(u8, step.tool), .arguments = try a.dupe(u8, step.arguments) };
         return .{ .content = try a.dupe(u8, step.content), .tool_calls = calls };
@@ -2005,6 +2044,66 @@ test "agent loop leaves a promise alone when a follow-up is already waiting" {
 
     try std.testing.expect(!stub.saw_nudge);
     try std.testing.expectEqualStrings(PROMISE, result.content);
+}
+
+test "agent loop asks once for an answer when the reply is empty" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+
+    var stub = AgentStubModel{ .steps = &.{ .{ .content = " \n" }, .{ .content = "Installed." } } };
+    const answered = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer answered.deinit(a);
+    try std.testing.expectEqualStrings("Installed.", answered.content);
+    // Only the question was added; an empty assistant message is refused by some APIs.
+    try std.testing.expectEqual(env.request.messages.len + 1, stub.last_messages);
+
+    stub = AgentStubModel{ .steps = &.{ .{}, .{} } };
+    const silent = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer silent.deinit(a);
+    try std.testing.expectStringStartsWith(silent.content, "> **WispTerm:** ");
+}
+
+test "agent loop asks again for a garbled answer after work, and marks it when that fails" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    const garbled = "% (01</<></></>\n\n>  /1/x</>>/w7x to / / file/tools/d to file /./xxx200x/x50 to";
+    const work = AgentStep{ .tool = "no_such_tool" };
+
+    var stub = AgentStubModel{ .steps = &.{ work, .{ .content = garbled }, .{ .content = "Installed." } } };
+    const answered = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer answered.deinit(a);
+    try std.testing.expectEqualStrings("Installed.", answered.content);
+
+    stub = AgentStubModel{ .steps = &.{ work, .{ .content = garbled }, .{ .content = garbled } } };
+    const marked = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer marked.deinit(a);
+    try std.testing.expectStringStartsWith(marked.content, garbled ++ "\n\n> **WispTerm:** ");
+}
+
+test "agent loop shortens older tool output when the model cannot read it all" {
+    const a = std.testing.allocator;
+    var env: AgentTestEnv = undefined;
+    try env.init(a);
+    defer env.deinit(a);
+    const too_long = AgentStep{ .content = "{\"error\":{\"message\":\"request (69441 tokens) exceeds the available context size (65536 tokens)\"}}", .api_error = true };
+    // The unknown tool's result repeats its long name.
+    const work = AgentStep{ .tool = &@as([60_000]u8, @splat('x')) };
+
+    var stub = AgentStubModel{ .steps = &.{ work, too_long, .{ .content = "Installed." } } };
+    const answered = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer answered.deinit(a);
+    try std.testing.expectEqualStrings("Installed.", answered.content);
+    try std.testing.expect(stub.last_bytes < 40 * 1024);
+
+    stub = AgentStubModel{ .steps = &.{too_long} };
+    const stopped = try runAgentRequestWithModel(env.request, .{ .ctx = &stub, .call = AgentStubModel.call });
+    defer stopped.deinit(a);
+    try std.testing.expectStringStartsWith(stopped.content, "> **WispTerm:** ");
+    try std.testing.expect(std.mem.indexOf(u8, stopped.content, "69441 tokens") != null);
 }
 
 test "tool calls of a finished turn are sent with the next request but not persisted" {
