@@ -197,7 +197,7 @@ fn pair(a: std.mem.Allocator, env: Env, args: @FieldType(setup_args.Command, "pa
         .device_name = platform_device_name.local(a, now.device_name, &name_buf),
     };
     const code = pairing.pairController(a, env.store, local, name, args.access orelse now.access.?) catch |err| switch (err) {
-        error.NotReachable => return env.fail("remote-device-name cannot be used as a device name", .{}),
+        error.NotReachable => return env.fail("the name of this device cannot be used: set remote-device-name in {s} to a name of at most {d} bytes", .{ file.path, peers_mod.max_name_len }),
         else => return err,
     };
     defer std.crypto.secureZero(u8, code);
@@ -593,6 +593,17 @@ test "a setting made in an included file is read, and not quietly overruled" {
     try t.expectEqual(1, try rig.command(&.{ "host", "enable", "--access", "write", "--config", rig.path }));
     try rig.said("change it there");
     try t.expectEqual(1, try rig.command(&.{ "host", "disable", "--config", rig.path }));
+}
+
+test "a configured device name that is too long is refused, with what to change" {
+    try t.expectEqual(peers_mod.max_name_len, platform_device_name.max_len);
+    const long: [peers_mod.max_name_len + 1]u8 = @splat('n');
+    var rig = try Rig.start("remote-device-name = " ++ long ++ "\n");
+    defer rig.deinit();
+    try t.expectEqual(0, try rig.command(&.{ "host", "enable", "--relay", "https://relay.test", "--config", rig.path }));
+    try t.expectEqual(1, try rig.command(&.{ "pair", "laptop", "--print", "--config", rig.path }));
+    try rig.said("set remote-device-name in");
+    try t.expectEqual(0, rig.store.saves);
 }
 
 test "pairing needs the host side set up, and a clipboard or --print" {
