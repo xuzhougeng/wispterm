@@ -401,6 +401,15 @@ theme: ?[]const u8 = null,
 /// Maximum bytes returned from a single tool result.
 @"ai-agent-output-limit": u32 = 16 * 1024,
 
+/// Whether the agent must test the usage it tells the user in a new login
+/// shell. Experimental.
+@"ai-agent-usage-check": bool = false,
+
+/// Ask before the agent downgrades, removes or replaces software you already
+/// have, and when a name starts another program afterwards, whatever
+/// `ai-agent-permission` says.
+@"ai-agent-install-check": bool = false,
+
 /// Default working directory for the AI agent's local commands (empty = unset).
 @"ai-agent-working-dir": []const u8 = "",
 
@@ -1111,6 +1120,22 @@ fn applyKeyValue(self: *Config, allocator: std.mem.Allocator, key: []const u8, v
             log.warn("invalid ai-agent-output-limit: {s}", .{value});
             return;
         };
+    } else if (std.mem.eql(u8, key, "ai-agent-usage-check")) {
+        if (std.mem.eql(u8, value, "true")) {
+            self.@"ai-agent-usage-check" = true;
+        } else if (std.mem.eql(u8, value, "false")) {
+            self.@"ai-agent-usage-check" = false;
+        } else {
+            log.warn("invalid ai-agent-usage-check: {s}", .{value});
+        }
+    } else if (std.mem.eql(u8, key, "ai-agent-install-check")) {
+        if (std.mem.eql(u8, value, "true")) {
+            self.@"ai-agent-install-check" = true;
+        } else if (std.mem.eql(u8, value, "false")) {
+            self.@"ai-agent-install-check" = false;
+        } else {
+            log.warn("invalid ai-agent-install-check: {s}", .{value});
+        }
     } else if (std.mem.eql(u8, key, "ai-agent-working-dir")) {
         self.@"ai-agent-working-dir" = self.dupeString(allocator, value) orelse return;
     } else if (std.mem.eql(u8, key, "jina-api-key")) {
@@ -1782,6 +1807,8 @@ pub fn writeHelp(writer: anytype) !void {
         \\  --ai-agent-permission <mode> Agent tool permission: ask | auto | full
         \\  --ai-agent-command-timeout-ms <ms> Agent command timeout budget
         \\  --ai-agent-output-limit <bytes> Max bytes returned by each tool
+        \\  --ai-agent-usage-check <bool> Test usage before answering (experimental)
+        \\  --ai-agent-install-check <bool> Ask before existing software is changed
         \\  --ai-agent-working-dir <path> Default working directory for agent local commands
         \\  --working-directory <path>  Working directory for the first terminal
         \\  --jina-api-key <key>         API key for Jina web search/read ($websearch, $webread)
@@ -2199,6 +2226,8 @@ const default_config_template =
     \\# ai-agent-permission = ask       # ask | auto | full
     \\# ai-agent-command-timeout-ms = 60000
     \\# ai-agent-output-limit = 16384
+    \\# ai-agent-usage-check = false   # test usage before answering (experimental)
+    \\# ai-agent-install-check = false # ask before existing software is changed
     \\# ai-agent-working-dir =          # default dir for downloads/clones (empty = unset)
     \\# ai-distill-suggest = false      # auto-suggest distilling reusable tasks into a skill
     \\# http-use-system-proxy = false  # send AI provider HTTP through a proxy
@@ -2869,6 +2898,19 @@ test "config: confirm-close-running-program defaults true and parses false" {
     try std.testing.expect(cfg.@"confirm-close-running-program");
     cfg.applyKeyValue(allocator, "confirm-close-running-program", "false", ".");
     try std.testing.expect(!cfg.@"confirm-close-running-program");
+}
+
+test "config: the agent's software checks parse booleans and ignore others" {
+    const allocator = std.testing.allocator;
+    var cfg = Config{};
+    defer cfg.deinit(allocator);
+    inline for (.{ "ai-agent-install-check", "ai-agent-usage-check" }) |key| {
+        try std.testing.expect(!@field(cfg, key));
+        cfg.applyKeyValue(allocator, key, "true", ".");
+        try std.testing.expect(@field(cfg, key));
+        cfg.applyKeyValue(allocator, key, "maybe", ".");
+        try std.testing.expect(@field(cfg, key));
+    }
 }
 
 test "config: ai-agent-working-dir parses from a config line" {

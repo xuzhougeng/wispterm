@@ -344,6 +344,85 @@ original code, including indentation. Replies use native text drawing, so model
 HTML and scripts are never executed. This remains a lightweight Markdown subset,
 not a full browser-based GFM renderer.
 
+## Install check
+
+`conda install blast=2.16.0` can quietly downgrade the copy you already use, and
+a line added to `~/.bashrc` for the new version can break the old one. With
+`ai-agent-install-check = true` (off by default), WispTerm looks before and after
+such work. Its questions come up whatever `ai-agent-permission` says, `full`
+included.
+
+**Before an install** WispTerm runs the command with `--dry-run` and asks you
+when it would downgrade, remove or replace software you already have. If you
+decline, the agent learns what would have changed and has to find another way.
+
+- Covered: `conda`, `mamba` and `micromamba` (`install`, `update`, `remove`,
+  `env remove`, and `create` over an existing environment), `pip` and `uv pip`.
+- Not covered: managers without a dry run, such as R's `install.packages` and
+  `make install`, and installs started from inside a script file.
+- Newer versions of packages the command does not name do not trigger the
+  question. Environments the agent created in the same conversation do not either.
+- An install typed right after `<ctrl-c>` waits for the prompt. Without a shell
+  prompt it is not typed at all, and the agent learns why.
+- The dry run takes about as long as the solver needs. After 150 seconds without
+  an answer WispTerm asks you instead of guessing.
+
+**After the work** WispTerm compares the machine with how it was, before you see
+the reply.
+
+- Before the first command that may change software, it notes the environment of a
+  new login and the programs in `PATH` and in your conda environments. This takes
+  a few seconds. Such commands are package managers, installers, changes to shell
+  startup files, and files put into or taken out of a `bin` folder. Everyday work
+  (`git pull`, running a script, moving data files) triggers nothing. A script
+  that changes programs without `install` or `setup` in its name is not noticed.
+- **A new default needs your consent.** When a name you already used starts
+  another program in a new terminal, WispTerm asks whether to keep that. If you
+  decline, the agent has to put the earlier default back and give you another way
+  to start the new software. You are asked once for each name.
+- Older copies with the same names are run with `--version` in the old and in the
+  new login environment. Copies that no longer work, were replaced or removed are
+  reported: the agent has to undo what it caused or tell you, and if a copy is
+  still broken, the reply ends with a note that lists it.
+- A terminal that is still busy cannot be compared. WispTerm tries again before
+  every later reply until it worked, and a note below the reply says so when no
+  follow-up is scheduled.
+- The notes stay on the machine they describe, in `~/.cache/wispterm/`, readable
+  only by you, and are deleted after a week. The environment in them is never sent
+  to the model.
+
+It works in SSH and WSL terminals, and for local commands on macOS and Linux. The
+comparison needs bash or zsh as the login shell.
+
+## Usage check (experimental)
+
+After an install, a command can work for the agent and fail for you: the agent
+uses full paths and the variables of its own shell, while your next terminal may
+not activate the environment or may find an older copy first. With
+`ai-agent-usage-check = true` (off by default) the agent has to try the usage it
+tells you. Answers take longer, and correct usage is sometimes sent back.
+
+- The agent gets the `usage_check` tool. It runs the steps meant for you in a
+  brand-new login shell on the same machine, through the terminal you already
+  opened, and passes only if every step succeeds and the expected version is
+  printed. It refuses to install, remove or change anything.
+- When a reply about installed software contains usage that has not passed since
+  the last change, WispTerm sends the reply back to the model, at most twice.
+  If untested usage is still there, the reply ends with a note that lists it.
+- `usage_check` also looks at every program that was installed together with the
+  ones the agent ran, and lists each name that still reaches another copy
+  (`blastn` is new, `blastp` is not). The agent has to fix that, or name those
+  programs and the folder of the new copy in its reply.
+- Options count as well: each one in the reply (`--auto`) has to appear in a
+  passed check of the same program. So does the order: a command that was only
+  tested after an activation or an `export` has to come after it in the reply.
+- What is compared is the environment, the program, its options and the loaded
+  package. Option values and file names are not. Commands that change something,
+  such as an upgrade, are not tested.
+
+The login shell must be bash or zsh; on Windows the check needs an SSH or WSL
+terminal.
+
 ## Markdown Export
 
 Use the command center to run `Export Copilot Markdown` for the full transcript,

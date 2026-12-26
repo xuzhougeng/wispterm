@@ -42,6 +42,7 @@ const agent_mcp_config = @import("mcp_config.zig");
 const agent_mcp_activate = @import("mcp_activate.zig");
 const agent_weixin = @import("weixin.zig");
 const agent_ui_screenshot = @import("ui_screenshot.zig");
+const agent_usage_check = @import("usage_check.zig");
 const platform_dirs = @import("../platform/dirs.zig");
 
 // ---------------------------------------------------------------------------
@@ -139,6 +140,9 @@ fn dispatchToolCall(ctx: *ToolContext, call: ToolCall) ![]u8 {
         const command = tool_args.string(args.value, "command") orelse return ctx.allocator.dupe(u8, "Missing command");
         const timeout_ms = tool_args.int(args.value, "timeout_ms") orelse ctx.settings.command_timeout_ms;
         return agent_exec.sshSessionExec(ctx, surface_id, command, timeout_ms);
+    }
+    if (std.mem.eql(u8, call.name, "usage_check")) {
+        return agent_usage_check.run(ctx, call.arguments);
     }
     if (std.mem.eql(u8, call.name, "wsl_session_exec")) {
         const args = tool_args.parse(ctx.allocator, call.arguments) orelse return ctx.allocator.dupe(u8, "Invalid tool arguments");

@@ -320,6 +320,8 @@ pub fn init(allocator: std.mem.Allocator, app: *App) !AppWindow {
         .permission = app.ai_agent_permission,
         .command_timeout_ms = app.ai_agent_command_timeout_ms,
         .output_limit = app.ai_agent_output_limit,
+        .usage_check = app.ai_agent_usage_check,
+        .install_check = app.ai_agent_install_check,
         .memory_enabled = app.ai_memory_enabled,
         .distill_suggest_enabled = app.ai_distill_suggest,
     });
@@ -6247,6 +6249,8 @@ fn applyReloadedConfig(allocator: std.mem.Allocator, cfg: *const Config) void {
         .permission = cfg.@"ai-agent-permission",
         .command_timeout_ms = cfg.@"ai-agent-command-timeout-ms",
         .output_limit = cfg.@"ai-agent-output-limit",
+        .usage_check = cfg.@"ai-agent-usage-check",
+        .install_check = cfg.@"ai-agent-install-check",
         .memory_enabled = cfg.@"ai-memory-enabled",
         .distill_suggest_enabled = cfg.@"ai-distill-suggest",
     });

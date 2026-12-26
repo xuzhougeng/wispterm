@@ -31,6 +31,11 @@ pub const AgentSettings = struct {
     /// When true, the Copilot may append a "distill this into a skill?" prompt
     /// after tool-heavy turns (config `ai-distill-suggest`). Off by default.
     distill_suggest_enabled: bool = false,
+    /// Testing the usage told to the user (config `ai-agent-usage-check`).
+    usage_check: bool = false,
+    /// Asking before and after work that changes software the user already has
+    /// (config `ai-agent-install-check`).
+    install_check: bool = false,
     dynamic_tools: []const ai_chat_protocol.DynamicToolSpec = &.{},
     dynamic_binary_tools: []const DynamicBinaryTool = &.{},
     mcp_tools: []const McpTool = &.{},
@@ -408,6 +413,10 @@ pub const ToolContext = struct {
     /// intentionally distinct from a persisted conversation session ID.
     agent_instance_id: terminal_lease.AgentId = 0,
     copilot: bool = false,
+    /// Environments the agent created in this conversation (names or paths).
+    created_envs: []const []const u8 = &.{},
+    /// What the conversation knows about the software the user had.
+    software: ?*@import("../../agent_tools/software_state.zig").State = null,
     reply_context: ?OwnedReplyContext = null,
     schedule_context: ?ScheduleContext = null,
     schedule_continuation: ?ScheduleContinuationFn = null,

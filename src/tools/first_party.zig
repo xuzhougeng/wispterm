@@ -36,6 +36,7 @@ const static_definitions = [_]Definition{
     .{ .name = "terminal_focus", .label = "terminal_focus", .description = "Focus a terminal surface in the visible WispTerm UI.", .category = .terminal },
     .{ .name = "terminal_reconnect", .label = "terminal_reconnect", .description = "Reconnect an exited Agent-owned SSH terminal in place.", .category = .terminal },
     .{ .name = "ssh_session_exec", .label = "ssh_session_exec", .description = "Run a shell command in an already-open SSH terminal surface.", .category = .terminal },
+    .{ .name = "usage_check", .label = "usage_check", .description = "Run the usage the agent is about to give you in a new login shell and check the version (needs ai-agent-usage-check = true).", .category = .terminal },
     .{ .name = "terminal_repl_exec", .label = "terminal_repl_exec", .description = "Send text to an already-open interactive REPL or agent app.", .category = .terminal },
     .{ .name = "terminal_answer_prompt", .label = "terminal_answer_prompt", .description = "Answer an approval prompt in an agent terminal surface.", .category = .terminal },
     .{ .name = "ask_user", .label = "ask_user", .description = "Ask the user a blocking multiple-choice question.", .category = .agent },

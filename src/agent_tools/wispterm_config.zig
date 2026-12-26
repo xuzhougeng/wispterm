@@ -77,6 +77,8 @@ const key_specs = [_]KeySpec{
     .{ .name = "ai-agent-permission", .kind = .one_of, .default_value = "ask", .values = agent_permissions[0..] },
     .{ .name = "ai-agent-command-timeout-ms", .kind = .uint, .default_value = "60000" },
     .{ .name = "ai-agent-output-limit", .kind = .uint, .default_value = "16384" },
+    .{ .name = "ai-agent-usage-check", .kind = .boolean, .default_value = "false", .values = bool_values[0..] },
+    .{ .name = "ai-agent-install-check", .kind = .boolean, .default_value = "false", .values = bool_values[0..] },
     .{ .name = "ai-agent-working-dir", .kind = .string, .default_value = "" },
     .{ .name = "jina-api-key", .kind = .string, .default_value = "", .secret = true },
     .{ .name = "windows-conpty", .kind = .one_of, .default_value = "auto", .values = windows_conpty_values[0..] },
