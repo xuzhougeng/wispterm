@@ -59,6 +59,61 @@
 
 通过 [SSH 端口转发](docs/port-forwarding.md)在内嵌浏览器里打开远程服务。把常用的标签页和分屏保存成工作区配方，下次直接恢复布局。还可以在多台电脑间[加密同步](docs/sync.md) SSH 主机、模型配置、密码和智能体历史。
 
+### 控制另一台电脑
+
+在一台电脑上操作另一台电脑的终端，比如用笔记本操作工作站。配置可以交给智能体：把第一段 prompt 发给被控制电脑上的副驾、Claude Code 或 Codex，第二段发给你手边那台电脑上的。两台都要装 WispTerm 1.50 或更新版本，还要有一个自己部署的[中继](remote/README.md)。
+
+**1. 在被控制的电脑上。** 先填好开头两行。
+
+```text
+请配置这台电脑，让我能从另一台电脑控制它的 WispTerm。
+中继地址：<https://your-relay.example.com>
+权限：只读（要让另一台电脑能输入和运行命令，就改成“可写”）
+
+1. 先确认你就运行在这台电脑上，不是在 SSH 会话里。如果你在 WSL 里，WispTerm 和它的配置在 Windows 那一侧。WispTerm 需要 1.50 或更新版本。
+2. 如果上面的中继地址没有填，停下来问我。如果我还没有中继，按 https://github.com/xuzhougeng/wispterm/blob/main/remote/README.md 给我讲清楚有哪些部署方式，我同意之前不要部署。
+3. 检查中继：向 <中继地址>/ws/controller 发一个 WebSocket 升级请求（HTTP/1.1），不带 session 参数。返回 HTTP 400 “session key required” 就是正常。返回其他结果就停下来告诉我：地址不对，或者中继版本太旧。
+4. 找到配置文件。如果 WispTerm 程序旁边有 wispterm.conf，就用它；否则：
+   Windows：%APPDATA%\wispterm\config
+   macOS：~/Library/Application Support/wispterm/config
+   Linux：$XDG_CONFIG_HOME/wispterm/config，或 ~/.config/wispterm/config
+   里面可能有密钥，不要输出整个文件，只看需要的那几行。
+5. 在同一目录备份，再按“键 = 值”的格式设置下面几项，每项只保留一行生效的，其他内容不要动：
+   remote-enabled = true
+   remote-server-url = 中继地址
+   agent-control-remote = read（上面选了可写就用 write）
+   remote-session-key：已经有值就保留；没有就生成 32 位随机十六进制字符，直接写进文件。任何时候都不要显示这个值。
+6. 不要重启 WispTerm，因为你可能就运行在它里面。告诉我改了什么、备份在哪里，然后请我自己完成剩下的步骤：
+   - 完全退出 WispTerm，再重新打开。
+   - 打开命令中心（Ctrl+Shift+P，macOS 是 Cmd+Shift+P），运行“配对控制设备”，选好权限，复制配对码。
+   - 把配对码带到另一台电脑。它等同于密码，提醒我不要发给你或其他 AI。
+```
+
+**2. 在你手边的电脑上。** 不用填任何内容。
+
+```text
+请配置这台电脑，让我能用 wisptermctl 控制另一台电脑上的 WispTerm。
+
+1. 先确认你就运行在这台电脑上，不是在 SSH 会话里。如果你在 WSL 里，WispTerm 和它的配置在 Windows 那一侧，wisptermctl 也要用 Windows 版。WispTerm 需要 1.50 或更新版本。
+2. 安装 wisptermctl，它需要单独下载：
+   - 从 https://github.com/xuzhougeng/wispterm/releases 下载 wisptermctl-v<版本号>.zip，版本要和已安装的 WispTerm 一致。查不到版本就问我。
+   - 用 GitHub releases API 列出的 sha256 digest 校验这个 zip。
+   - 只把适合本机系统和 CPU 的那个程序复制到我用户目录下固定的位置（例如 ~/.local/bin，Windows 用 %LOCALAPPDATA%\Programs\wisptermctl）。这个目录不在用户 PATH 里就加进去。如果已经装过 wisptermctl，替换前先问我。
+   - 运行 wisptermctl --help，确认它能启动。
+3. 找到配置文件。如果 WispTerm 程序旁边有 wispterm.conf，就用它；否则：
+   Windows：%APPDATA%\wispterm\config
+   macOS：~/Library/Application Support/wispterm/config
+   Linux：$XDG_CONFIG_HOME/wispterm/config，或 ~/.config/wispterm/config
+   里面可能有密钥，不要输出整个文件，只看需要的那几行。
+4. 在同一目录备份，再设置 agent-control-enabled = true，这一项只保留一行生效的，其他内容不要动。这里不需要中继地址，配对码里已经有了。
+5. 不要重启 WispTerm，因为你可能就运行在它里面。告诉我改了什么、备份在哪里，然后请我自己完成剩下的步骤：
+   - 完全退出 WispTerm，再重新打开。
+   - 打开命令中心（Ctrl+Shift+P，macOS 是 Cmd+Shift+P），运行“添加远程设备”，粘贴另一台电脑上的配对码，并起个短名字，比如 ws。配对码等同于密码，提醒我不要发给你或其他 AI。
+   - 新开一个终端，依次运行 wisptermctl remotes 和 wisptermctl --remote ws panes。第二条能列出另一台电脑的面板，就说明配好了。
+```
+
+配好以后，直接告诉智能体要做什么，例如：*用 `wisptermctl --remote ws` 在我的工作站上跑测试，告诉我退出码*。拿到**可写**权限的设备能在对方电脑上运行任意命令，所以只配对你信得过的电脑。命令、权限和取消配对的方法见[控制另一台设备](docs/agent-control.md#control-another-device)（英文）。
+
 <details>
 <summary>终端渲染、智能体工具与隐私</summary>
 

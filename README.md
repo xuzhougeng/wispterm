@@ -58,6 +58,61 @@ Open **Command Center** with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> (
 
 Open a remote service in the embedded browser through an [SSH tunnel](docs/port-forwarding.md). Save your tabs and splits as a workspace recipe to use again. [Encrypted sync](docs/sync.md) can carry SSH hosts, AI profiles, passwords and agent history between machines.
 
+### Control another computer
+
+Use the terminals of one computer from another, for example your workstation from your laptop. Let an agent do the setup: paste the first prompt into Copilot, Claude Code or Codex on the computer to be controlled, and the second one on the computer you work from. You need WispTerm 1.50 or later on both, and a [relay](remote/README.md) you host yourself.
+
+**1. On the computer to be controlled.** Fill in the first two lines.
+
+```text
+Set up this computer so that I can control its WispTerm from another computer.
+Relay URL: <https://your-relay.example.com>
+Access: read   (change to "write" to let the other computer type and run commands)
+
+1. Make sure you are running on this computer itself, not inside an SSH session. If you are in WSL, WispTerm and its config are on the Windows side. WispTerm must be 1.50 or later.
+2. If the relay URL above is not filled in, stop and ask me. If I have no relay yet, explain the options in https://github.com/xuzhougeng/wispterm/blob/main/remote/README.md and deploy nothing until I agree.
+3. Check the relay: send a WebSocket upgrade request (HTTP/1.1) to <relay URL>/ws/controller without a session parameter. HTTP 400 "session key required" means it works. On any other answer, stop and tell me: the URL is wrong or the relay is too old.
+4. Find the config file. If wispterm.conf exists next to the WispTerm program, use that one. Otherwise:
+   Windows: %APPDATA%\wispterm\config
+   macOS: ~/Library/Application Support/wispterm/config
+   Linux: $XDG_CONFIG_HOME/wispterm/config, or ~/.config/wispterm/config
+   It can contain secrets, so do not print the whole file. Look only at the lines you need.
+5. Back it up in the same folder, then set these keys as "key = value", one active line each, and change nothing else:
+   remote-enabled = true
+   remote-server-url = the relay URL
+   agent-control-remote = read or write, as chosen above
+   remote-session-key: keep it if it already has a value. Otherwise generate 32 random hex characters and write them straight to the file. Never show this value.
+6. Do not restart WispTerm, because you may be running inside it. Tell me what you changed and where the backup is, then ask me to do the rest myself:
+   - Quit WispTerm completely and open it again.
+   - Open the command center (Ctrl+Shift+P, or Cmd+Shift+P on macOS), run "Pair Controlling Device", choose the access, and copy the pairing code.
+   - Take the code to the other computer. It works like a password, so I must not paste it to you or any other AI.
+```
+
+**2. On the computer you work from.** Nothing to fill in.
+
+```text
+Set up this computer so that I can control WispTerm on my other computer with wisptermctl.
+
+1. Make sure you are running on this computer itself, not inside an SSH session. If you are in WSL, WispTerm and its config are on the Windows side, and you need the Windows build of wisptermctl. WispTerm must be 1.50 or later.
+2. Install wisptermctl. It is a separate download:
+   - From https://github.com/xuzhougeng/wispterm/releases take wisptermctl-v<version>.zip of the same version as the installed WispTerm. If you cannot tell the version, ask me.
+   - Check the zip against the sha256 digest that the GitHub releases API lists for it.
+   - Copy only the program for this OS and CPU to a permanent folder of my user account (for example ~/.local/bin, or %LOCALAPPDATA%\Programs\wisptermctl on Windows). Add that folder to my user PATH if it is missing. If a wisptermctl is already installed, ask before replacing it.
+   - Run "wisptermctl --help" to confirm that it starts.
+3. Find the config file. If wispterm.conf exists next to the WispTerm program, use that one. Otherwise:
+   Windows: %APPDATA%\wispterm\config
+   macOS: ~/Library/Application Support/wispterm/config
+   Linux: $XDG_CONFIG_HOME/wispterm/config, or ~/.config/wispterm/config
+   It can contain secrets, so do not print the whole file. Look only at the lines you need.
+4. Back it up in the same folder, then set agent-control-enabled = true, with one active line for that key, and change nothing else. The relay address is not needed here: it is in the pairing code.
+5. Do not restart WispTerm, because you may be running inside it. Tell me what you changed and where the backup is, then ask me to do the rest myself:
+   - Quit WispTerm completely and open it again.
+   - Open the command center (Ctrl+Shift+P, or Cmd+Shift+P on macOS), run "Add Remote Device", paste the pairing code from the other computer, and give it a short name such as ws. The code works like a password, so I must not paste it to you or any other AI.
+   - In a new terminal, run "wisptermctl remotes", then "wisptermctl --remote ws panes". If the second one lists the other computer's panes, it works.
+```
+
+After that, ask your agent for what you need, for example: *use `wisptermctl --remote ws` to run the tests on my workstation and tell me the exit code*. A device with **write** access can run any command on the other computer, so pair only computers you trust. See [Control another device](docs/agent-control.md#control-another-device) for the commands, permissions and how to remove a pairing.
+
 <details>
 <summary>Terminal rendering, agent tools and privacy</summary>
 
