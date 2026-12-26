@@ -39,7 +39,7 @@ server {
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
-    http2 on;
+    http2 on;  # nginx older than 1.25.1: remove this line and use `listen 443 ssl http2;`
     server_name remote.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/remote.example.com/fullchain.pem;

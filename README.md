@@ -62,9 +62,25 @@ Open a remote service in the embedded browser through an [SSH tunnel](docs/port-
 
 Use the terminals of one computer from another, for example your workstation from your laptop. The computer to be controlled runs WispTerm 1.50 or later on Windows or macOS. The other one needs only [`wisptermctl`](docs/agent-control.md#control-another-device), on Windows, macOS or Linux. They meet at a [relay](remote/README.md) you host yourself.
 
-Any coding agent can do the setup. Paste the first prompt on the computer to be controlled and the second on the computer you work from.
+Any coding agent can do the setup. There are three prompts: one for the relay, one for the computer to be controlled and one for the computer you work from.
 
-**1. On the computer to be controlled.** Fill in the first three lines.
+**1. The relay.** You need a Linux server and a domain name that points to it. Paste this on the server, or on a computer that can reach it over SSH, and fill in the two lines. Skip it if you already have a relay deployed from WispTerm 1.50 or later. Without a server, you can [deploy to Cloudflare Workers](remote/README.md#option-a--cloudflare-workers) instead.
+
+```text
+Deploy a WispTerm Remote relay that my computers can connect through.
+Server: <"this machine", or an SSH host such as root@203.0.113.10>
+Domain: <relay.example.com>
+
+1. If the server or the domain is not filled in, stop and ask me. Check that the domain resolves to the server and that Docker Compose, nginx and certbot are there. Ask before you install anything or open ports 80 and 443 in a firewall. If a web server already runs there, add this domain to it and leave its other sites alone.
+2. On the server, clone https://github.com/xuzhougeng/wispterm and follow section B2 of remote/README.md. If the relay is already installed, update it and keep its .env.
+3. For a new relay, write remote/.env yourself, readable only by its owner: ADMIN_USERNAME=admin, a random admin password as ADMIN_PASSWORD_HASH, and a random SESSION_SIGNING_SECRET. Save the password in a file on the server that only its owner can read. Tell me where it is, but do not print the password or the secret.
+4. Get the HTTPS certificate before you enable the nginx config, which refers to it. Ask me for an email address and whether I accept the Let's Encrypt terms. Make sure the certificate renews by itself. Keep port 8787 on 127.0.0.1.
+5. Check it with this command. The first line must say "101 Switching Protocols"; the timeout after it is normal.
+   curl -sSi --http1.1 -m 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' 'https://<domain>/ws/controller?session=check'
+   Then give me the relay URL: https://<domain>
+```
+
+**2. On the computer to be controlled.** Fill in the first three lines, with the relay URL from step 1.
 
 ```text
 Set up this computer so that I can control its WispTerm from another computer.
@@ -80,7 +96,7 @@ Name of the other computer: laptop
 5. If wisptermctl says that WispTerm is not on the relay, ask me to quit and reopen WispTerm. Do not restart it yourself: you may be running inside it. Then "wisptermctl host status" should show "online":true.
 ```
 
-**2. On the computer you work from.** Nothing to fill in.
+**3. On the computer you work from.** Nothing to fill in.
 
 ```text
 Set up this computer so that I can control WispTerm on my other computer with wisptermctl. WispTerm is not needed here.

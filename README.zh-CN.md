@@ -63,9 +63,25 @@
 
 在一台电脑上操作另一台电脑的终端，比如用笔记本操作工作站。被控制的电脑要运行 WispTerm 1.50 或更新版本（Windows 或 macOS）；你手边这台只需要 [`wisptermctl`](docs/agent-control.md#control-another-device)，Windows、macOS、Linux 都行。两台电脑通过你自己部署的[中继](remote/README.md)连接。
 
-配置可以交给任何编程智能体：第一段 prompt 发给被控制电脑上的智能体，第二段发给你手边电脑上的。
+配置可以交给任何编程智能体。一共三段 prompt，分别用来部署中继、配置被控制的电脑、配置你手边的电脑。
 
-**1. 在被控制的电脑上。** 先填好开头三行。
+**1. 部署中继。** 需要一台 Linux 服务器和一个指向它的域名。把下面这段发给服务器上的智能体，或者能用 SSH 连上服务器的电脑上的智能体，先填好服务器和域名两行。已经有用 WispTerm 1.50 或更新版本的代码部署的中继，就跳过这一步。没有服务器的话，也可以[部署到 Cloudflare Workers](remote/README.md#option-a--cloudflare-workers)（英文）。
+
+```text
+请部署一个 WispTerm Remote 中继，让我的几台电脑通过它互相连接。
+服务器：<“本机”，或 SSH 地址，例如 root@203.0.113.10>
+域名：<relay.example.com>
+
+1. 服务器或域名没有填，就停下来问我。先检查域名是否解析到这台服务器，以及有没有 Docker Compose、nginx 和 certbot。安装软件、在防火墙上开放 80 和 443 端口之前先问我。如果服务器上已经有网站在运行，就在现有的 Web 服务器里加上这个域名，不要动其他站点。
+2. 在服务器上克隆 https://github.com/xuzhougeng/wispterm ，按 remote/README.md 的 B2 一节部署。如果已经装过中继，就更新它，保留原来的 .env。
+3. 新部署时由你来写 remote/.env，只允许所有者读取：ADMIN_USERNAME=admin，随机生成管理员密码并把哈希填入 ADMIN_PASSWORD_HASH，再随机生成 SESSION_SIGNING_SECRET。把密码存到服务器上一个只有所有者能读的文件里，告诉我文件在哪，但不要把密码和密钥显示出来。
+4. nginx 配置会用到 HTTPS 证书，所以先申请证书，再启用配置。申请前问我用哪个邮箱、是否同意 Let's Encrypt 的条款。确认证书会自动续期。8787 端口只监听 127.0.0.1，不要改。
+5. 用下面的命令检查。返回的第一行必须有 101 Switching Protocols，之后出现超时是正常的。
+   curl -sSi --http1.1 -m 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' 'https://<域名>/ws/controller?session=check'
+   最后把中继地址告诉我：https://<域名>
+```
+
+**2. 在被控制的电脑上。** 先填好开头三行，中继地址就是第 1 步得到的地址。
 
 ```text
 请配置这台电脑，让我能从另一台电脑控制它的 WispTerm。
@@ -81,7 +97,7 @@
 5. 如果 wisptermctl 提示 WispTerm 还没连上中继，请我自己退出并重新打开 WispTerm。你不要去重启它，因为你可能就运行在它里面。之后 wisptermctl host status 应该显示 "online":true。
 ```
 
-**2. 在你手边的电脑上。** 不用填任何内容。
+**3. 在你手边的电脑上。** 不用填任何内容。
 
 ```text
 请配置这台电脑，让我能用 wisptermctl 控制另一台电脑上的 WispTerm。这台电脑不需要安装 WispTerm。
