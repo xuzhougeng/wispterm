@@ -485,6 +485,17 @@ rejection, WispTerm can reduce this to 32 KiB and retry the model once without
 repeating the tools. These byte limits cover tool results only. Long chat
 histories, images and other inputs still count toward the model's token limit.
 
+## When a model does not finish properly
+
+- **Empty or garbled reply.** Some models end their turn without any text, or
+  with mostly punctuation, often after long work. WispTerm asks the model once
+  for its answer. If that does not help, a note below the reply says so.
+- **Conversation too long.** When the request still does not fit after the retry
+  described above, a note explains why the work stopped. The steps already done
+  stay in the conversation.
+- **A tool that fails.** The error goes back to the model as the result, so that
+  it can try another way. It does not end the conversation.
+
 ## MCP Servers (external tools)
 
 WispTerm acts as an MCP (Model Context Protocol) **host**: the Copilot can call
