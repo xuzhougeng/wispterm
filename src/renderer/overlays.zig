@@ -8041,6 +8041,7 @@ const SettingsPageTestContext = struct {
 
     fn restore(self: SettingsPageTestContext) void {
         settingsState().close(AppWindow.g_allocator);
+        pair_ui.invalidateDevices(std.testing.allocator); // the list was read with it
         AppWindow.tab.g_tabs = self.tabs;
         AppWindow.tab.g_tab_count = self.tab_count;
         if (self.tab_count > 0) AppWindow.tab.switchTab(self.active_tab);
