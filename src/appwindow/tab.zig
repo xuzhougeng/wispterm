@@ -15,6 +15,7 @@ const remote_hub = @import("../remote_hub.zig");
 const ctl_activity = &@import("../ctl/activity.zig").shared;
 const session_persist = @import("../session_persist.zig");
 const program_resume = @import("program_resume.zig");
+const pane_rerun = @import("pane_rerun.zig");
 const recipe_store = @import("../recipe/store.zig");
 const ai_chat = @import("../assistant/conversation/session.zig");
 const ai_history_session = @import("../terminal_agents/sessions/session.zig");
@@ -1437,9 +1438,33 @@ pub const CloseResult = enum {
 /// Close the focused split. Returns what happened so the caller can handle side effects.
 pub fn closeFocusedSplit(allocator: std.mem.Allocator) CloseResult {
     const t = activeTab() orelse return .no_op;
+    return closePane(allocator, active_tab_state.g_active_tab, t.focused);
+}
+
+/// Where a terminal surface is among this window's tabs.
+pub const PaneLocation = struct { tab_index: usize, handle: SplitTree.Node.Handle };
+
+/// The pane showing the surface with this id, or null when this window has none.
+pub fn locateSurface(surface_id: []const u8) ?PaneLocation {
+    for (g_tabs[0..g_tab_count], 0..) |maybe_tab, tab_index| {
+        const t = maybe_tab orelse continue;
+        if (t.kind != .terminal) continue;
+        var it = t.tree.surfaces();
+        while (it.next()) |entry| {
+            if (std.mem.eql(u8, &entry.surface.remote_id, surface_id)) return .{ .tab_index = tab_index, .handle = entry.handle };
+        }
+    }
+    return null;
+}
+
+/// Close one pane of any tab. Focus stays where it is, unless the pane had it.
+/// A tab that is not a split, or not a terminal, is closed as a whole.
+pub fn closePane(allocator: std.mem.Allocator, tab_index: usize, handle: SplitTree.Node.Handle) CloseResult {
+    if (tab_index >= g_tab_count) return .no_op;
+    const t = g_tabs[tab_index] orelse return .no_op;
     if (t.kind != .terminal) {
         if (g_tab_count <= 1) return .close_window;
-        closeTab(active_tab_state.g_active_tab, allocator);
+        closeTab(tab_index, allocator);
         return .closed_tab;
     }
 
@@ -1447,7 +1472,7 @@ pub fn closeFocusedSplit(allocator: std.mem.Allocator) CloseResult {
         if (g_tab_count <= 1) {
             return .close_window;
         } else {
-            closeTab(active_tab_state.g_active_tab, allocator);
+            closeTab(tab_index, allocator);
             return .closed_tab;
         }
     }
@@ -1456,16 +1481,19 @@ pub fn closeFocusedSplit(allocator: std.mem.Allocator) CloseResult {
     // names a different node afterwards (possibly a split, which would leave
     // keystrokes with no pane to go to). Remember the pane itself and look it
     // up in the new tree.
-    const next_focus = t.tree.goto(allocator, t.focused, .next_wrapped) catch null;
+    const next_focus = if (handle == t.focused)
+        t.tree.goto(allocator, handle, .next_wrapped) catch null
+    else
+        t.focused;
     const next_pane: ?SplitTree.Pane = if (next_focus) |nf| blk: {
-        if (nf == t.focused or nf.idx() >= t.tree.nodes.len) break :blk null;
+        if (nf == handle or nf.idx() >= t.tree.nodes.len) break :blk null;
         break :blk switch (t.tree.nodes[nf.idx()]) {
             .leaf => |pane| pane,
             .split => null,
         };
     } else null;
 
-    const new_tree = t.tree.remove(allocator, t.focused) catch {
+    const new_tree = t.tree.remove(allocator, handle) catch {
         std.debug.print("Failed to remove split from tree\n", .{});
         return .no_op;
     };
@@ -1478,15 +1506,15 @@ pub fn closeFocusedSplit(allocator: std.mem.Allocator) CloseResult {
         if (g_tab_count <= 1) {
             return .close_window;
         } else {
-            closeTab(active_tab_state.g_active_tab, allocator);
+            closeTab(tab_index, allocator);
             return .closed_tab;
         }
     }
 
     // Find valid focus in new tree
     var it = t.tree.surfaces();
-    if (paneHandleIn(&t.tree, next_pane)) |handle| {
-        t.focused = handle;
+    if (paneHandleIn(&t.tree, next_pane)) |kept| {
+        t.focused = kept;
     } else if (it.next()) |entry| {
         t.focused = entry.handle;
     } else {
@@ -1845,7 +1873,7 @@ pub fn snapshotTab(arena: std.mem.Allocator, t: *const TabState) !session_persis
     }
 
     return session_persist.TabSnap{
-        .title_override = try snapshotFocusedTitleOverride(arena, t),
+        .title_override = try snapshotTitleOverride(arena, t.focusedSurface()),
         .focused_leaf = focused_leaf,
         .zoomed_leaf = zoomed_leaf,
         .tree = tree,
@@ -1854,8 +1882,8 @@ pub fn snapshotTab(arena: std.mem.Allocator, t: *const TabState) !session_persis
     };
 }
 
-pub fn snapshotFocusedTitleOverride(arena: std.mem.Allocator, t: *const TabState) !?[]const u8 {
-    const surface = t.focusedSurface() orelse return null;
+pub fn snapshotTitleOverride(arena: std.mem.Allocator, maybe_surface: ?*const Surface) !?[]const u8 {
+    const surface = maybe_surface orelse return null;
     if (surface.title_override_len == 0) return null;
     return try arena.dupe(u8, surface.title_override[0..surface.title_override_len]);
 }
@@ -2049,6 +2077,23 @@ fn surfaceFromSnapImpl(
                 cwd_owned = try platform_pty_command.allocCwdFromUtf8(gpa, c);
                 break :blk platform_pty_command.cwdFromOwned(cwd_owned.?);
             } else null;
+
+            if (sh.rerun) |rerun| {
+                if (pane_rerun.restore(rerun, .{
+                    .allocator = gpa,
+                    .cols = cols,
+                    .rows = rows,
+                    .scrollback_limit = g_scrollback_limit,
+                    .cursor_style = cursor_style,
+                    .cursor_blink = cursor_blink,
+                    .cwd = cwd_w,
+                    .terminal_capabilities = g_ssh_terminal_capabilities,
+                })) |surface| {
+                    surface.attachRemoteHub(g_remote_hub);
+                    return surface;
+                }
+                // Not worth losing the whole tab over: open a shell there.
+            }
 
             const surface = if (sh.pi_launch_kind == .wsl) blk: {
                 var wsl_buf: [512]u8 = undefined;
@@ -2324,6 +2369,7 @@ fn collectSnapshot(arena: *std.heap.ArenaAllocator, purpose: SnapshotPurpose) !s
             tabs[written] = snapshotTab(alloc, t) catch continue;
             if (purpose == .startup and t.kind == .terminal) {
                 program_resume.capture(alloc, &t.tree, &tabs[written].tree);
+                pane_rerun.capture(alloc, &t.tree, &tabs[written].tree);
             }
             written += 1;
         }
@@ -2379,6 +2425,8 @@ pub fn restoreSessionFromFile(
     defer loaded.deinit();
 
     session_persist.normalize(&loaded.value);
+    // Like Program Resume, only while the control API that started them is on.
+    if (agent_control_active) session_persist.prepareReruns(&loaded.value) else session_persist.dropReruns(&loaded.value);
     session_persist.prepareStartupPrograms(allocator, &loaded.value);
 
     const purpose: SnapshotPurpose = if (agent_control_active) .startup else .layout;
@@ -3429,6 +3477,74 @@ test "tab: closeFocusedSplit closes a focused preview and refocuses the terminal
         },
         .split => return error.FocusedIsSplit,
     }
+}
+
+test "tab: closePane closes an unfocused pane of a background tab and keeps the focus" {
+    resetTestTabGlobals();
+    const gpa = std.testing.allocator;
+    const saved_active = active_tab_state.g_active_tab;
+    const saved_count = g_tab_count;
+    const saved_tabs = g_tabs[0..2].*;
+    defer {
+        active_tab_state.g_active_tab = saved_active;
+        g_tab_count = saved_count;
+        g_tabs[0..2].* = saved_tabs;
+        resetTestTabGlobals();
+    }
+
+    var surfaces: [2]Surface = undefined;
+    for (&surfaces, 0..) |*surface, i| {
+        surface.ref_count = 1;
+        surface.ssh_connection = null;
+        surface.cwd_path_len = 0;
+        surface.initial_cwd_path_len = 0;
+        surface.title_override_len = 0;
+        surface.remote_id = if (i == 0) "00000000000000a0".* else "00000000000000a1".*;
+        const t = try gpa.create(TabState);
+        t.* = .{ .tree = try SplitTree.init(gpa, surface) };
+        g_tabs[i] = t;
+    }
+    defer for (g_tabs[0..2]) |maybe_tab| {
+        const t = maybe_tab orelse continue;
+        t.deinit(gpa);
+        gpa.destroy(t);
+    };
+    g_tab_count = 2;
+
+    // Give the second tab two previews, then go back to the first one.
+    active_tab_state.g_active_tab = 1;
+    const background = g_tabs[1].?;
+    _ = splitIntoPreview(gpa) orelse return error.SplitIntoPreviewFailed;
+    _ = splitIntoPreview(gpa) orelse return error.SplitIntoPreviewFailed;
+    active_tab_state.g_active_tab = 0;
+
+    try std.testing.expect(locateSurface("00000000000000ff") == null);
+    const terminal = locateSurface("00000000000000a1").?;
+    try std.testing.expectEqual(@as(usize, 1), terminal.tab_index);
+    try std.testing.expectEqual(background.focused, terminal.handle);
+    background.tree.zoom(terminal.handle);
+
+    // Every other pane goes; the terminal keeps focus and zoom although its
+    // handle changes each time the tree is packed.
+    for (0..2) |_| {
+        var panes = background.tree.panes();
+        const victim = while (panes.next()) |entry| {
+            if (entry.pane == .preview) break entry.handle;
+        } else return error.NoPreview;
+        try std.testing.expectEqual(CloseResult.closed_split, closePane(gpa, 1, victim));
+        try std.testing.expect(background.focusedSurface() == &surfaces[1]);
+        try std.testing.expectEqual(background.focused, background.tree.zoomed.?);
+    }
+
+    // What is left is the whole tab, and closing it leaves the active one alone.
+    try std.testing.expectEqual(CloseResult.closed_tab, closePane(gpa, 1, background.focused));
+    try std.testing.expectEqual(@as(usize, 1), g_tab_count);
+    try std.testing.expectEqual(@as(usize, 0), active_tab_state.g_active_tab);
+    try std.testing.expect(locateSurface("00000000000000a1") == null);
+
+    // The last tab is never closed from here: that is for the window to do.
+    try std.testing.expectEqual(CloseResult.close_window, closePane(gpa, 0, .root));
+    try std.testing.expect(locateSurface("00000000000000a0") != null);
 }
 
 test "tab: closeFocusedSplit on the last terminal focuses a preview leaf, not a split node" {

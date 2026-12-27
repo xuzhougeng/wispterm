@@ -335,6 +335,9 @@ ctl_tracked: bool = false,
 /// Null for virtual/tmux panes (no child) and if the dup ever fails.
 respawn_command: ?platform_pty_command.OwnedCommandLine = null,
 respawn_cwd: ?platform_pty_command.OwnedCwd = null,
+/// Start that command again when this pane is restored after a restart
+/// (`wisptermctl run --persist`). UI thread only.
+persist: bool = false,
 
 /// Size information for this surface (screen size, cell size, padding).
 /// Used by the renderer to position content correctly.

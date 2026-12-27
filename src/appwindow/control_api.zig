@@ -31,6 +31,12 @@ var g_ctl_ui_state_mutex: app_io.Mutex = .{};
 var g_ctl_ui_state_json: []u8 = &.{}; // page_allocator-owned latest ui-state JSON
 var g_ctl_ui_state_last_ms = std.atomic.Value(i64).init(0);
 
+/// This window drew a frame whose panes or ui-state the throttle held back.
+/// Frames are drawn on demand, so there may be no later one to publish them:
+/// `flushPublished` does, from the idle branch of the loop.
+threadlocal var g_publish_owed = false;
+const publish_interval_ms: i64 = 200;
+
 const ctl_default_rows: u32 = 1000;
 
 pub const BuildUiStateJsonFn = *const fn (allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8)) anyerror!void;
@@ -56,8 +62,10 @@ pub const SpawnRequest = struct {
 /// UI-thread spawn handler: returns the new surface (null on failure).
 pub const SpawnFn = *const fn (req: SpawnRequest) ?*Surface;
 var g_spawn_handler: ?SpawnFn = null;
+/// `restore-tabs-on-startup`, as last seen by a window. Read by the server thread.
+var g_restores_panes = std.atomic.Value(bool).init(false);
 var g_spawn_mutex: app_io.Mutex = .{};
-const SpawnItem = struct { ticket: u32, cwd: []u8, command: []u8, kind: []u8, split: ctl_protocol.SpawnSplit, label: ctl_protocol.Label }; // page_allocator-owned
+const SpawnItem = struct { ticket: u32, cwd: []u8, command: []u8, kind: []u8, split: ctl_protocol.SpawnSplit, label: ctl_protocol.Label, persist: bool }; // page_allocator-owned
 var g_spawn_queue: std.ArrayListUnmanaged(SpawnItem) = .empty;
 // The UI thread owns this batch while it creates terminals without the
 // mutex. Keep the tickets visible to spawn-result until outcomes are ready.
@@ -67,10 +75,33 @@ var g_spawn_next_ticket: u32 = 1;
 // queued tab spawns is far past any real burst. Raise if it ever bites.
 const MAX_SPAWN_QUEUE = 32;
 
-/// Outcome of a drained spawn, kept in a small ring so `spawn-result` can be
-/// polled after the fact. Written by the UI thread, read by the server thread,
-/// both under g_spawn_mutex.
-const SpawnOutcome = struct { ticket: u32, surface_id: [16]u8, ok: bool };
+// --- close queue ---
+// Like spawn, and with tickets from the same counter. But a pane can only be
+// closed on the thread of the window that has it, so every window looks through
+// the queue and takes just its own; an entry stays until its outcome is known.
+pub const CloseOutcome = enum {
+    closed,
+    /// The pane is all that is left in its window, and was left open.
+    last_pane,
+    /// The calling window has no such pane.
+    not_here,
+};
+/// UI-thread close handler, called once per window until one has the pane.
+pub const CloseFn = *const fn (surface_id: []const u8) CloseOutcome;
+var g_close_handler: ?CloseFn = null;
+const CloseItem = struct { ticket: u32, surface_id: [16]u8 };
+const MAX_CLOSE_QUEUE = 32;
+var g_close_queue: [MAX_CLOSE_QUEUE]CloseItem = undefined; // under g_spawn_mutex
+var g_close_count: usize = 0;
+
+/// Outcome of a drained spawn or close, kept in a small ring so `spawn-result`
+/// can be polled after the fact. Written by the UI thread, read by the server
+/// thread, both under g_spawn_mutex.
+const SpawnOutcome = struct {
+    ticket: u32,
+    surface_id: [16]u8,
+    result: enum { opened, not_opened, closed, last_pane },
+};
 const MAX_SPAWN_OUTCOMES = 64;
 var g_spawn_outcomes: [MAX_SPAWN_OUTCOMES]SpawnOutcome = undefined;
 var g_spawn_outcome_count: usize = 0;
@@ -78,6 +109,21 @@ var g_spawn_outcome_next: usize = 0;
 
 pub fn setSpawnHandler(h: SpawnFn) void {
     g_spawn_handler = h;
+}
+
+/// UI thread, every frame: whether a restart restores panes, which
+/// `run --persist` depends on.
+pub fn setRestoresPanes(on: bool) void {
+    g_restores_panes.store(on, .monotonic);
+}
+
+fn ctlCanPersist(ctx: *anyopaque) bool {
+    _ = ctx;
+    return g_restores_panes.load(.monotonic);
+}
+
+pub fn setCloseHandler(h: CloseFn) void {
+    g_close_handler = h;
 }
 
 pub fn enable() void {
@@ -185,27 +231,33 @@ fn enqueueSpawn(cwd: []const u8, command: []const u8, opts: ctl_control.SpawnOpt
         a.free(cwd_owned);
         return null;
     };
-    const ticket = g_spawn_next_ticket;
-    g_spawn_queue.append(a, .{ .ticket = ticket, .cwd = cwd_owned, .command = cmd_owned, .kind = kind_owned, .split = opts.split, .label = opts.label }) catch {
+    g_spawn_queue.append(a, .{ .ticket = g_spawn_next_ticket, .cwd = cwd_owned, .command = cmd_owned, .kind = kind_owned, .split = opts.split, .label = opts.label, .persist = opts.persist }) catch {
         a.free(kind_owned);
         a.free(cmd_owned);
         a.free(cwd_owned);
         return null;
     };
+    return takeTicketLocked();
+}
+
+fn takeTicketLocked() u32 {
+    const ticket = g_spawn_next_ticket;
     g_spawn_next_ticket +%= 1;
     if (g_spawn_next_ticket == 0) g_spawn_next_ticket = 1;
     return ticket;
 }
 
 fn recordSpawnOutcome(ticket: u32, surface: ?*Surface) void {
-    var outcome = SpawnOutcome{ .ticket = ticket, .surface_id = undefined, .ok = surface != null };
-    if (surface) |s| {
-        outcome.surface_id = s.remote_id;
-    } else {
-        @memset(&outcome.surface_id, 0);
-    }
     g_spawn_mutex.lock();
     defer g_spawn_mutex.unlock();
+    recordOutcomeLocked(.{
+        .ticket = ticket,
+        .surface_id = if (surface) |s| s.remote_id else @splat(0),
+        .result = if (surface != null) .opened else .not_opened,
+    });
+}
+
+fn recordOutcomeLocked(outcome: SpawnOutcome) void {
     g_spawn_outcomes[g_spawn_outcome_next] = outcome;
     g_spawn_outcome_next = (g_spawn_outcome_next + 1) % MAX_SPAWN_OUTCOMES;
     if (g_spawn_outcome_count < MAX_SPAWN_OUTCOMES) g_spawn_outcome_count += 1;
@@ -218,10 +270,14 @@ fn ctlSpawnResult(ctx: *anyopaque, allocator: std.mem.Allocator, ticket: u32) an
     defer g_spawn_mutex.unlock();
     for (g_spawn_outcomes[0..g_spawn_outcome_count]) |o| {
         if (o.ticket != ticket) continue;
-        if (!o.ok) return try allocator.dupe(u8, "{\"failed\":true}");
+        switch (o.result) {
+            .opened, .closed => {},
+            .not_opened => return try allocator.dupe(u8, "{\"failed\":true}"),
+            .last_pane => return try allocator.dupe(u8, "{\"failed\":true,\"error\":\"not closed: it is the last pane of its window\"}"),
+        }
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(allocator);
-        try out.appendSlice(allocator, "{\"surfaceId\":\"");
+        try out.appendSlice(allocator, if (o.result == .closed) "{\"closed\":true,\"surfaceId\":\"" else "{\"surfaceId\":\"");
         try remote.appendJsonString(&out, allocator, o.surface_id[0..]);
         try out.appendSlice(allocator, "\"}");
         return try out.toOwnedSlice(allocator);
@@ -232,7 +288,71 @@ fn ctlSpawnResult(ctx: *anyopaque, allocator: std.mem.Allocator, ticket: u32) an
     for (g_spawn_in_flight) |*item| {
         if (item.ticket == ticket) return try allocator.dupe(u8, "{\"pending\":true}");
     }
+    for (g_close_queue[0..g_close_count]) |item| {
+        if (item.ticket == ticket) return try allocator.dupe(u8, "{\"pending\":true}");
+    }
     return null;
+}
+
+/// Server thread: queue a pane to be closed, then wake the windows.
+fn ctlClose(ctx: *anyopaque, id: []const u8) ctl_control.CloseResult {
+    _ = ctx;
+    if (g_close_handler == null) return .unavailable;
+    if (!surfaceIsLive(id)) return .surface_not_found;
+    const ticket = enqueueClose(id) orelse return .unavailable;
+    window_backend.postWakeup();
+    return .{ .ticket = ticket };
+}
+
+fn surfaceIsLive(id: []const u8) bool {
+    if (surface_registry.acquireById(id) == null) return false;
+    surface_registry.release();
+    return true;
+}
+
+fn enqueueClose(id: []const u8) ?u32 {
+    if (id.len != 16) return null;
+    g_spawn_mutex.lock();
+    defer g_spawn_mutex.unlock();
+    if (g_close_count == MAX_CLOSE_QUEUE) return null;
+    const ticket = takeTicketLocked();
+    g_close_queue[g_close_count] = .{ .ticket = ticket, .surface_id = id[0..16].* };
+    g_close_count += 1;
+    return ticket;
+}
+
+/// UI thread: close the queued panes this window has. Called from the render
+/// loop of every window.
+pub fn drainCloseQueue() void {
+    const handler = g_close_handler orelse return;
+    // Closing takes locks of its own and can take a while, so work on a copy.
+    var items: [MAX_CLOSE_QUEUE]CloseItem = undefined;
+    g_spawn_mutex.lock();
+    const count = g_close_count;
+    @memcpy(items[0..count], g_close_queue[0..count]);
+    g_spawn_mutex.unlock();
+
+    for (items[0..count]) |item| {
+        switch (handler(&item.surface_id)) {
+            .closed => finishClose(item, .closed),
+            .last_pane => finishClose(item, .last_pane),
+            // Another window's, unless it went away by itself in the meantime.
+            .not_here => if (!surfaceIsLive(&item.surface_id)) finishClose(item, .closed),
+        }
+    }
+}
+
+fn finishClose(item: CloseItem, result: @FieldType(SpawnOutcome, "result")) void {
+    g_spawn_mutex.lock();
+    defer g_spawn_mutex.unlock();
+    // The window that has the pane and one that sees it gone can both get
+    // here; the first settles it.
+    for (g_close_queue[0..g_close_count], 0..) |queued, i| {
+        if (queued.ticket != item.ticket) continue;
+        g_close_count -= 1;
+        g_close_queue[i] = g_close_queue[g_close_count];
+        return recordOutcomeLocked(.{ .ticket = item.ticket, .surface_id = item.surface_id, .result = result });
+    }
 }
 
 /// UI thread: spawn every queued terminal. Called from the render loop. No-op
@@ -263,6 +383,9 @@ pub fn drainSpawnQueue() void {
             .kind = item.kind,
             .split = item.split,
         });
+        if (item.persist) if (surface) |s| {
+            s.persist = true;
+        };
         activity.finishSpawn(item.label, if (surface) |s| s.remote_id else null);
         recordSpawnOutcome(item.ticket, surface);
         a.free(item.cwd);
@@ -324,6 +447,8 @@ const ctl_vtable = ctl_control.Control.VTable{
     .spawn = ctlSpawn,
     .agent_state = ctlAgentState,
     .spawn_result = ctlSpawnResult,
+    .close = ctlClose,
+    .can_persist = ctlCanPersist,
 };
 
 /// The Control the agent-control server drives. Backed by process-global state,
@@ -344,7 +469,10 @@ pub fn clearPanesCache() void {
 pub fn syncPanes(allocator: std.mem.Allocator) void {
     if (!g_agent_control_enabled.load(.acquire)) return;
     const now = app_io.milliTimestamp();
-    if (now - g_ctl_panes_last_ms.load(.monotonic) < 200) return;
+    if (now - g_ctl_panes_last_ms.load(.monotonic) < publish_interval_ms) {
+        g_publish_owed = true;
+        return;
+    }
     g_ctl_panes_last_ms.store(now, .monotonic);
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -356,6 +484,15 @@ pub fn syncPanes(allocator: std.mem.Allocator) void {
     defer g_ctl_panes_mutex.unlock();
     if (g_ctl_panes_json.len != 0) std.heap.page_allocator.free(g_ctl_panes_json);
     g_ctl_panes_json = owned;
+}
+
+/// UI-thread: publish what a throttled frame left unpublished, once the
+/// throttle allows it. Called whenever the loop is about to wait.
+pub fn flushPublished(allocator: std.mem.Allocator) void {
+    if (!g_publish_owed) return;
+    g_publish_owed = false; // set again by whichever is still too early
+    syncPanes(allocator);
+    syncUiState(allocator);
 }
 
 pub fn clearUiStateCache() void {
@@ -371,7 +508,10 @@ pub fn syncUiState(allocator: std.mem.Allocator) void {
     if (!g_agent_control_enabled.load(.acquire)) return;
     const build_ui_state_json = g_build_ui_state_json orelse return;
     const now = app_io.milliTimestamp();
-    if (now - g_ctl_ui_state_last_ms.load(.monotonic) < 200) return;
+    if (now - g_ctl_ui_state_last_ms.load(.monotonic) < publish_interval_ms) {
+        g_publish_owed = true;
+        return;
+    }
     g_ctl_ui_state_last_ms.store(now, .monotonic);
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -442,6 +582,7 @@ fn appendPanesJson(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8
             try remote.appendJsonString(out, allocator, entry.surface.getTitle());
             try out.appendSlice(allocator, "\",\"focused\":");
             try out.appendSlice(allocator, if (entry.handle == tab_state.focused) "true" else "false");
+            if (entry.surface.persist) try out.appendSlice(allocator, ",\"persist\":true");
             try surface_snapshots.appendAgentDetectionJson(allocator, out, entry.surface);
             try out.appendSlice(allocator, ",\"cols\":");
             try out.print(allocator, "{d}", .{entry.surface.size.grid.cols});
@@ -501,6 +642,34 @@ test "control api panes json includes empty tab topology" {
     try appendPanesJson(std.testing.allocator, &out);
 
     try std.testing.expectEqualStrings("{\"activeTab\":0,\"tabs\":[]}", out.items);
+}
+
+test "a pane listing held back by the throttle is published later without a frame" {
+    const saved_count = tab.g_tab_count;
+    const saved_builder = g_build_ui_state_json;
+    defer {
+        tab.g_tab_count = saved_count;
+        g_build_ui_state_json = saved_builder;
+        g_agent_control_enabled.store(false, .release);
+        g_ctl_panes_last_ms.store(0, .monotonic);
+        g_publish_owed = false;
+        clearPanesCache();
+    }
+    tab.g_tab_count = 0;
+    g_build_ui_state_json = null;
+    enable();
+
+    // Another listing was published a moment ago.
+    g_ctl_panes_last_ms.store(app_io.milliTimestamp() + 60_000, .monotonic);
+    syncPanes(std.testing.allocator);
+    flushPublished(std.testing.allocator);
+    try std.testing.expect(g_publish_owed);
+    try std.testing.expectEqual(@as(usize, 0), g_ctl_panes_json.len);
+
+    g_ctl_panes_last_ms.store(0, .monotonic);
+    flushPublished(std.testing.allocator);
+    try std.testing.expect(!g_publish_owed);
+    try std.testing.expect(g_ctl_panes_json.len != 0);
 }
 
 test "ctl surface callbacks reject an unregistered id without dereferencing" {
@@ -580,4 +749,63 @@ test "spawn queue enqueues and drains in order to the handler" {
     g_spawn_mutex.lock();
     defer g_spawn_mutex.unlock();
     try std.testing.expectEqual(@as(usize, 0), g_spawn_queue.items.len);
+}
+
+test "a queued close is settled by the window that has the pane" {
+    const a = std.testing.allocator;
+    const Window = struct {
+        var has: []const u8 = "";
+        var outcome: CloseOutcome = .closed;
+        var calls: u32 = 0;
+        fn close(id: []const u8) CloseOutcome {
+            calls += 1;
+            return if (std.mem.eql(u8, id, has)) outcome else .not_here;
+        }
+        fn expectResult(ticket: u32, expected: []const u8) !void {
+            const result = (try ctlSpawnResult(&g_ctl_ctx, a, ticket)).?;
+            defer a.free(result);
+            try std.testing.expectEqualStrings(expected, result);
+        }
+    };
+    var targets: [3]u8 = undefined; // registry keys only, never dereferenced
+    const ids = [_][]const u8{ "00000000000000d0", "00000000000000d1", "00000000000000d2" };
+    for (&targets, ids) |*target, id| surface_registry.register(target, id);
+    defer for (&targets) |*target| surface_registry.unregister(target);
+    defer g_close_handler = null;
+
+    const c = control();
+    g_close_handler = null;
+    try std.testing.expectEqual(ctl_control.CloseResult.unavailable, c.close(ids[0]));
+    setCloseHandler(Window.close);
+    try std.testing.expectEqual(ctl_control.CloseResult.surface_not_found, c.close("00000000000000df"));
+
+    const first = enqueueClose(ids[0]).?;
+    const second = enqueueClose(ids[1]).?;
+    const third = enqueueClose(ids[2]).?;
+
+    // A window without any of them leaves them for the others.
+    drainCloseQueue();
+    try std.testing.expectEqual(@as(u32, 3), Window.calls);
+    for ([_]u32{ first, second, third }) |ticket| try Window.expectResult(ticket, "{\"pending\":true}");
+
+    Window.has = ids[0];
+    drainCloseQueue();
+    try Window.expectResult(first, "{\"closed\":true,\"surfaceId\":\"00000000000000d0\"}");
+    try Window.expectResult(second, "{\"pending\":true}");
+
+    Window.has = ids[1];
+    Window.outcome = .last_pane;
+    drainCloseQueue();
+    try Window.expectResult(second, "{\"failed\":true,\"error\":\"not closed: it is the last pane of its window\"}");
+
+    // Closed by hand before any window got to it: gone is what was asked for.
+    surface_registry.unregister(&targets[2]);
+    drainCloseQueue();
+    try Window.expectResult(third, "{\"closed\":true,\"surfaceId\":\"00000000000000d2\"}");
+    try std.testing.expectEqual(@as(usize, 0), g_close_count);
+
+    // The queue is bounded.
+    for (0..MAX_CLOSE_QUEUE) |_| _ = enqueueClose(ids[0]).?;
+    try std.testing.expect(enqueueClose(ids[0]) == null);
+    g_close_count = 0;
 }

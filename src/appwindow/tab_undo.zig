@@ -4,8 +4,8 @@ const undo = @import("undo_close.zig");
 const Tree = @import("../split_tree.zig");
 const CursorStyle = @import("../config.zig").CursorStyle;
 
-fn placement(tree: *const Tree, focused: Tree.Node.Handle) ?undo.Split {
-    var parent = tree.parentOf(focused) orelse return null;
+fn placement(tree: *const Tree, pane: Tree.Node.Handle) ?undo.Split {
+    var parent = tree.parentOf(pane) orelse return null;
     const split = tree.nodes[parent.idx()].split;
     var path: u32 = 1;
     while (parent != .root) {
@@ -16,11 +16,11 @@ fn placement(tree: *const Tree, focused: Tree.Node.Handle) ?undo.Split {
     }
     return .{
         .horizontal = split.layout == .horizontal,
-        .before = split.left == focused,
+        .before = split.left == pane,
         .ratio = split.ratio,
         .path = path,
         .remaining_nodes = tree.nodes.len - 2,
-        .zoomed = tree.zoomed == focused,
+        .zoomed = tree.zoomed == pane,
     };
 }
 
@@ -36,7 +36,8 @@ fn anchor(tree: *const Tree, split: undo.Split) ?Tree.Node.Handle {
     return handle;
 }
 
-pub fn capture(history: *undo.History, allocator: std.mem.Allocator, index: usize, focused_only: bool) ?undo.Entry {
+/// Snapshot one pane of the tab, or with a null `pane` the whole tab.
+pub fn capture(history: *undo.History, allocator: std.mem.Allocator, index: usize, pane: ?Tree.Node.Handle) ?undo.Entry {
     if (index >= tab.g_tab_count) return null;
     const current = tab.g_tabs[index] orelse return null;
     if (current.tmux_window_id != null) return null;
@@ -44,8 +45,8 @@ pub fn capture(history: *undo.History, allocator: std.mem.Allocator, index: usiz
         const session = current.ai_chat_session orelse return null;
         if (!session.shouldPersistCopilot()) return null;
     }
-    const partial = focused_only and current.kind == .terminal and current.tree.isSplit();
-    if (!partial and tab.g_tab_count <= 1) return null;
+    const partial = if (current.kind == .terminal and current.tree.isSplit()) pane else null;
+    if (partial == null and tab.g_tab_count <= 1) return null;
     var arena = std.heap.ArenaAllocator.init(allocator);
     var keep = false;
     defer if (!keep) arena.deinit();
@@ -55,11 +56,15 @@ pub fn capture(history: *undo.History, allocator: std.mem.Allocator, index: usiz
         history.next_id += 1;
     }
     var entry = undo.Entry{ .arena = undefined, .owner = current.undo_id, .index = index, .snapshot = undefined };
-    if (partial) {
-        entry.split = placement(&current.tree, current.focused) orelse return null;
+    if (partial) |handle| {
+        entry.split = placement(&current.tree, handle) orelse return null;
+        const surface = switch (current.tree.nodes[handle.idx()]) {
+            .leaf => |leaf| leaf.surface(),
+            .split => return null,
+        };
         entry.snapshot = .{
-            .title_override = tab.snapshotFocusedTitleOverride(alloc, current) catch return null,
-            .tree = tab.snapshotNode(alloc, &current.tree, current.focused) catch return null,
+            .title_override = tab.snapshotTitleOverride(alloc, surface) catch return null,
+            .tree = tab.snapshotNode(alloc, &current.tree, handle) catch return null,
         };
     } else {
         entry.snapshot = tab.snapshotTab(alloc, current) catch return null;
@@ -169,14 +174,14 @@ test "undo close restores just the closed split and preserves the surviving term
     active.g_active_tab = 0;
     var history: undo.History = .{};
     defer history.deinit();
-    try std.testing.expect(capture(&history, allocator, 0, true) == null);
+    try std.testing.expect(capture(&history, allocator, 0, current.focused) == null);
     _ = tab.splitIntoPreview(allocator) orelse return error.SplitFailed;
     current.focused = tab.previewForReuse(allocator, &current, .markdown) orelse return error.PreviewMissing;
     current.tree.zoom(current.focused);
     current.tmux_window_id = 2;
-    try std.testing.expect(capture(&history, allocator, 0, true) == null);
+    try std.testing.expect(capture(&history, allocator, 0, current.focused) == null);
     current.tmux_window_id = null;
-    history.push(capture(&history, allocator, 0, true).?);
+    history.push(capture(&history, allocator, 0, current.focused).?);
     try std.testing.expectEqual(tab.CloseResult.closed_split, tab.closeFocusedSplit(allocator));
     try std.testing.expect(current.focusedSurface() == &surface);
     const result = restore(history.peek().?, allocator, 80, 24, .block, false);

@@ -5,8 +5,9 @@
 //! Commands:
 //!   wisptermctl panes
 //!   wisptermctl label -t <target> NAME
-//!   wisptermctl run [--label NAME] [--split right|below] -- program args...
+//!   wisptermctl run [--label NAME] [--split right|below] [--persist] -- program args...
 //!   wisptermctl wait TARGET [--timeout SECONDS]
+//!   wisptermctl close       -t <surface-id>
 //!   wisptermctl events --json
 //!   wisptermctl get-text    -t <surface-id> [--recent N]
 //!   wisptermctl send-text   -t <surface-id> "<text with \n \t \xNN escapes>"
@@ -173,6 +174,7 @@ fn runAction(allocator: std.mem.Allocator, info: Link, action: client.Action) !v
         .get_text => |g| try runOnce(allocator, info, .{ .token = info.token, .cmd = .get_text, .id = g.id, .recent = g.recent }, .text),
         .send_text => |s| try sendText(allocator, info, s.id, s.data, s.submit),
         .label => |l| try runOnce(allocator, info, .{ .token = info.token, .cmd = .label, .id = l.id, .label = l.label }, .ok_only),
+        .close => |c| try runClose(allocator, info, c.id),
         .wait => |w| try waitForExit(allocator, info, w.id, w.timeout_ms),
         .events => try streamEvents(allocator, info),
         .send_keys => |k| try runOnce(allocator, info, .{ .token = info.token, .cmd = .send_keys, .id = k.id, .keys = k.keys }, .ok_only),
@@ -328,6 +330,7 @@ fn runSpawn(allocator: std.mem.Allocator, info: Link, sp: anytype) !void {
         .cwd = sp.cwd,
         .kind = kind_label,
         .split = sp.split,
+        .persist = sp.persist,
     });
     defer resp.deinit();
     const ticket = ticketFromResult(allocator, resp.result_raw) catch {
@@ -336,8 +339,13 @@ fn runSpawn(allocator: std.mem.Allocator, info: Link, sp: anytype) !void {
     };
 
     // The UI thread creates the terminal on its next tick; resolve its id.
-    const surface_id = try resolveSpawnTicket(allocator, info, ticket);
+    const surface_id = try resolveTicket(allocator, info, ticket, .{
+        .failed = "spawn failed (WispTerm could not open the terminal)",
+        .timed_out = "spawn accepted but no terminal appeared in time",
+    });
     defer allocator.free(surface_id);
+    if (sp.persist and !persistConfirmed(allocator, resp.result_raw))
+        try stderrAll("wisptermctl: warning: this WispTerm is too old for --persist; the command runs now but will not start again after a restart\n");
 
     if (!sp.wait_ready) {
         try stdoutPrint(allocator, "{{\"surfaceId\":\"{s}\"}}\n", .{surface_id});
@@ -364,8 +372,40 @@ fn ticketFromResult(allocator: std.mem.Allocator, raw: []const u8) !u32 {
     return @intCast(@min(v.integer, std.math.maxInt(u32)));
 }
 
-/// Poll `spawn-result` until the UI thread has created the terminal. Owned id.
-fn resolveSpawnTicket(allocator: std.mem.Allocator, info: Link, ticket: u32) ![]u8 {
+/// Whether the reply to a `--persist` request says it was understood.
+fn persistConfirmed(allocator: std.mem.Allocator, raw: []const u8) bool {
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{}) catch return false;
+    defer parsed.deinit();
+    if (parsed.value != .object) return false;
+    const v = parsed.value.object.get("persist") orelse return false;
+    return v == .bool and v.bool;
+}
+
+/// Close one pane and wait until it is gone.
+fn runClose(allocator: std.mem.Allocator, info: Link, id: []const u8) !void {
+    var resp = try requestChecked(allocator, info, .{ .token = info.token, .cmd = .close, .id = id });
+    defer resp.deinit();
+    const ticket = ticketFromResult(allocator, resp.result_raw) catch {
+        try stderrAll("wisptermctl: malformed close reply from WispTerm\n");
+        std.process.exit(1);
+    };
+    const surface_id = try resolveTicket(allocator, info, ticket, .{
+        .failed = "close failed",
+        .timed_out = "close accepted but the pane was not closed in time",
+    });
+    allocator.free(surface_id);
+}
+
+/// What to say when a queued spawn or close comes to nothing.
+const TicketMessages = struct {
+    /// Used when WispTerm gives no reason of its own.
+    failed: []const u8,
+    timed_out: []const u8,
+};
+
+/// Poll `spawn-result` until the UI thread has opened or closed the terminal.
+/// Returns its id, owned.
+fn resolveTicket(allocator: std.mem.Allocator, info: Link, ticket: u32, messages: TicketMessages) ![]u8 {
     const start = app_io.milliTimestamp();
     while (true) {
         var resp = try requestChecked(allocator, info, .{ .token = info.token, .cmd = .spawn_result, .ticket = ticket });
@@ -376,12 +416,12 @@ fn resolveSpawnTicket(allocator: std.mem.Allocator, info: Link, ticket: u32) ![]
             const obj = parsed.value.object;
             if (jsonString(obj, "surfaceId")) |id| return try allocator.dupe(u8, id);
             if (obj.get("failed") != null) {
-                try stderrAll("wisptermctl: spawn failed (WispTerm could not open the terminal)\n");
+                try stderrPrint(allocator, "wisptermctl: {s}\n", .{jsonString(obj, "error") orelse messages.failed});
                 std.process.exit(1);
             }
         }
         if (app_io.milliTimestamp() - start >= SPAWN_RESOLVE_MS) {
-            try stderrAll("wisptermctl: spawn accepted but no terminal appeared in time\n");
+            try stderrPrint(allocator, "wisptermctl: {s}\n", .{messages.timed_out});
             std.process.exit(EXIT_TIMEOUT);
         }
         const poll_ms: u64 = if (info.devices != null) REMOTE_SPAWN_POLL_MS else AGENT_POLL_MS;
@@ -697,10 +737,17 @@ const USAGE =
     \\      Print a surface's terminal text. --recent N prepends N scrollback rows.
     \\  wisptermctl label -t TARGET NAME
     \\      Assign a unique label. All -t targets accept a surface id or label.
-    \\  wisptermctl run [--label NAME] [--cwd DIR] [--split right|below] -- program args...
-    \\      Run a child in a new terminal and print its surfaceId.
+    \\  wisptermctl run [--label NAME] [--cwd DIR] [--split right|below] [--persist] -- program args...
+    \\      Run a child in a new terminal and print its surfaceId. --persist (also
+    \\      for spawn with a command) starts it again, from the beginning, each
+    \\      time WispTerm restarts, until you close the pane. It needs
+    \\      restore-tabs-on-startup = true.
     \\  wisptermctl wait TARGET [--timeout SECONDS]
     \\      Return the child's exit code. Timeout exits 2 and leaves it running.
+    \\  wisptermctl close -t TARGET
+    \\      Close one pane and end whatever runs in it, without asking. The last
+    \\      pane of a split tab closes the tab. Exits 1, leaving the pane open,
+    \\      if it is all that is left in its window.
     \\  wisptermctl events --json
     \\      Stream one JSON object per line until disconnected.
     \\  wisptermctl send-text -t TARGET [--submit] "<text>"
@@ -718,7 +765,7 @@ const USAGE =
     \\      --regex matches the pattern against each line; --lines N searches
     \\      only the last N lines. Exit 0 on match, 2 on timeout.
     \\  wisptermctl spawn [--label NAME] [--cwd DIR] [--kind AGENT] [--split right|down] [--wait-ready]
-    \\                    [--timeout SECONDS] [-- program args...]
+    \\                    [--persist] [--timeout SECONDS] [-- program args...]
     \\      Open a new tab (or split the focused pane) in the running instance and
     \\      print {"surfaceId":...}. --cwd sets the working directory (default:
     \\      the active tab's cwd). --kind runs that agent's launcher (claude,

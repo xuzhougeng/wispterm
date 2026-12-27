@@ -31,11 +31,19 @@ wisptermctl panes
 wisptermctl get-text -t <surface-id> [--recent N]
 wisptermctl send-text -t <surface-id> "<text>"
 wisptermctl wait-for -t <surface-id> "<substring>" [--timeout SECONDS]
-wisptermctl spawn [--cwd DIR] [-- program args...]
+wisptermctl spawn [--cwd DIR] [--persist] [-- program args...]
+wisptermctl close -t <surface-id>
 ```
 
 Surface id 来自 `wisptermctl panes`。`send-text` 会解码 C 风格转义，例如
 `\n`、`\r`、`\t`、`\\` 和 `\xNN`。
+
+`close` 会直接关闭一个 pane 并结束其中的程序，不再询问。`spawn` 打开的 pane
+在命令退出后会一直保留，直到被关闭。
+
+重启后，这些 pane 会恢复成普通 shell（需要开启 `restore-tabs-on-startup`）。加上
+`--persist`（`run` 也支持）后，每次重启都会从头重新运行原命令，直到你关闭这个
+pane。不要用在不能重复执行的命令上。命令行会以明文保存。
 
 ### Spawn 示例
 

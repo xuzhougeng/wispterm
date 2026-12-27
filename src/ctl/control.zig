@@ -11,6 +11,8 @@ pub const SpawnOptions = struct {
     kind: []const u8 = "",
     split: protocol.SpawnSplit = .none,
     label: protocol.Label = .{},
+    /// Start the command again after a restart; see `Control.canPersist`.
+    persist: bool = false,
 };
 
 /// Outcome of `send_keys`.
@@ -20,6 +22,16 @@ pub const SendKeysResult = enum {
     /// A key the surface's encoder produced no bytes for (e.g. a chord the
     /// legacy encoding cannot express); nothing was sent.
     unencodable_key,
+};
+
+/// Outcome of asking for a pane to be closed. Closing happens later, on the
+/// thread of the window that has the pane.
+pub const CloseResult = union(enum) {
+    /// Queued; poll `spawn_result` with it.
+    ticket: u32,
+    surface_not_found,
+    /// No window takes such requests, or too many are waiting.
+    unavailable,
 };
 
 pub const Control = struct {
@@ -52,8 +64,23 @@ pub const Control = struct {
         /// Allocator-owned JSON for a spawn ticket: `{"pending":true}` while the
         /// UI thread has not run it, `{"surfaceId":"..."}` once it has, or
         /// `{"failed":true}`. Null for an unknown ticket.
+        /// For a `close` ticket: `{"closed":true,"surfaceId":"..."}`, or
+        /// `{"failed":true,"error":"..."}` when the pane was left open.
         spawn_result: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, ticket: u32) anyerror!?[]u8,
+        /// Queue surface `id` to be closed, ending whatever runs in it.
+        close: *const fn (ctx: *anyopaque, id: []const u8) CloseResult = closeUnavailable,
+        /// Whether panes are restored after a restart at all, without which
+        /// `SpawnOptions.persist` would be a promise nobody keeps.
+        can_persist: *const fn (ctx: *anyopaque) bool = neverPersists,
     };
+
+    fn neverPersists(_: *anyopaque) bool {
+        return false;
+    }
+
+    fn closeUnavailable(_: *anyopaque, _: []const u8) CloseResult {
+        return .unavailable;
+    }
 
     /// `target` as a surface id: the pane a label names right now, or `target`
     /// itself. `buf` backs the result.
@@ -81,6 +108,12 @@ pub const Control = struct {
     }
     pub fn spawn(self: Control, cwd: []const u8, command: []const u8, opts: SpawnOptions) ?u32 {
         return self.vtable.spawn(self.ctx, cwd, command, opts);
+    }
+    pub fn close(self: Control, id: []const u8) CloseResult {
+        return self.vtable.close(self.ctx, id);
+    }
+    pub fn canPersist(self: Control) bool {
+        return self.vtable.can_persist(self.ctx);
     }
     pub fn agentState(self: Control, allocator: std.mem.Allocator, id: []const u8) anyerror!?[]u8 {
         return self.vtable.agent_state(self.ctx, allocator, id);

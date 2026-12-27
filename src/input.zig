@@ -2438,6 +2438,14 @@ fn blurBrowserUrlBarIfFocused() void {
 }
 
 pub fn cancelTransientMouseState(win: anytype) void {
+    cancelPointerDrags();
+    window_backend.clearTransientInput(win);
+}
+
+/// End every drag and hover, leaving queued input alone. Several of them hold
+/// a pane, or its place in the split tree: call this before closing a pane the
+/// user is not closing by hand.
+pub fn cancelPointerDrags() void {
     g_divider_hover = false;
     g_divider_dragging = false;
     g_divider_drag_handle = null;
@@ -2461,7 +2469,6 @@ pub fn cancelTransientMouseState(win: anytype) void {
     AppWindow.assistant_conversation_renderer.g_transcript_scrollbar_dragging = false;
     AppWindow.assistant_conversation_renderer.g_transcript_scrollbar_hover = false;
     g_ai_text_select = .{};
-    window_backend.clearTransientInput(win);
 }
 
 pub fn toggleSidebar() void {

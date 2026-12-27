@@ -32,11 +32,21 @@ wisptermctl panes
 wisptermctl get-text -t <surface-id> [--recent N]
 wisptermctl send-text -t <surface-id> "<text>"
 wisptermctl wait-for -t <surface-id> "<substring>" [--timeout SECONDS]
-wisptermctl spawn [--cwd DIR] [-- program args...]
+wisptermctl spawn [--cwd DIR] [--persist] [-- program args...]
+wisptermctl close -t <surface-id>
 ```
 
 Surface ids come from `wisptermctl panes`. `send-text` decodes C-style escapes
 such as `\n`, `\r`, `\t`, `\\`, and `\xNN`.
+
+`close` closes one pane and ends whatever runs in it, without asking. Panes
+opened by `spawn` otherwise stay open after their command exits.
+
+After a restart these panes come back as plain shells, if
+`restore-tabs-on-startup` is on. With `--persist` (for `run` too) the command is
+started again instead, from the beginning, at every restart until you close the
+pane. Do not use it for anything that must not be repeated. The command line is
+saved as plain text.
 
 ### Spawn examples
 

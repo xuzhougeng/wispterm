@@ -105,15 +105,33 @@ pub fn execute(allocator: std.mem.Allocator, control: control_mod.Control, reque
         .spawn, .run => {
             if (req.cmd == .run and req.data.len == 0)
                 return protocol.encodeError(allocator, "missing command");
+            if (req.persist) {
+                // Checked before anything starts, so a refusal has no effect.
+                if (req.data.len == 0) return protocol.encodeError(allocator, "missing command");
+                if (!control.canPersist()) return protocol.encodeError(allocator, "not started: --persist needs restore-tabs-on-startup = true in the WispTerm config");
+            }
             if (req.label.len != 0) {
                 const activity = control.activity orelse return protocol.encodeError(allocator, "labels unavailable");
                 if (!activity.reserve(req.label)) return protocol.encodeError(allocator, "label already in use");
             }
             // Queued for the UI thread (tab creation is not thread-safe here);
             // the ticket is polled with spawn-result for the new surface id.
-            const ticket = control.spawn(req.cwd, req.data, .{ .kind = req.kind, .split = req.split, .label = req.label }) orelse {
+            const ticket = control.spawn(req.cwd, req.data, .{ .kind = req.kind, .split = req.split, .label = req.label, .persist = req.persist }) orelse {
                 if (control.activity) |activity| activity.finishSpawn(req.label, null);
                 return protocol.encodeError(allocator, "spawn queue full or unavailable");
+            };
+            var raw: [64]u8 = undefined;
+            // "persist" is echoed because a WispTerm from before it ignores
+            // the field: its absence tells the client nothing was promised.
+            const json = std.mem.print(&raw, "{{\"ticket\":{d}{s}}}", .{ ticket, if (req.persist) ",\"persist\":true" else "" }) catch unreachable;
+            return protocol.encodeOkRawJson(allocator, json);
+        },
+        .close => {
+            if (req.id.len == 0) return protocol.encodeError(allocator, "missing id");
+            const ticket = switch (control.close(req.id)) {
+                .ticket => |ticket| ticket,
+                .surface_not_found => return protocol.encodeError(allocator, "surface not found"),
+                .unavailable => return protocol.encodeError(allocator, "close queue full or unavailable"),
             };
             var raw: [48]u8 = undefined;
             const json = std.mem.print(&raw, "{{\"ticket\":{d}}}", .{ticket}) catch unreachable;
@@ -149,6 +167,8 @@ const Activity = @import("activity.zig").Activity;
 /// Counts what reaches the Control, so a refused command can be shown to have
 /// touched nothing.
 const CountingControl = struct {
+    restores: bool = false,
+    persisted: bool = false,
     reads: u32 = 0,
     writes: u32 = 0,
 
@@ -180,9 +200,18 @@ const CountingControl = struct {
         self(ctx).writes += 1;
         return .ok;
     }
-    fn spawn(ctx: *anyopaque, _: []const u8, _: []const u8, _: control_mod.SpawnOptions) ?u32 {
+    fn spawn(ctx: *anyopaque, _: []const u8, _: []const u8, opts: control_mod.SpawnOptions) ?u32 {
         self(ctx).writes += 1;
+        self(ctx).persisted = opts.persist;
         return 1;
+    }
+    fn can_persist(ctx: *anyopaque) bool {
+        return self(ctx).restores;
+    }
+    fn close(ctx: *anyopaque, id: []const u8) control_mod.CloseResult {
+        if (!std.mem.eql(u8, id, "s1")) return .surface_not_found;
+        self(ctx).writes += 1;
+        return .{ .ticket = 7 };
     }
     fn self(ctx: *anyopaque) *CountingControl {
         return @ptrCast(@alignCast(ctx));
@@ -197,6 +226,8 @@ const CountingControl = struct {
             .spawn = spawn,
             .agent_state = agent_state,
             .spawn_result = spawn_result,
+            .close = close,
+            .can_persist = can_persist,
         } };
     }
 };
@@ -214,7 +245,25 @@ const write_requests = [_]protocol.Request{
     .{ .cmd = .send_keys, .id = "s1", .keys = &.{"enter"} },
     .{ .cmd = .spawn, .data = "bash" },
     .{ .cmd = .run, .data = "make" },
+    .{ .cmd = .close, .id = "s1" },
 };
+
+test "persist is refused before launch unless the pane will come back, and is echoed" {
+    var cc = CountingControl{};
+    for ([_]struct { req: protocol.Request, restores: bool, reply: []const u8, writes: u32 }{
+        .{ .req = .{ .cmd = .run, .data = "make", .persist = true }, .restores = false, .reply = "restore-tabs-on-startup = true", .writes = 0 },
+        .{ .req = .{ .cmd = .spawn, .persist = true }, .restores = true, .reply = "missing command", .writes = 0 },
+        .{ .req = .{ .cmd = .run, .data = "make", .persist = true }, .restores = true, .reply = "{\"ticket\":1,\"persist\":true}", .writes = 1 },
+        .{ .req = .{ .cmd = .run, .data = "make" }, .restores = true, .reply = "{\"ticket\":1}", .writes = 2 },
+    }) |case| {
+        cc.restores = case.restores;
+        const reply = try executeAs(t.allocator, cc.iface(), case.req, .write);
+        defer t.allocator.free(reply);
+        try t.expect(std.mem.indexOf(u8, reply, case.reply) != null);
+        try t.expectEqual(case.writes, cc.writes);
+        if (case.writes != 0) try t.expectEqual(case.req.persist, cc.persisted);
+    }
+}
 
 test "a read grant serves every observing command" {
     var cc = CountingControl{};
@@ -315,4 +364,51 @@ test "a read grant reads a job by its label but cannot name or start one" {
     defer t.allocator.free(twice);
     try t.expect(std.mem.indexOf(u8, twice, "label already in use") != null);
     try t.expectEqual(@as(u32, 0), cc.writes);
+}
+
+test "close answers with a ticket, or says why nothing was queued" {
+    var cc = CountingControl{};
+    const Case = struct { id: []const u8, reply: []const u8 };
+    for ([_]Case{
+        .{ .id = "s1", .reply = "{\"ok\":true,\"result\":{\"ticket\":7}}\n" },
+        .{ .id = "gone", .reply = "{\"ok\":false,\"error\":\"surface not found\"}\n" },
+        .{ .id = "", .reply = "{\"ok\":false,\"error\":\"missing id\"}\n" },
+    }) |case| {
+        const reply = try execute(t.allocator, cc.iface(), .{ .cmd = .close, .id = case.id });
+        defer t.allocator.free(reply);
+        try t.expectEqualStrings(case.reply, reply);
+    }
+    try t.expectEqual(@as(u32, 1), cc.writes);
+}
+
+test "close takes the label of a live pane, and not that of a closed one" {
+    const Seen = struct {
+        var id: [16]u8 = undefined;
+        fn close(_: *anyopaque, target: []const u8) control_mod.CloseResult {
+            if (target.len != 16) return .surface_not_found;
+            @memcpy(&id, target);
+            return .{ .ticket = 1 };
+        }
+    };
+    var activity: Activity = .{};
+    const id = "00000000000000c1".*;
+    const label = protocol.Label.parse("tests").?;
+    try t.expect(activity.open(id, null));
+    try activity.rename(&id, label);
+    var cc = CountingControl{};
+    var control = cc.iface();
+    var vtable = control.vtable.*;
+    vtable.close = Seen.close;
+    control.vtable = &vtable;
+    control.activity = &activity;
+
+    const queued = try execute(t.allocator, control, .{ .cmd = .close, .id = "tests" });
+    defer t.allocator.free(queued);
+    try t.expect(std.mem.indexOf(u8, queued, "\"ticket\":1") != null);
+    try t.expectEqualStrings(&id, &Seen.id);
+
+    activity.close(id);
+    const gone = try execute(t.allocator, control, .{ .cmd = .close, .id = "tests" });
+    defer t.allocator.free(gone);
+    try t.expect(std.mem.indexOf(u8, gone, "surface not found") != null);
 }
