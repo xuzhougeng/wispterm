@@ -1396,7 +1396,9 @@ pub const Session = struct {
         session.agent_enabled = std.mem.eql(u8, agent_val, "true") or std.mem.eql(u8, agent_val, "enabled");
         session.vision_enabled = parseVisionEnabled(vision_val);
         session.copyApiKey(api_key);
-        if (session.api_key_len == 0 and isDeepSeekBaseUrl(session.baseUrl())) {
+        // Not in tests: a key in the developer's environment would let a test
+        // that submits a prompt send it to the real service.
+        if (!builtin.is_test and session.api_key_len == 0 and isDeepSeekBaseUrl(session.baseUrl())) {
             if (app_io.environ().getAlloc(allocator, "DEEPSEEK_API_KEY")) |env_key| {
                 defer allocator.free(env_key);
                 session.copyApiKey(env_key);
