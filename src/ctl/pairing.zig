@@ -62,6 +62,8 @@ pub const Local = struct {
     /// The session key this instance is on the relay under right now. Only a
     /// fixed one will do: a generated key is gone after a restart.
     session_key: []const u8,
+    /// `remote-relay-key`; "" when the relay has none.
+    relay_key: []const u8 = "",
     /// The name the other side will know this device by.
     device_name: []const u8,
 
@@ -102,6 +104,7 @@ pub fn pairController(
     const text = peers_mod.encodePairing(allocator, .{
         .server_url = trimmed(local.server_url),
         .session_key = trimmed(local.session_key),
+        .relay_key = trimmed(local.relay_key),
         .key = key,
         .device_name = trimmed(local.device_name),
     }) catch |err| switch (err) {
@@ -203,6 +206,7 @@ pub fn addDevice(allocator: std.mem.Allocator, store: Store, pairing_text: []con
         .name = chosen,
         .server_url = parsed.value.server_url,
         .session_key = parsed.value.session_key,
+        .relay_key = parsed.value.relay_key,
         .key = parsed.value.key,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -327,7 +331,7 @@ pub const MemoryStore = struct {
     }
 };
 
-const here: Local = .{ .server_url = "https://relay.example.com", .session_key = "Workstation", .device_name = "ws-a" };
+const here: Local = .{ .server_url = "https://relay.example.com", .session_key = "Workstation", .relay_key = "relay-key", .device_name = "ws-a" };
 
 fn freeSecret(text: []u8) void {
     std.crypto.secureZero(u8, text);
@@ -360,6 +364,7 @@ test "pairing a controller saves it and hands back a string the other side can u
     try t.expectEqualStrings("ws-a", target.name);
     try t.expectEqualStrings("https://relay.example.com", target.server_url);
     try t.expectEqualStrings("Workstation", target.session_key);
+    try t.expectEqualStrings("relay-key", target.relay_key);
     try t.expectEqualSlices(u8, &on_a.accept.items[0].key, &target.key);
     // And nothing of B's is in A's list, or the other way round.
     try t.expectEqual(@as(usize, 0), on_a.targets.items.len);

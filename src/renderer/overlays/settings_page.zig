@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const input_key = @import("../../input/key.zig");
 const Config = @import("../../config.zig");
 const shell_integration = @import("../../platform/shell_integration.zig");
+const remote_endpoint = @import("../../remote_endpoint.zig");
 const settings_picker = @import("settings_picker.zig");
 const settings_page_layout = @import("settings_page_layout.zig");
 
@@ -24,6 +25,7 @@ pub const SETTINGS_REMOTE_SERVER_URL_ROW: usize = SETTINGS_CONTROL_ROW_START + 1
 pub const SETTINGS_REMOTE_DEVICE_NAME_ROW: usize = SETTINGS_CONTROL_ROW_START + 19;
 pub const SETTINGS_REMOTE_SESSION_KEY_ROW: usize = SETTINGS_CONTROL_ROW_START + 20;
 pub const SETTINGS_LAN_STREAM_ROW: usize = SETTINGS_CONTROL_ROW_START + 21;
+pub const SETTINGS_REMOTE_RELAY_KEY_ROW: usize = SETTINGS_CONTROL_ROW_START + 22;
 /// The LAN screen stream exists only on macOS (see `lan_stream.supported`);
 /// mirrored here so this pure module stays free of platform imports.
 pub const LAN_STREAM_SUPPORTED = builtin.os.tag == .macos;
@@ -77,6 +79,7 @@ const AI_ROWS = [_]usize{
 const REMOTE_ROWS_BASE = [_]usize{
     SETTINGS_REMOTE_ENABLED_ROW,
     SETTINGS_REMOTE_SERVER_URL_ROW,
+    SETTINGS_REMOTE_RELAY_KEY_ROW,
     SETTINGS_REMOTE_DEVICE_NAME_ROW,
     SETTINGS_REMOTE_SESSION_KEY_ROW,
 };
@@ -137,6 +140,7 @@ pub const Action = enum {
     commit_research_proxy,
     toggle_remote_enabled,
     edit_remote_server_url,
+    edit_remote_relay_key,
     edit_remote_device_name,
     edit_remote_session_key,
     commit_remote_field,
@@ -157,12 +161,14 @@ pub const Action = enum {
 /// Which remote text field an inline edit targets.
 pub const RemoteField = enum {
     server_url,
+    relay_key,
     device_name,
     session_key,
 
     pub fn row(self: RemoteField) usize {
         return switch (self) {
             .server_url => SETTINGS_REMOTE_SERVER_URL_ROW,
+            .relay_key => SETTINGS_REMOTE_RELAY_KEY_ROW,
             .device_name => SETTINGS_REMOTE_DEVICE_NAME_ROW,
             .session_key => SETTINGS_REMOTE_SESSION_KEY_ROW,
         };
@@ -171,6 +177,7 @@ pub const RemoteField = enum {
     pub fn fromRow(row_id: usize) ?RemoteField {
         return switch (row_id) {
             SETTINGS_REMOTE_SERVER_URL_ROW => .server_url,
+            SETTINGS_REMOTE_RELAY_KEY_ROW => .relay_key,
             SETTINGS_REMOTE_DEVICE_NAME_ROW => .device_name,
             SETTINGS_REMOTE_SESSION_KEY_ROW => .session_key,
             else => null,
@@ -180,6 +187,7 @@ pub const RemoteField = enum {
     pub fn editAction(self: RemoteField) Action {
         return switch (self) {
             .server_url => .edit_remote_server_url,
+            .relay_key => .edit_remote_relay_key,
             .device_name => .edit_remote_device_name,
             .session_key => .edit_remote_session_key,
         };
@@ -188,8 +196,23 @@ pub const RemoteField = enum {
     pub fn configKey(self: RemoteField) []const u8 {
         return switch (self) {
             .server_url => "remote-server-url",
+            .relay_key => "remote-relay-key",
             .device_name => "remote-device-name",
             .session_key => "remote-session-key",
+        };
+    }
+
+    /// Not shown outside of editing.
+    pub fn secret(self: RemoteField) bool {
+        return self == .relay_key or self == .session_key;
+    }
+
+    /// Whether `value` may be saved. Empty clears the setting.
+    pub fn accepts(self: RemoteField, value: []const u8) bool {
+        return switch (self) {
+            .server_url => remoteServerUrlValid(value),
+            .relay_key => value.len == 0 or remote_endpoint.validRelayKey(value),
+            .device_name, .session_key => true,
         };
     }
 };
@@ -221,7 +244,7 @@ pub const State = struct {
     remote_editing: ?RemoteField = null,
     remote_draft_invalid: bool = false,
     remote_draft_len: usize = 0,
-    remote_draft: [255]u8 = undefined,
+    remote_draft: [remote_endpoint.max_relay_key_len]u8 = undefined,
     /// How many paired devices the Remote category lists.
     paired_count: usize = 0,
     /// The paired device whose removal waits for a second Enter.
@@ -539,7 +562,7 @@ pub const State = struct {
     }
 
     /// The device name is free text (UTF-8, spaces allowed); the relay URL and
-    /// session key are single ASCII tokens without whitespace.
+    /// the keys are single ASCII tokens without whitespace.
     pub fn insertRemoteChar(self: *State, cp: u21) bool {
         const field = self.remote_editing orelse return false;
         if (cp < 32 or cp == 127) return true;
@@ -727,6 +750,7 @@ pub const State = struct {
             19 => .edit_remote_device_name,
             20 => .edit_remote_session_key,
             21 => .toggle_lan_stream,
+            22 => .edit_remote_relay_key,
             9 + SHELL_INTEGRATION_ROWS => .open_raw_config,
             10 + SHELL_INTEGRATION_ROWS => .restore_defaults,
             else => null,
@@ -765,6 +789,7 @@ pub const State = struct {
             SETTINGS_RESEARCH_PROXY_ADDRESS_ROW => .edit_research_proxy,
             SETTINGS_REMOTE_ENABLED_ROW => .toggle_remote_enabled,
             SETTINGS_REMOTE_SERVER_URL_ROW => .edit_remote_server_url,
+            SETTINGS_REMOTE_RELAY_KEY_ROW => .edit_remote_relay_key,
             SETTINGS_REMOTE_DEVICE_NAME_ROW => .edit_remote_device_name,
             SETTINGS_REMOTE_SESSION_KEY_ROW => .edit_remote_session_key,
             SETTINGS_LAN_STREAM_ROW => .toggle_lan_stream,
@@ -854,8 +879,9 @@ test "remote server url validation matches the relay client" {
 test "remote category lists the remote-* rows and the LAN stream only on macOS" {
     const rows = categoryRows(.remote);
     try std.testing.expectEqual(SETTINGS_REMOTE_ENABLED_ROW, rows[0]);
-    try std.testing.expectEqual(SETTINGS_REMOTE_SESSION_KEY_ROW, rows[3]);
-    try std.testing.expectEqual(@as(usize, if (LAN_STREAM_SUPPORTED) 5 else 4), rows.len);
+    try std.testing.expectEqual(SETTINGS_REMOTE_RELAY_KEY_ROW, rows[2]);
+    try std.testing.expectEqual(SETTINGS_REMOTE_SESSION_KEY_ROW, rows[4]);
+    try std.testing.expectEqual(@as(usize, if (LAN_STREAM_SUPPORTED) 6 else 5), rows.len);
     try std.testing.expectEqual(Category.remote, categoryAt(3).?);
     try std.testing.expectEqual(if (shell_integration.supported) @as(usize, 5) else 4, categoryCount());
 }
@@ -986,6 +1012,10 @@ test "when the list of paired devices shrinks, the focus and a pending removal d
 test "remote text rows edit inline and commit on Enter" {
     var state = State{ .visible = true, .category = .remote, .focus = SETTINGS_REMOTE_SERVER_URL_ROW };
     try std.testing.expectEqual(Action.edit_remote_server_url, state.focusPrimaryAction().?);
+    state.focus = SETTINGS_REMOTE_RELAY_KEY_ROW;
+    try std.testing.expectEqual(Action.edit_remote_relay_key, state.focusPrimaryAction().?);
+    try std.testing.expect(RemoteField.relay_key.accepts("") and RemoteField.relay_key.accepts("0123456789abcdef"));
+    try std.testing.expect(!RemoteField.relay_key.accepts("quo\"te"));
     state.focus = SETTINGS_REMOTE_DEVICE_NAME_ROW;
     try std.testing.expectEqual(Action.edit_remote_device_name, state.focusPrimaryAction().?);
     state.focus = SETTINGS_REMOTE_SESSION_KEY_ROW;

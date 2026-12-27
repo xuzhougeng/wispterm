@@ -425,12 +425,22 @@ wisptermctl add ws-a --clipboard
 wisptermctl --remote ws-a panes
 ```
 
+If the relay has a [relay key](../remote/README.md#keep-others-off-your-relay),
+copy it to the clipboard and add `--relay-key clipboard` to `host enable`
+(`stdin` reads it from standard input). It is not taken as an argument, so it
+stays out of your shell history. The pairing code hands it on, so the other
+computer needs nothing more. This takes a WispTerm later than 1.52.0 on the
+computer to be controlled, and `wisptermctl` 1.1.0 or later on both. When the
+relay gets a new key, enable and pair (`pair NAME --replace`) again.
+
 The code works like a password: whoever has it can control the computer it came
 from. `pair --print` shows it instead of copying it, and `add` without
 `--clipboard` reads it from standard input.
 
 `host enable` edits the WispTerm config: `remote-enabled`, `remote-server-url`,
-`agent-control-remote` and, if there is none, a random `remote-session-key`.
+`agent-control-remote`, `remote-relay-key` if you give one and, if there is
+none, a random `remote-session-key`. A new relay address drops the old relay's
+key.
 Restart WispTerm when it says so, which is after the first time or a new relay.
 For a portable install, put `wisptermctl` next to `wispterm.conf` or name that
 file with `--config`.
@@ -439,6 +449,7 @@ file with `--config`.
 | --- | --- |
 | `host status` | Whether this computer can be controlled, by whom, and what is missing |
 | `host enable --access read` | Change the access. Applies without a restart |
+| `host enable --relay-key none` | Forget the relay key |
 | `host disable` | Let nobody in. Applies without a restart and keeps the pairings |
 | `unpair NAME` | Remove a pairing, on either computer. On the controlled one it also ends an open session |
 

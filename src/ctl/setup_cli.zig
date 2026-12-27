@@ -16,6 +16,7 @@ const peers_mod = @import("peers.zig");
 const remote_link = @import("remote_link.zig");
 const setup = @import("setup.zig");
 const setup_args = @import("setup_args.zig");
+const remote_endpoint = @import("../remote_endpoint.zig");
 const config_text = @import("../config_text.zig");
 const platform_dirs = @import("../platform/dirs.zig");
 const platform_atomic_file = @import("../platform/atomic_file.zig");
@@ -34,7 +35,7 @@ pub const Env = struct {
     store: pairing.Store = pairing.file_store,
     copy_fn: *const fn (text: []const u8) clipboard_command.Error!void = clipboard_command.copy,
     paste_fn: *const fn (allocator: std.mem.Allocator, max_bytes: usize) clipboard_command.Error![]u8 = clipboard_command.paste,
-    input_fn: *const fn (allocator: std.mem.Allocator) anyerror![]u8 = readCode,
+    input_fn: *const fn (allocator: std.mem.Allocator, what: []const u8) anyerror![]u8 = readSecret,
     /// Whether WispTerm can be controlled on this system: it needs a relay
     /// connection (platform/remote_transport.zig).
     can_host: bool = builtin.os.tag == .windows or builtin.os.tag == .macos,
@@ -54,7 +55,7 @@ pub const Env = struct {
 /// Run one command. Returns the exit code. `a` is an arena.
 pub fn run(a: std.mem.Allocator, env: Env, command: setup_args.Command) !u8 {
     return switch (command) {
-        .host_enable => |c| hostEnable(a, env, c.relay, c.access, c.config),
+        .host_enable => |c| hostEnable(a, env, c),
         .host_disable => |c| hostDisable(a, env, c.config),
         .host_status => |c| hostStatus(a, env, c.config),
         .pair => |c| pair(a, env, c),
@@ -87,25 +88,48 @@ pub fn deviceName(a: std.mem.Allocator, buf: *platform_device_name.Buffer) []con
 // ---- the controlled side ---------------------------------------------------
 
 const no_host = "WispTerm cannot be controlled on this system yet: it has no relay connection here. This machine can still control others (`wisptermctl add`)";
+const give_relay_key = "Copy the relay's RELAY_KEY to the clipboard and run `wisptermctl host enable` with `--relay-key clipboard`";
 const not_on_relay = "WispTerm is not on the relay yet. Start it, or restart it if it is running.";
 
-fn hostEnable(a: std.mem.Allocator, env: Env, relay: ?[]const u8, access: ?protocol.Access, config: ?[]const u8) !u8 {
+fn hostEnable(a: std.mem.Allocator, env: Env, args: @FieldType(setup_args.Command, "host_enable")) !u8 {
     if (!env.can_host) return env.fail(no_host, .{});
-    const file = try ConfigFile.open(a, config);
+    const file = try ConfigFile.open(a, args.config);
     const now = setup.Settings.read(try file.effective(a, file.content));
+
+    const relay_key: ?[]const u8 = if (args.relay_key) |source| key: {
+        const text = switch (source) {
+            .none => break :key "",
+            .clipboard => env.paste_fn(a, max_code_bytes) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.ClipboardUnavailable => return env.fail("cannot read the clipboard. `--relay-key stdin` reads the key from standard input", .{}),
+            },
+            .stdin => try env.input_fn(a, "relay key"),
+        };
+        const key = std.mem.trim(u8, text, " \t\r\n");
+        if (!remote_endpoint.validRelayKey(key))
+            return env.fail("{s} no relay key: one is at most {d} letters, digits and symbols, without spaces or double quotes", .{
+                if (source == .clipboard) "the clipboard holds" else "that is",
+                remote_endpoint.max_relay_key_len,
+            });
+        break :key key;
+    } else null;
 
     var random: [16]u8 = undefined;
     app_io.randomBytes(&random);
     const new_key = std.fmt.bytesToHex(random, .lower);
-    const plan = try setup.Plan.make(now, relay, access, &new_key);
+    const plan = try setup.Plan.make(now, .{ .relay = args.relay, .relay_key = relay_key, .access = args.access }, &new_key);
 
     // Before anything is changed: an address that is no relay is a typo.
-    const presence = remote_link.presence(a, env.wires, env.clock, plan.relay, plan.session_key);
+    const presence = remote_link.presence(a, env.wires, env.clock, plan.address());
     switch (presence) {
         .online => {},
         .failure => |failure| switch (failure) {
             .relay_unsupported => return env.fail("{s} is not a relay that supports device control; nothing was changed", .{pairing.relayHost(plan.relay)}),
             .bad_relay_url => return error.InvalidRelay,
+            .relay_key_refused => return if (plan.relay_key.len == 0)
+                env.fail("{s} wants a relay key; nothing was changed. Copy the relay's RELAY_KEY to the clipboard and run this again with `--relay-key clipboard`", .{pairing.relayHost(plan.relay)})
+            else
+                env.fail("{s} does not accept this relay key; nothing was changed. Copy the relay's RELAY_KEY to the clipboard and run this again with `--relay-key clipboard`", .{pairing.relayHost(plan.relay)}),
             else => {},
         },
     }
@@ -158,18 +182,22 @@ fn hostStatus(a: std.mem.Allocator, env: Env, config: ?[]const u8) !u8 {
 
     var online: ?bool = null;
     var problem: ?[]const u8 = if (env.can_host) now.missing() else no_host;
-    if (problem == null) switch (remote_link.presence(a, env.wires, env.clock, now.relay, now.session_key)) {
+    if (problem == null) switch (remote_link.presence(a, env.wires, env.clock, now.address())) {
         .online => |is_online| {
             online = is_online;
             if (!is_online) problem = not_on_relay;
         },
-        .failure => |failure| problem = failure.message(),
+        .failure => |failure| problem = if (failure == .relay_key_refused)
+            "the relay wants a relay key, and remote-relay-key is missing or wrong. " ++ give_relay_key
+        else
+            failure.message(),
     };
     var name_buf: platform_device_name.Buffer = undefined;
     const json = try std.json.Stringify.valueAlloc(a, .{
         .config = file.path,
         .device = platform_device_name.local(a, now.device_name, &name_buf),
         .relay = now.relay,
+        .hasRelayKey = now.relay_key.len != 0,
         .access = if (now.access) |access| access.label() else "off",
         // Null when it could not be told.
         .online = online,
@@ -194,6 +222,7 @@ fn pair(a: std.mem.Allocator, env: Env, args: @FieldType(setup_args.Command, "pa
     const local: pairing.Local = .{
         .server_url = now.relay,
         .session_key = now.session_key,
+        .relay_key = now.relay_key,
         .device_name = platform_device_name.local(a, now.device_name, &name_buf),
     };
     const code = pairing.pairController(a, env.store, local, name, args.access orelse now.access.?) catch |err| switch (err) {
@@ -226,11 +255,13 @@ fn pair(a: std.mem.Allocator, env: Env, args: @FieldType(setup_args.Command, "pa
         .name = name,
         .server_url = target.value.server_url,
         .session_key = target.value.session_key,
+        .relay_key = target.value.relay_key,
         .key = target.value.key,
     })) {
         .connected => {},
         .failure => |failure| switch (failure) {
             .device_offline => try env.note(not_on_relay, .{}),
+            .relay_key_refused => try env.note("the relay does not accept the relay key in the code. " ++ give_relay_key ++ ", then pair again with `--replace`", .{}),
             .pairing_rejected => try env.note("WispTerm is on the relay but does not accept paired devices yet. Restart it.", .{}),
             else => try env.note("could not check the pairing from here: {s}", .{failure.message()}),
         },
@@ -247,7 +278,7 @@ fn add(a: std.mem.Allocator, env: Env, args: @FieldType(setup_args.Command, "add
             error.ClipboardUnavailable => return env.fail("cannot read the clipboard. Without `--clipboard` the code is read from standard input", .{}),
         }
     else
-        try env.input_fn(a);
+        try env.input_fn(a, "pairing code");
     defer std.crypto.secureZero(u8, code);
 
     const shown = pairing.preview(a, code) catch |err| switch (err) {
@@ -270,6 +301,7 @@ fn add(a: std.mem.Allocator, env: Env, args: @FieldType(setup_args.Command, "add
         .failure => |failure| {
             try env.out.print("{s} is added.\n", .{name});
             try env.note("it does not answer yet: {s}", .{failure.message()});
+            if (failure == .relay_key_refused) try env.note("make a new pairing code on {s} once it is on the relay again", .{name});
         },
     }
     const quote = if (std.mem.indexOfScalar(u8, name, ' ') != null) "\"" else "";
@@ -305,11 +337,11 @@ fn checkTarget(a: std.mem.Allocator, env: Env, target: *const peers_mod.Target) 
     return remote_link.check(a, env.wires, env.clock, target);
 }
 
-/// The pairing code from standard input: the first line that is not blank.
-fn readCode(a: std.mem.Allocator) ![]u8 {
+/// A secret from standard input: the first line that is not blank.
+fn readSecret(a: std.mem.Allocator, what: []const u8) ![]u8 {
     const stdin = std.Io.File.stdin();
     if (stdin.isTty(app_io.io()) catch false)
-        try std.Io.File.stderr().writeStreamingAll(app_io.io(), "Paste the pairing code and press Enter: ");
+        try std.Io.File.stderr().writeStreamingAll(app_io.io(), try a.print("Paste the {s} and press Enter: ", .{what}));
     return firstLine(a, stdin);
 }
 
@@ -406,6 +438,7 @@ const t = std.testing;
 const FakeRelay = struct {
     refuse: ?remote_link.ConnectError = null,
     online: bool = false,
+    relay_key: []const u8 = "",
     connects: usize = 0,
 
     const Wire = struct { relay: *FakeRelay, allocator: std.mem.Allocator, told: bool = false };
@@ -428,9 +461,10 @@ const FakeRelay = struct {
     fn from(ctx: *anyopaque) *Wire {
         return @ptrCast(@alignCast(ctx));
     }
-    fn connect(ctx: *anyopaque, _: []const u8, _: []const u8) remote_link.ConnectError!void {
+    fn connect(ctx: *anyopaque, address: remote_endpoint.Address) remote_link.ConnectError!void {
         from(ctx).relay.connects += 1;
         if (from(ctx).relay.refuse) |err| return err;
+        if (!std.mem.eql(u8, address.relay_key, from(ctx).relay.relay_key)) return error.KeyRefused;
     }
     fn send(_: *anyopaque, _: []const u8) bool {
         return true;
@@ -512,7 +546,7 @@ const Rig = struct {
     fn paste(allocator: std.mem.Allocator, _: usize) clipboard_command.Error![]u8 {
         return allocator.dupe(u8, test_clipboard orelse return error.ClipboardUnavailable);
     }
-    fn noInput(allocator: std.mem.Allocator) anyerror![]u8 {
+    fn noInput(allocator: std.mem.Allocator, _: []const u8) anyerror![]u8 {
         return allocator.dupe(u8, "hello\n");
     }
 
@@ -574,6 +608,49 @@ test "an address that is no relay changes nothing; one that cannot be reached is
     try t.expectEqual(0, try rig.command(&.{ "host", "enable", "--relay", "https://relay.test", "--config", rig.path }));
     try rig.said("could not check the relay");
     try t.expect(setup.Settings.read(try rig.config()).missing() == null);
+}
+
+test "a relay with a key: asked for, stored, never shown, and handed on by pairing" {
+    const key = "0123456789abcdef-relay";
+    var host = try Rig.start("font-size = 14\n");
+    defer host.deinit();
+    host.relay.relay_key = key;
+    const enable = [_][]const u8{ "host", "enable", "--relay", "https://relay.test", "--config", host.path };
+    try t.expectEqual(1, try host.command(&enable));
+    try host.said("wants a relay key");
+    try t.expectEqualStrings("font-size = 14\n", try host.config());
+
+    // `noInput` types "hello", which is not it.
+    try t.expectEqual(1, try host.command(&(enable ++ [_][]const u8{ "--relay-key", "stdin" })));
+    try host.said("does not accept this relay key");
+    test_clipboard = "two words";
+    try t.expectEqual(1, try host.command(&(enable ++ [_][]const u8{ "--relay-key", "clipboard" })));
+    try host.said("the clipboard holds no relay key");
+    try t.expectEqualStrings("font-size = 14\n", try host.config());
+
+    test_clipboard = key ++ "\n";
+    try t.expectEqual(0, try host.command(&(enable ++ [_][]const u8{ "--relay-key", "clipboard" })));
+    try t.expectEqualStrings(key, setup.Settings.read(try host.config()).relay_key);
+    try t.expect(std.mem.indexOf(u8, host.out.written(), key) == null);
+    try t.expectEqual(0, try host.command(&.{ "host", "status", "--config", host.path }));
+    try host.said("\"hasRelayKey\":true");
+    try t.expect(std.mem.indexOf(u8, host.out.written(), key) == null);
+
+    test_clipboard = null;
+    try t.expectEqual(0, try host.command(&.{ "pair", "laptop", "--config", host.path }));
+    var laptop = try Rig.start("");
+    defer laptop.deinit();
+    laptop.relay.relay_key = key;
+    try t.expectEqual(0, try laptop.command(&.{ "add", "ws", "--clipboard" }));
+    try laptop.said("device offline"); // past the relay, that is
+    // The relay got a new key since.
+    laptop.relay.relay_key = "another-relay-key";
+    try t.expectEqual(0, try laptop.command(&.{ "add", "ws", "--clipboard", "--replace" }));
+    try laptop.said("make a new pairing code");
+
+    host.relay.relay_key = "another-relay-key";
+    try t.expectEqual(0, try host.command(&.{ "host", "status", "--config", host.path }));
+    try host.said("remote-relay-key is missing or wrong");
 }
 
 test "a setting made in an included file is read, and not quietly overruled" {

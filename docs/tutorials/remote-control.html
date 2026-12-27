@@ -81,6 +81,7 @@ remote-server-url = https://remote.example.com
 remote-session-key = Workstation
 agent-control-remote = write</code></pre>
         <p><code>remote-session-key</code> 必须填一个固定值，留空时每次启动都会变，没法配对。示例用了好认的名字；中继在公网上时，请换成别人猜不到的一串。<code>agent-control-remote</code> 默认是 <code>off</code>，只想让对方查看就写 <code>read</code>。</p>
+        <p>如果中继设置了口令（<code>RELAY_KEY</code>），再加一行 <code>remote-relay-key = 口令</code>，需要 WispTerm 1.52.0 之后的版本。配对码会把口令一起带给笔记本。中继放在公网上时建议设置口令，否则知道地址的人都能用它转发自己的流量。</p>
         <p>保存后重启 WispTerm，回到<strong>设置 → 远程</strong>核对。</p>
         <figure class="guide-shot"><a href="../assets/tutorials/remote-control/01-settings-remote.jpg"><img src="../assets/tutorials/remote-control/01-settings-remote.jpg" width="1572" height="832" alt="设置的远程页面，启用远程访问已打开，列出中继服务器地址、设备名称、会话密钥，最下面是已配对的 laptop"></a><figcaption>图 1　设置 → 远程。这张图是配对之后拍的，所以最下面已经有一台 laptop。演示的中继跑在本机，地址是 127.0.0.1。</figcaption></figure>
         <p class="guide-result"><strong>看到什么算成功：</strong>窗口右下角出现绿色的 <code>Remote connected</code>。</p>

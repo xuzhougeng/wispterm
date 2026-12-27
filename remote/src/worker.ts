@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { relayKeyAccepts } from "./server/relay_key";
 import { WorkerRelaySession, type RelayRole } from "./worker_session";
 
 type Env = {
@@ -8,6 +9,8 @@ type Env = {
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD_HASH: string;
   SESSION_SIGNING_SECRET: string;
+  /** Optional: what `/ws/wispterm` and `/ws/controller` have to send. */
+  RELAY_KEY?: string;
 };
 
 type LoginBody = {
@@ -74,9 +77,13 @@ export default {
       if (!session) return json({ error: "login required" }, 401);
       return routeWebSocket(request, env, "browser");
     }
+    if (
+      (url.pathname === "/ws/wispterm" || url.pathname === "/ws/controller") &&
+      !relayKeyAccepts(env.RELAY_KEY, request.headers.get("authorization"))
+    ) {
+      return json({ error: "relay key required" }, 401);
+    }
     if (url.pathname === "/ws/wispterm") {
-      // Phase 1 scaffold: the future WispTerm client must add device
-      // challenge/response before this route is trusted for production.
       return routeWebSocket(request, env, "wispterm");
     }
     if (url.pathname === "/ws/controller") {

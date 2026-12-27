@@ -59,6 +59,10 @@ export class CtlRelay<S> {
     return this.peers.size >= CTL_MAX_CONTROLLERS;
   }
 
+  isEmpty(): boolean {
+    return this.peers.size === 0;
+  }
+
   controllers(): ControllerInfo[] {
     return [...this.peers.entries()].map(([peer, entry]) => ({ peer, device: entry.device }));
   }

@@ -73,11 +73,12 @@ Domain: <relay.example.com>
 
 1. If the server or the domain is not filled in, stop and ask me. Check that the domain resolves to the server and that Docker Compose, nginx and certbot are there. Ask before you install anything or open ports 80 and 443 in a firewall. If a web server already runs there, add this domain to it and leave its other sites alone.
 2. On the server, clone https://github.com/xuzhougeng/wispterm and follow section B2 of remote/README.md. If the relay is already installed, update it and keep its .env.
-3. For a new relay, write remote/.env yourself, readable only by its owner: ADMIN_USERNAME=admin, a random admin password as ADMIN_PASSWORD_HASH, and a random SESSION_SIGNING_SECRET. Save the password in a file on the server that only its owner can read. Tell me where it is, but do not print the password or the secret.
+3. For a new relay, write remote/.env yourself, readable only by its owner: ADMIN_USERNAME=admin, a random admin password as ADMIN_PASSWORD_HASH, a random SESSION_SIGNING_SECRET, and a random RELAY_KEY (openssl rand -hex 32), which keeps strangers from using my relay's traffic. Leave RELAY_KEY out if one of my computers has to stay on WispTerm 1.52.0 or earlier, or on wisptermctl 1.0.0: they cannot send it. Ask me if you do not know. Save the password in a file on the server that only its owner can read. Tell me where the password and the key are and how I can copy the key to my clipboard, but do not print any of them.
+   If an existing relay has no RELAY_KEY, tell me, but do not add one unless I agree: every computer then has to be given the key and paired again.
 4. Get the HTTPS certificate before you enable the nginx config, which refers to it. Ask me for an email address and whether I accept the Let's Encrypt terms. Make sure the certificate renews by itself. Keep port 8787 on 127.0.0.1.
-5. Check it with this command. The first line must say "101 Switching Protocols"; the timeout after it is normal.
+5. Check it with this command. Without a RELAY_KEY the first line must say "101 Switching Protocols", and the timeout after it is normal. With one it must say "401", and "101" once you add the header "Authorization: Bearer <key>"; run that on the server so that the key is read from .env and not printed.
    curl -sSi --http1.1 -m 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' 'https://<domain>/ws/controller?session=check'
-   Then give me the relay URL: https://<domain>
+   Then give me the relay URL, https://<domain>, and say whether it has a relay key.
 ```
 
 **2. On the computer to be controlled.** Fill in the first three lines, with the relay URL from step 1.
@@ -91,6 +92,7 @@ Name of the other computer: laptop
 1. Work on this computer itself, not through SSH. In WSL, use the Windows wisptermctl.exe. If the relay URL is not filled in, stop and ask me.
 2. If "wisptermctl --help" does not list "host enable", download the zip from the newest GitHub release of xuzhougeng/wispterm whose tag starts with "wisptermctl-v" (the "v..." releases are the WispTerm app), check it against the sha256 digest in the GitHub releases API, and copy the program for this system to a folder on my user PATH. Ask before you replace one that is there.
 3. Run: wisptermctl host enable --relay <relay URL> --access <access>
+   If it says that the relay wants a relay key, ask me to copy the key to this computer's clipboard, then run it again with "--relay-key clipboard" added. The key is a secret: do not read the clipboard and do not have me paste it to you. If "--relay-key" is not a known option, wisptermctl is older than 1.1.0; WispTerm itself has to be later than 1.52.0.
 4. Run: wisptermctl pair <name of the other computer>
    This puts a pairing code on my clipboard. It works like a password: do not read the clipboard and do not use --print. Tell me to take it to the other computer.
 5. If wisptermctl says that WispTerm is not on the relay, ask me to quit and reopen WispTerm. Do not restart it yourself: you may be running inside it. Then "wisptermctl host status" should show "online":true.

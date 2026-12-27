@@ -30,6 +30,7 @@ const protocol = @import("protocol.zig");
 const remote_crypto = @import("remote_crypto.zig");
 const remote_frame = @import("remote_frame.zig");
 const peers_mod = @import("peers.zig");
+const Address = @import("../remote_endpoint.zig").Address;
 const forwarder_mod = @import("forwarder.zig");
 
 /// How long the device has to answer `ctl-open`. A device that does not know
@@ -63,6 +64,7 @@ pub const Failure = enum(u8) {
     relay_unreachable,
     relay_unsupported,
     relay_full,
+    relay_key_refused,
     device_offline,
     pairing_rejected,
     bad_handshake,
@@ -85,6 +87,7 @@ pub const Failure = enum(u8) {
             .relay_unreachable => "cannot reach relay",
             .relay_unsupported => "relay does not support device control",
             .relay_full => "relay has too many controllers connected to this device",
+            .relay_key_refused => "relay wants a relay key, and the one for this device is missing or wrong",
             .device_offline => "device offline",
             .pairing_rejected => "pairing rejected or remote control disabled",
             .bad_handshake => "device answered the handshake with a different pairing key",
@@ -129,6 +132,8 @@ pub const ConnectError = error{
     NotSupported,
     /// The relay already has its maximum number of controllers for the device.
     Full,
+    /// The relay has a key of its own, and it was not given or is wrong.
+    KeyRefused,
 };
 
 pub const Received = union(enum) {
@@ -149,9 +154,9 @@ pub const Wire = struct {
     vtable: *const VTable,
 
     pub const VTable = struct {
-        /// Dial `/ws/controller` of `session_key` on the relay at
-        /// `server_url`. Blocks until it is open or has failed.
-        connect: *const fn (ctx: *anyopaque, server_url: []const u8, session_key: []const u8) ConnectError!void,
+        /// Dial `/ws/controller` of the session at `address`. Blocks until it
+        /// is open or has failed.
+        connect: *const fn (ctx: *anyopaque, address: Address) ConnectError!void,
         /// False when the message could not be handed to the connection.
         send: *const fn (ctx: *anyopaque, message: []const u8) bool,
         /// The next message, waiting up to `timeout_ms` for one (0 = only
@@ -167,8 +172,8 @@ pub const Wire = struct {
         destroy: *const fn (ctx: *anyopaque) void,
     };
 
-    fn connect(self: Wire, server_url: []const u8, session_key: []const u8) ConnectError!void {
-        return self.vtable.connect(self.ctx, server_url, session_key);
+    fn connect(self: Wire, address: Address) ConnectError!void {
+        return self.vtable.connect(self.ctx, address);
     }
     fn send(self: Wire, message: []const u8) bool {
         return self.vtable.send(self.ctx, message);
@@ -404,7 +409,7 @@ pub const Link = struct {
     /// With the lock held, the connection closed and nobody on the wire.
     fn connect(self: *Link, target: *const peers_mod.Target) ?Failure {
         std.debug.assert(!self.reading and self.flights == null);
-        self.wire.connect(target.server_url, target.session_key) catch |err| return connectFailure(err);
+        self.wire.connect(.{ .server_url = target.server_url, .session_key = target.session_key, .relay_key = target.relay_key }) catch |err| return connectFailure(err);
         self.connected = true;
         self.last_sent_ms = self.clock.now();
         return null;
@@ -758,6 +763,7 @@ fn connectFailure(err: ConnectError) Failure {
         error.Unreachable => .relay_unreachable,
         error.NotSupported => .relay_unsupported,
         error.Full => .relay_full,
+        error.KeyRefused => .relay_key_refused,
     };
 }
 
@@ -766,6 +772,8 @@ fn targetFingerprint(target: *const peers_mod.Target) [Link.Sha256.digest_length
     hasher.update(target.server_url);
     hasher.update(&.{0});
     hasher.update(target.session_key);
+    hasher.update(&.{0});
+    hasher.update(target.relay_key);
     hasher.update(&.{0});
     hasher.update(&target.key);
     var out: [Link.Sha256.digest_length]u8 = undefined;
@@ -855,12 +863,11 @@ pub fn presence(
     allocator: std.mem.Allocator,
     wires: WireFactory,
     clock: Clock,
-    server_url: []const u8,
-    session_key: []const u8,
+    address: Address,
 ) Presence {
     const wire = wires.create_fn(wires.ctx, allocator) catch return .{ .failure = .out_of_memory };
     defer wire.destroy();
-    wire.connect(server_url, session_key) catch |err| return .{ .failure = connectFailure(err) };
+    wire.connect(address) catch |err| return .{ .failure = connectFailure(err) };
     defer wire.close();
     const deadline = clock.now() + handshake_timeout_ms;
     while (true) {
@@ -1270,6 +1277,8 @@ const FakeNet = struct {
     /// The device is connected to the relay.
     host_online: bool = true,
     relay: enum { ok, down, unsupported, full } = .ok,
+    /// `RELAY_KEY` of the relay.
+    relay_key: []const u8 = "",
     wires: std.ArrayListUnmanaged(*FakeWire) = .empty,
     next_peer: u32 = 1,
     connects: usize = 0,
@@ -1450,12 +1459,12 @@ const FakeWire = struct {
     // What the link calls: the functions below, with the net to itself.
     // They also hold the link to what `Wire` asks of it: nothing but a send
     // while a thread is waiting in `receive`.
-    fn lockedConnect(ctx: *anyopaque, server_url: []const u8, session_key: []const u8) ConnectError!void {
+    fn lockedConnect(ctx: *anyopaque, address: Address) ConnectError!void {
         const net = from(ctx).net;
         net.mutex.lock();
         defer net.mutex.unlock();
         std.debug.assert(!from(ctx).receiving);
-        return connect(ctx, server_url, session_key);
+        return connect(ctx, address);
     }
     fn lockedSend(ctx: *anyopaque, message: []const u8) bool {
         const net = from(ctx).net;
@@ -1510,20 +1519,21 @@ const FakeWire = struct {
         self.held.clearRetainingCapacity();
     }
 
-    fn connect(ctx: *anyopaque, server_url: []const u8, session_key: []const u8) ConnectError!void {
+    fn connect(ctx: *anyopaque, address: Address) ConnectError!void {
         const self = from(ctx);
         if (self.interrupted.load(.acquire)) return error.Unreachable;
-        if (!std.mem.startsWith(u8, server_url, "https://")) return error.BadUrl;
+        if (!std.mem.startsWith(u8, address.server_url, "https://")) return error.BadUrl;
         switch (self.net.relay) {
             .ok => {},
             .down => return error.Unreachable,
             .unsupported => return error.NotSupported,
             .full => return error.Full,
         }
+        if (!std.mem.eql(u8, address.relay_key, self.net.relay_key)) return error.KeyRefused;
         self.net.connects += 1;
         self.connected = true;
         self.cut = false;
-        self.reaches_host = std.mem.eql(u8, session_key, FakeNet.session_key);
+        self.reaches_host = std.mem.eql(u8, address.session_key, FakeNet.session_key);
         self.deliver(if (self.hostOnline())
             "{\"type\":\"peer-status\",\"wisptermConnected\":true}"
         else
@@ -1792,6 +1802,15 @@ test "relay failures are told apart, and the next request dials again" {
     try t.expectEqual(Failure.relay_full, try rig.fail(&laptop_target, .{ .cmd = .panes }));
     try t.expectEqual(@as(?Failure, .relay_full), rig.link.status().last_failure);
     try t.expect(!rig.link.status().connected);
+
+    // The key is the target's own: a corrected pairing connects.
+    net.relay = .ok;
+    net.relay_key = "relay-key";
+    try t.expectEqual(Failure.relay_key_refused, try rig.fail(&laptop_target, .{ .cmd = .panes }));
+    var with_key = laptop_target;
+    with_key.relay_key = "relay-key";
+    t.allocator.free(try rig.ok(&with_key, .{ .cmd = .panes }));
+    net.relay_key = "";
 
     var bad_url = laptop_target;
     bad_url.server_url = "gopher://relay.test";
@@ -2267,13 +2286,13 @@ test "check proves the pairing and nothing more; presence needs no pairing" {
     stranger.key = testKey(99);
     try t.expectEqual(Failure.pairing_rejected, check(t.allocator, wires, clock, &stranger).failure);
 
-    const relay = laptop_target.server_url;
-    try t.expect(presence(t.allocator, wires, clock, relay, FakeNet.session_key).online);
+    const relay: Address = .{ .server_url = laptop_target.server_url, .session_key = FakeNet.session_key };
+    try t.expect(presence(t.allocator, wires, clock, relay).online);
     net.host_online = false;
-    try t.expect(!presence(t.allocator, wires, clock, relay, FakeNet.session_key).online);
+    try t.expect(!presence(t.allocator, wires, clock, relay).online);
     try t.expectEqual(Failure.device_offline, check(t.allocator, wires, clock, &laptop_target).failure);
     net.relay = .unsupported;
-    try t.expectEqual(Failure.relay_unsupported, presence(t.allocator, wires, clock, relay, FakeNet.session_key).failure);
+    try t.expectEqual(Failure.relay_unsupported, presence(t.allocator, wires, clock, relay).failure);
 }
 
 test "an idle link sends heartbeats and is closed after ten minutes; the device is told" {

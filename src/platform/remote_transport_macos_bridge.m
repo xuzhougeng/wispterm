@@ -155,18 +155,23 @@ static long wispterm_ws_emit_pending(WispWsConn *conn, char *buffer, size_t buff
 // upgrade request with: 101 on success, the refusal's status (404, 429, a
 // page's 200, ...) when it would not open a WebSocket, 0 when there was no
 // HTTP answer at all (unreachable host, TLS failure, timeout).
-void *wispterm_macos_ws_connect(bool secure, const char *host, uint16_t port, const char *object_name, double timeout_seconds, int32_t *out_http_status) {
+//
+// authorization is the value of the Authorization header; empty sends none.
+void *wispterm_macos_ws_connect(bool secure, const char *host, uint16_t port, const char *object_name, const char *authorization, double timeout_seconds, int32_t *out_http_status) {
     @autoreleasepool {
         if (out_http_status != NULL) *out_http_status = 0;
         if (host == NULL || object_name == NULL) return NULL;
         NSString *host_str = [NSString stringWithUTF8String:host];
         NSString *object_str = [NSString stringWithUTF8String:object_name];
-        if (host_str == nil || object_str == nil) return NULL;
+        NSString *authorization_str = authorization != NULL ? [NSString stringWithUTF8String:authorization] : @"";
+        if (host_str == nil || object_str == nil || authorization_str == nil) return NULL;
 
         NSString *scheme = secure ? @"wss" : @"ws";
         NSString *url_str = [NSString stringWithFormat:@"%@://%@:%u%@", scheme, host_str, (unsigned)port, object_str];
         NSURL *url = [NSURL URLWithString:url_str];
         if (url == nil) return NULL;
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+        if (authorization_str.length > 0) [request setValue:authorization_str forHTTPHeaderField:@"Authorization"];
 
         NSTimeInterval timeout = timeout_seconds > 0 ? (NSTimeInterval)timeout_seconds : 10.0;
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
@@ -179,7 +184,7 @@ void *wispterm_macos_ws_connect(bool secure, const char *host, uint16_t port, co
         WispWsOpenWaiter *waiter = [[[WispWsOpenWaiter alloc] init] autorelease];
         if (waiter == nil) return NULL;
         NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:waiter delegateQueue:nil];
-        NSURLSessionWebSocketTask *task = [session webSocketTaskWithURL:url];
+        NSURLSessionWebSocketTask *task = [session webSocketTaskWithRequest:request];
         if (task == nil) {
             [session invalidateAndCancel];
             return NULL;

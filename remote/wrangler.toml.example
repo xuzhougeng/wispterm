@@ -28,3 +28,5 @@ new_sqlite_classes = ["RemoteSession"]
 # wrangler secret put ADMIN_USERNAME
 # wrangler secret put ADMIN_PASSWORD_HASH
 # wrangler secret put SESSION_SIGNING_SECRET
+# Recommended: only clients with this key may use the relay (see README.md).
+# wrangler secret put RELAY_KEY

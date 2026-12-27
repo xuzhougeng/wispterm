@@ -7366,6 +7366,7 @@ pub fn settingsPageInsertChar(cp: u21) bool {
 fn remoteFieldValue(cfg: *const Config, field: settings_page.RemoteField) []const u8 {
     return switch (field) {
         .server_url => cfg.@"remote-server-url" orelse "",
+        .relay_key => cfg.@"remote-relay-key" orelse "",
         .device_name => cfg.@"remote-device-name" orelse "",
         .session_key => cfg.@"remote-session-key" orelse "",
     };
@@ -7375,7 +7376,7 @@ fn saveRemoteDraft(allocator: std.mem.Allocator) void {
     const state = settingsState();
     const field = state.remote_editing orelse return;
     const draft = std.mem.trim(u8, state.remoteDraft(), " \t\r\n");
-    if (field == .server_url and !settings_page.remoteServerUrlValid(draft)) {
+    if (!field.accepts(draft)) {
         state.remote_draft_invalid = true;
         return;
     }
@@ -7536,6 +7537,7 @@ fn executeSettingsAction(action: SettingsAction) void {
         .commit_research_proxy => saveResearchProxyDraft(allocator),
         .toggle_remote_enabled => Config.setConfigValue(allocator, "remote-enabled", if (cfg.@"remote-enabled") "false" else "true") catch {},
         .edit_remote_server_url => beginOrSaveRemoteEdit(allocator, &cfg, .server_url),
+        .edit_remote_relay_key => beginOrSaveRemoteEdit(allocator, &cfg, .relay_key),
         .edit_remote_device_name => beginOrSaveRemoteEdit(allocator, &cfg, .device_name),
         .edit_remote_session_key => beginOrSaveRemoteEdit(allocator, &cfg, .session_key),
         .commit_remote_field => saveRemoteDraft(allocator),
@@ -7702,7 +7704,7 @@ fn remoteFieldText(state: *const settings_page.State, field: settings_page.Remot
     }
     const value = std.mem.trim(u8, configured, " \t\r\n");
     if (value.len == 0) return i18n.s().settings_value_none;
-    if (field == .session_key) return "••••••••";
+    if (field.secret()) return "••••••••";
     return value;
 }
 
@@ -7777,6 +7779,7 @@ pub fn renderSettingsPage(window_height: f32, top_offset: f32, content_x: f32, c
                 settings_page.SETTINGS_RESEARCH_PROXY_ADDRESS_ROW => researchProxyAddressText(state, cfg.@"research-proxy", cfg.@"http-proxy", buf),
                 settings_page.SETTINGS_REMOTE_ENABLED_ROW => boolText(cfg.@"remote-enabled"),
                 settings_page.SETTINGS_REMOTE_SERVER_URL_ROW => remoteFieldText(state, .server_url, cfg.@"remote-server-url" orelse "", buf),
+                settings_page.SETTINGS_REMOTE_RELAY_KEY_ROW => remoteFieldText(state, .relay_key, cfg.@"remote-relay-key" orelse "", buf),
                 settings_page.SETTINGS_REMOTE_DEVICE_NAME_ROW => remoteFieldText(state, .device_name, cfg.@"remote-device-name" orelse "", buf),
                 settings_page.SETTINGS_REMOTE_SESSION_KEY_ROW => remoteFieldText(state, .session_key, cfg.@"remote-session-key" orelse "", buf),
                 settings_page.SETTINGS_LAN_STREAM_ROW => boolText(cfg.@"lan-stream-enabled"),
@@ -9882,6 +9885,7 @@ fn remoteStateLabel(state: @import("../remote_client.zig").State) []const u8 {
         .connected => "connected",
         .disconnected => "offline",
         .failed => "retrying",
+        .key_refused => "relay key refused",
     };
 }
 
@@ -9891,7 +9895,7 @@ fn remoteStateColor(state: @import("../remote_client.zig").State) [3]f32 {
         .connecting => .{ 1.0, 0.78, 0.22 },
         .connected => .{ 0.24, 1.0, 0.44 },
         .disconnected => .{ 1.0, 0.58, 0.24 },
-        .failed => .{ 1.0, 0.28, 0.24 },
+        .failed, .key_refused => .{ 1.0, 0.28, 0.24 },
     };
 }
 

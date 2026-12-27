@@ -74,11 +74,12 @@
 
 1. 服务器或域名没有填，就停下来问我。先检查域名是否解析到这台服务器，以及有没有 Docker Compose、nginx 和 certbot。安装软件、在防火墙上开放 80 和 443 端口之前先问我。如果服务器上已经有网站在运行，就在现有的 Web 服务器里加上这个域名，不要动其他站点。
 2. 在服务器上克隆 https://github.com/xuzhougeng/wispterm ，按 remote/README.md 的 B2 一节部署。如果已经装过中继，就更新它，保留原来的 .env。
-3. 新部署时由你来写 remote/.env，只允许所有者读取：ADMIN_USERNAME=admin，随机生成管理员密码并把哈希填入 ADMIN_PASSWORD_HASH，再随机生成 SESSION_SIGNING_SECRET。把密码存到服务器上一个只有所有者能读的文件里，告诉我文件在哪，但不要把密码和密钥显示出来。
+3. 新部署时由你来写 remote/.env，只允许所有者读取：ADMIN_USERNAME=admin，随机生成管理员密码并把哈希填入 ADMIN_PASSWORD_HASH，再随机生成 SESSION_SIGNING_SECRET 和 RELAY_KEY（openssl rand -hex 32）。RELAY_KEY 是中继口令，防止别人白用我的流量。如果我有电脑只能停留在 WispTerm 1.52.0 或更早版本，或者 wisptermctl 1.0.0，就不要设置它，因为旧版发不出口令；不清楚就问我。把密码存到服务器上一个只有所有者能读的文件里，告诉我密码和口令分别在哪、怎样把口令复制到我的剪贴板，但不要把它们显示出来。
+   如果已有的中继没有 RELAY_KEY，告诉我，但我同意之前不要加：加了以后，每台电脑都要填口令并重新配对。
 4. nginx 配置会用到 HTTPS 证书，所以先申请证书，再启用配置。申请前问我用哪个邮箱、是否同意 Let's Encrypt 的条款。确认证书会自动续期。8787 端口只监听 127.0.0.1，不要改。
-5. 用下面的命令检查。返回的第一行必须有 101 Switching Protocols，之后出现超时是正常的。
+5. 用下面的命令检查。没有设置 RELAY_KEY 时，返回的第一行必须有 101 Switching Protocols，之后出现超时是正常的。设置了的话，第一行必须是 401，加上请求头 Authorization: Bearer <口令> 之后才是 101；带口令的检查在服务器上做，从 .env 读取口令，不要显示出来。
    curl -sSi --http1.1 -m 5 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' 'https://<域名>/ws/controller?session=check'
-   最后把中继地址告诉我：https://<域名>
+   最后把中继地址 https://<域名> 告诉我，并说明有没有设置中继口令。
 ```
 
 **2. 在被控制的电脑上。** 先填好开头三行，中继地址就是第 1 步得到的地址。
@@ -92,6 +93,7 @@
 1. 直接在这台电脑上操作，不要通过 SSH。如果你在 WSL 里，用 Windows 版的 wisptermctl.exe。中继地址没有填，就停下来问我。
 2. 如果 wisptermctl --help 里没有 host enable，就到 GitHub 仓库 xuzhougeng/wispterm 的 releases 里，找标签以 wisptermctl-v 开头的最新一版（v 开头的是 WispTerm 本体），下载其中的 zip，用 GitHub releases API 列出的 sha256 digest 校验，再把适合本机系统的那个程序复制到我用户 PATH 里的目录。已经装过的，替换前先问我。
 3. 运行：wisptermctl host enable --relay <中继地址> --access <权限>
+   如果提示中继需要口令（wants a relay key），请我把口令复制到这台电脑的剪贴板，然后加上 --relay-key clipboard 再运行一次。口令是秘密：不要读剪贴板，也不要让我粘贴给你。如果提示没有 --relay-key 这个选项，说明 wisptermctl 早于 1.1.0；WispTerm 本体也需要 1.52.0 之后的版本。
 4. 运行：wisptermctl pair <另一台电脑的名字>
    配对码会放进我的剪贴板。它等同于密码：不要读剪贴板，也不要用 --print。提醒我把它带到另一台电脑。
 5. 如果 wisptermctl 提示 WispTerm 还没连上中继，请我自己退出并重新打开 WispTerm。你不要去重启它，因为你可能就运行在它里面。之后 wisptermctl host status 应该显示 "online":true。

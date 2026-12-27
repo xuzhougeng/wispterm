@@ -29,6 +29,12 @@ The relay routes these frames by `type` and `peer` and reads nothing else. The
 frame list and the relay's rules are in
 [remote/README.md](../../remote/README.md#device-control).
 
+A relay may have a key of its own (`RELAY_KEY`). Host and controller then send
+it as `Authorization: Bearer <key>` when they connect, and get `401` without it.
+It decides who may use the relay and is no part of the encryption below. The
+host has it in `remote-relay-key`. The controller gets it with the pairing code
+(field `r`) and keeps it with the target (`relayKey` in the pairing file).
+
 `data` is standard Base64 with padding. `nc` and `nh` are lowercase hex.
 `ctl-error` carries one of `bad-session`, `unsupported-version` or `busy`. A
 controller treats a code it does not know as a generic failure.

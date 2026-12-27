@@ -58,6 +58,7 @@ Set Worker secrets:
 wrangler secret put ADMIN_USERNAME
 wrangler secret put ADMIN_PASSWORD_HASH
 wrangler secret put SESSION_SIGNING_SECRET
+wrangler secret put RELAY_KEY                # recommended, see "Keep others off your relay"
 ```
 
 `ADMIN_PASSWORD_HASH` currently uses:
@@ -96,6 +97,13 @@ At runtime the container needs three secrets — same format as the Worker:
 | `ADMIN_USERNAME`          | plain string                                                            |
 | `ADMIN_PASSWORD_HASH`     | `sha256:<hex>` — `printf '%s' "$PW" \| sha256sum`                       |
 | `SESSION_SIGNING_SECRET`  | random — `openssl rand -hex 32`                                         |
+
+Two more are optional:
+
+| Variable                  | Meaning                                                                 |
+|---------------------------|-------------------------------------------------------------------------|
+| `RELAY_KEY`               | Only clients with this key may use the relay — `openssl rand -hex 32`. Recommended for any relay on the internet, see [Keep others off your relay](#keep-others-off-your-relay) |
+| `RELAY_MAX_SESSIONS`      | Session keys in use at the same time, 1000 by default. A new one beyond that is answered `503` |
 
 How those reach the container depends on which sub-path you take.
 
@@ -186,6 +194,46 @@ production must keep cookies marked `Secure` and front the server with HTTPS.
 
 ---
 
+## Keep others off your relay
+
+Without a `RELAY_KEY`, anyone who knows the address can connect their own
+computers through your relay and use your traffic. They cannot reach your
+terminals that way, but you pay for it. With one, `/ws/wispterm` and
+`/ws/controller` answer `401` to a client that does not send the key, before any
+connection is opened or anything is forwarded. The browser console does not need
+it: it has the admin login.
+
+1. Make a key and set it as `RELAY_KEY` (in `.env`, in your host's environment
+   settings, or with `wrangler secret put RELAY_KEY`), then restart the relay:
+
+   ```bash
+   openssl rand -hex 32
+   ```
+
+   It must be 16 to 256 printable ASCII characters, without spaces or double
+   quotes. The Node server does not start with an invalid one, and the Worker
+   refuses every client. At start the Node server logs whether a key is
+   required.
+2. On each computer that shares its WispTerm, copy the key to the clipboard and
+   run `wisptermctl host enable --relay-key clipboard`, or enter it in
+   **Settings → Remote → Relay key**. Restart WispTerm.
+3. Pair the controlling devices again (`wisptermctl pair NAME --replace`). The
+   pairing code carries the key.
+
+This needs a WispTerm later than 1.52.0 on the shared computer and `wisptermctl`
+1.1.0 or later. Older ones cannot send a key and are refused.
+
+To change the key, do the same with a new one. Everyone who holds a pairing code
+from you also holds the key, so change it when you stop trusting a device.
+Unpairing alone does not take the key back.
+
+The key is sent in an `Authorization: Bearer` header, so it does not appear in
+access logs, but over plain `http://` anyone on the way can read it. A reverse
+proxy must pass that header on; nginx does so by default. If the proxy asks for
+its own password in the same header, the two get in each other's way.
+
+---
+
 ## Routes (both deployments)
 
 - `GET /` serves the browser app.
@@ -198,6 +246,13 @@ production must keep cookies marked `Secure` and front the server with HTTPS.
   that drives the shared WispTerm (see [Device control](#device-control)).
   `device` is an optional label of at most 64 characters. Answers `429` once the
   session has 16 controllers.
+
+With a `RELAY_KEY`, the last two answer `401` unless the request has the header
+`Authorization: Bearer <key>`. The Node server answers `503` when it already has
+`RELAY_MAX_SESSIONS` sessions, and forgets a session 10 minutes after its last
+connection has closed. The Worker has no such limit: there a session is a Durable
+Object, which Cloudflare unloads by itself. Both close a connection that sends a
+message over 32 MiB.
 
 ## Weixin iLink Bridge
 
@@ -330,12 +385,13 @@ control".
 - Do not commit Worker secrets or the Docker `.env` file.
 - Do not load third-party browser scripts into the console page.
 - Replace the Phase 1 password hash format with a slow KDF before production.
-- Add WispTerm device challenge/response before trusting `/ws/wispterm`.
-- `/ws/controller` is as open as `/ws/wispterm`: the session key is all it
-  takes to connect. Device control does not rely on the relay for its security;
+- Set a `RELAY_KEY` on a relay that is reachable from the internet. Without one,
+  the session key is all it takes to connect to `/ws/wispterm` and
+  `/ws/controller`, and any session key will do for relaying one's own traffic.
+- The relay key only decides who may use the relay. Device control does not rely on the relay for its security;
   WispTerm ignores a controller that does not hold a pairing key. What the key
-  does not protect is availability: anyone with the session key can occupy the
-  16 controller slots.
+  does not protect is availability: anyone who may use the relay and has the
+  session key can occupy the 16 controller slots.
 - The Docker container speaks plain HTTP — never expose its port to the public
   internet directly. Always front it with a TLS terminator (your platform's
   proxy, or your own nginx) so browsers see HTTPS and the `Secure` cookie flag

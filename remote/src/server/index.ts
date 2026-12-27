@@ -9,7 +9,8 @@ import { WeixinBindingStore } from "./bridge/weixin/binding.js";
 import { WeixinClient } from "./bridge/weixin/client.js";
 import { WeixinPoller } from "./bridge/weixin/poller.js";
 import { handleWeixinRoute } from "./bridge/weixin/routes.js";
-import { getSession, listSessions } from "./session.js";
+import { relayKeyProblem } from "./relay_key.js";
+import { SessionRegistry, parseMaxSessions } from "./session_registry.js";
 import { handleRelayUpgrade, rejectUpgrade } from "./upgrade.js";
 import { createRelayWebSocketServer } from "./websocket.js";
 
@@ -34,21 +35,27 @@ const ADMIN_USERNAME = requireEnv("ADMIN_USERNAME").trim();
 const ADMIN_PASSWORD_HASH = requireEnv("ADMIN_PASSWORD_HASH");
 const SESSION_SIGNING_SECRET = requireEnv("SESSION_SIGNING_SECRET");
 const COOKIE_SECURE = (process.env.REMOTE_COOKIE_SECURE ?? "true").toLowerCase() !== "false";
+const RELAY_KEY = process.env.RELAY_KEY?.trim() ?? "";
+const relayKeyFault = relayKeyProblem(RELAY_KEY);
+if (relayKeyFault) exitWith(`RELAY_KEY ${relayKeyFault}`);
+const MAX_SESSIONS = parseMaxSessions(process.env.RELAY_MAX_SESSIONS) ?? exitWith("RELAY_MAX_SESSIONS must be a whole number above 0");
 
 function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    console.error(`[remote] missing required env var ${name}`);
-    process.exit(1);
-  }
-  return value;
+  return process.env[name] || exitWith(`missing required env var ${name}`);
 }
 
+function exitWith(problem: string): never {
+  console.error(`[remote] ${problem}`);
+  process.exit(1);
+}
+
+const sessions = new SessionRegistry(MAX_SESSIONS);
+sessions.startSweeping();
 const wss = createRelayWebSocketServer();
 const weixinStore = new WeixinBindingStore(DATA_DIR);
 const weixinPoller = new WeixinPoller(
   weixinStore,
-  () => listSessions().filter(({ connected }) => connected).map(({ key }) => ({ key, session: getSession(key) })),
+  () => sessions.connected(),
 );
 
 weixinPoller.start();
@@ -66,7 +73,8 @@ const server = createServer((req, res) => {
 server.on("upgrade", (req, socket, head) => {
   void handleRelayUpgrade(req, socket as Socket, head as Buffer, {
     wss,
-    getSession,
+    getSession: (key) => sessions.acquire(key),
+    relayKey: RELAY_KEY,
     isLoggedIn: async (request) => (await readSession(request)) !== null,
   }).catch((err) => {
     console.error("[remote] upgrade error:", err);
@@ -76,6 +84,8 @@ server.on("upgrade", (req, socket, head) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[remote] listening on http://${HOST}:${PORT}`);
+  if (RELAY_KEY) console.log("[remote] relay key: required");
+  else console.warn("[remote] relay key: none. Anyone who can reach this address can relay through it; set RELAY_KEY to prevent that");
 });
 
 async function routeHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -98,7 +108,7 @@ async function routeHttp(req: IncomingMessage, res: ServerResponse): Promise<voi
     const handled = await handleWeixinRoute(req, res, {
       store: weixinStore,
       createClient: (token, baseUrl) => new WeixinClient({ token, baseUrl }),
-      listSessions,
+      listSessions: () => sessions.list(),
       restartPoller: () => {
         weixinPoller.stop();
         weixinPoller.start();

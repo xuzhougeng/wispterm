@@ -89,6 +89,7 @@ const key_specs = [_]KeySpec{
     .{ .name = "language", .kind = .one_of, .default_value = "auto", .values = language_values[0..] },
     .{ .name = "remote-enabled", .kind = .boolean, .default_value = "false", .values = bool_values[0..] },
     .{ .name = "remote-server-url", .kind = .string, .default_value = "" },
+    .{ .name = "remote-relay-key", .kind = .string, .default_value = "", .secret = true },
     .{ .name = "remote-server-fingerprint", .kind = .string, .default_value = "" },
     .{ .name = "remote-device-name", .kind = .string, .default_value = "" },
     .{ .name = "remote-session-key", .kind = .string, .default_value = "", .secret = true },
@@ -496,6 +497,7 @@ test "wispterm_config reports the last value of a repeated key" {
 test "wispterm_config marks credential keys as secret" {
     try std.testing.expect(findSpec("jina-api-key").?.secret);
     try std.testing.expect(findSpec("remote-session-key").?.secret);
+    try std.testing.expect(findSpec("remote-relay-key").?.secret);
     try std.testing.expect(findSpec("feishu-app-secret").?.secret);
     try std.testing.expect(!findSpec("font-size").?.secret);
 }

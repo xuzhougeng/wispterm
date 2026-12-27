@@ -29,12 +29,15 @@ pub const State = enum(u8) {
     connected,
     disconnected,
     failed,
+    /// The relay wants a relay key, and `remote-relay-key` is not it.
+    key_refused,
 };
 
 pub const Options = struct {
     server_url: []const u8,
     device_name: ?[]const u8 = null,
     session_key: ?[]const u8 = null,
+    relay_key: []const u8 = "",
 };
 
 pub const AiAgentOpenStatus = remote_hub.AiAgentOpenStatus;
@@ -83,7 +86,11 @@ pub const Client = struct {
         const key = try sessionKeyAlloc(allocator, options.session_key, &session_key_reservation);
         errdefer allocator.free(key);
 
-        var endpoint = try remote_endpoint.build(allocator, options.server_url, .wispterm, key, options.device_name);
+        var endpoint = try remote_endpoint.build(allocator, .{
+            .server_url = options.server_url,
+            .session_key = key,
+            .relay_key = options.relay_key,
+        }, .wispterm, options.device_name);
         errdefer endpoint.deinit(allocator);
 
         const device_name = if (options.device_name) |name| try allocator.dupe(u8, name) else null;
@@ -222,14 +229,20 @@ pub const Client = struct {
 fn threadMain(client: *Client) void {
     while (!client.stop_requested.load(.acquire)) {
         client.state.store(.connecting, .release);
-        var handles = remote_transport.connect(client.allocator, .{
+        var http_status: u16 = 0;
+        var handles = remote_transport.connectReportingStatus(client.allocator, .{
             .secure = client.endpoint.secure,
             .host = client.endpoint.host,
             .port = client.endpoint.port,
             .object_name = client.endpoint.object_name,
-        }) catch |err| {
-            client.state.store(.failed, .release);
-            std.debug.print("Remote client connect failed: {}\n", .{err});
+            .authorization = client.endpoint.authorization,
+        }, &http_status) catch |err| {
+            client.state.store(if (http_status == 401) .key_refused else .failed, .release);
+            std.debug.print("Remote client connect failed: {} (HTTP {d}){s}\n", .{
+                err,
+                http_status,
+                if (http_status == 401) ": the relay does not accept remote-relay-key" else "",
+            });
             sleepUntilRetryOrStop(client);
             continue;
         };

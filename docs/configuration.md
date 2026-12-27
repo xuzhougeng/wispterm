@@ -45,6 +45,7 @@ auto-update = download
 focus-follows-mouse = false
 remote-enabled = false
 remote-server-url = https://remote.example.com
+remote-relay-key = the-key-of-your-relay
 remote-server-fingerprint = sha256:...
 remote-device-name = Workstation
 remote-session-key = Workstation
@@ -108,6 +109,7 @@ feishu-app-secret = your-app-secret
 | `agent-screen-detection`    | `true`     | Classify terminal agents (Claude Code, Codex, Gemini CLI, Copilot CLI, Kimi, OpenCode, Pi, …) as idle / working / waiting from what they draw on screen when no OSC 7501 record or WispTerm hook marker is available, driving the tab badge and attention notifications. The rules are herdr's detection manifests (`src/terminal_agents/manifests/`). Set to `false` to use only explicit [program reports and hook markers](agent-control.md#program-status-over-osc-7501). |
 | `remote-enabled`            | `false`    | Start the shared outbound RemoteClient for this WispTerm instance                                                                                                                                                        |
 | `remote-server-url`         | *(none)*   | Cloudflare relay URL, for example `https://remote.example.com`                                                                                                                                                          |
+| `remote-relay-key`          | *(none)*   | The key the relay asks for (its `RELAY_KEY`). Leave it out for a relay without one. Stored as plain text. See [Keep others off your relay](../remote/README.md#keep-others-off-your-relay). |
 | `remote-server-fingerprint` | *(none)*   | Expected relay fingerprint for server identity pinning                                                                                                                                                                  |
 | `remote-device-name`        | *(none)*   | Friendly device name sent with the WispTerm WebSocket pairing                                                                                                                                                            |
 | `remote-session-key`        | *(none)*   | Fixed remote session key base. The first local WispTerm instance uses it directly; later concurrently running instances use `_1`, `_2`, `_3`, and so on.                                                                  |
@@ -224,8 +226,8 @@ settings page that edits the most common options: font family and size, theme, c
 and blink, focus-follows-mouse, restore-tabs-on-startup, the default shell, the
 default AI profile, WeChat direct control, and the interface language. A
 **Remote** category edits the `remote-enabled`, `remote-server-url`,
-`remote-device-name`, and `remote-session-key` keys (plus `lan-stream-enabled`
-on macOS); the session key is masked once saved. The page also has an **Open raw
+`remote-relay-key`, `remote-device-name`, and `remote-session-key` keys (plus
+`lan-stream-enabled` on macOS); the relay and session keys are masked once saved. The page also has an **Open raw
 config** button for the advanced keys above, and changes are written back to the
 same config file. Some options (such as language and every Remote setting) take
 effect after a restart.

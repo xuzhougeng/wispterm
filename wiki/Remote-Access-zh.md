@@ -28,6 +28,7 @@ remote-device-name = Workstation           # 可选：友好名称
 
 - `remote-enabled` —— 启动 RemoteClient。
 - `remote-server-url` —— Cloudflare relay 地址。
+- `remote-relay-key` —— 中继口令，即中继上的 `RELAY_KEY`，没有设置就不用填。公网上的中继建议设置，否则别人可以用它转发自己的流量。
 - `remote-server-fingerprint` —— 用于身份固定的预期 relay 指纹。
 - `remote-device-name` —— 随配对发送的友好设备名。
 
