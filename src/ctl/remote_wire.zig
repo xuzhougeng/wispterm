@@ -108,7 +108,7 @@ fn Using(comptime remote_transport: type) type {
                 return @ptrCast(@alignCast(ctx));
             }
 
-            fn connect(ctx: *anyopaque, server_url: []const u8, session_key: []const u8) remote_link.ConnectError!void {
+            fn connect(ctx: *anyopaque, address: remote_endpoint.Address) remote_link.ConnectError!void {
                 const self = from(ctx);
                 closeConnection(self);
                 {
@@ -118,8 +118,9 @@ fn Using(comptime remote_transport: type) type {
                     self.ended = false;
                 }
 
-                var endpoint = remote_endpoint.build(self.allocator, server_url, .controller, session_key, self.dialer.deviceName()) catch |err| switch (err) {
+                var endpoint = remote_endpoint.build(self.allocator, address, .controller, self.dialer.deviceName()) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidRelayKey => return error.KeyRefused,
                     else => return error.BadUrl,
                 };
                 defer endpoint.deinit(self.allocator);
@@ -130,6 +131,7 @@ fn Using(comptime remote_transport: type) type {
                     .host = endpoint.host,
                     .port = endpoint.port,
                     .object_name = endpoint.object_name,
+                    .authorization = endpoint.authorization,
                 }, &http_status) catch |err| {
                     if (err == error.OutOfMemory) return error.OutOfMemory;
                     // The host only: the path carries the device's session key.
@@ -256,6 +258,7 @@ fn refusal(http_status: u16) remote_link.ConnectError {
         // No answer, or an answer from something in front of the relay that
         // says the relay is not there.
         0, 101, 500...599 => error.Unreachable,
+        401 => error.KeyRefused,
         429 => error.Full,
         // An old Node relay answers 404; an old Worker serves its web page.
         else => error.NotSupported,
@@ -269,6 +272,7 @@ test "a refused connection is read from its HTTP status" {
     try t.expectEqual(@as(remote_link.ConnectError, error.Unreachable), refusal(0));
     try t.expectEqual(@as(remote_link.ConnectError, error.Unreachable), refusal(502));
     try t.expectEqual(@as(remote_link.ConnectError, error.Full), refusal(429));
+    try t.expectEqual(@as(remote_link.ConnectError, error.KeyRefused), refusal(401));
     try t.expectEqual(@as(remote_link.ConnectError, error.NotSupported), refusal(404));
     try t.expectEqual(@as(remote_link.ConnectError, error.NotSupported), refusal(200));
     try t.expectEqual(@as(remote_link.ConnectError, error.NotSupported), refusal(400));
@@ -302,7 +306,7 @@ test "a wire over the standard-library transport refuses what it cannot dial" {
     const factory = dialer.factory();
     const wire = try factory.create_fn(factory.ctx, t.allocator);
     defer wire.vtable.destroy(wire.ctx);
-    try t.expectError(error.BadUrl, wire.vtable.connect(wire.ctx, "not a url", "k"));
-    try t.expectError(error.Unreachable, wire.vtable.connect(wire.ctx, "http://127.0.0.1:1", "k"));
+    try t.expectError(error.BadUrl, wire.vtable.connect(wire.ctx, .{ .server_url = "not a url", .session_key = "k" }));
+    try t.expectError(error.Unreachable, wire.vtable.connect(wire.ctx, .{ .server_url = "http://127.0.0.1:1", .session_key = "k" }));
     try t.expect(!wire.vtable.send(wire.ctx, "{}"));
 }

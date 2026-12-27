@@ -17,6 +17,8 @@ pub const Endpoint = struct {
     host: []const u8,
     port: u16,
     object_name: []const u8,
+    /// Value of the `Authorization` header; empty to send none.
+    authorization: []const u8 = "",
 };
 
 pub const BufferType = enum { utf8_message, utf8_fragment, close, other };
@@ -153,6 +155,7 @@ const Attempt = struct {
     host: []u8,
     port: u16,
     object_name: []u8,
+    authorization: []u8 = &.{},
 
     /// Written by the thread before `finished`, read after it.
     result: anyerror!*WebSocket = error.RemoteTransportConnectFailed,
@@ -169,13 +172,23 @@ const Attempt = struct {
         const host = try gpa.dupe(u8, endpoint.host);
         errdefer gpa.free(host);
         const object_name = try gpa.dupe(u8, endpoint.object_name);
-        self.* = .{ .secure = endpoint.secure, .host = host, .port = endpoint.port, .object_name = object_name };
+        errdefer gpa.free(object_name);
+        const authorization = try gpa.dupe(u8, endpoint.authorization);
+        self.* = .{
+            .secure = endpoint.secure,
+            .host = host,
+            .port = endpoint.port,
+            .object_name = object_name,
+            .authorization = authorization,
+        };
         return self;
     }
 
     fn destroy(self: *Attempt) void {
         gpa.free(self.host);
         gpa.free(self.object_name);
+        std.crypto.secureZero(u8, self.authorization);
+        gpa.free(self.authorization);
         gpa.destroy(self);
     }
 
@@ -230,6 +243,7 @@ const Attempt = struct {
 fn writeUpgrade(w: *std.Io.Writer, attempt: Attempt, key: *const [24]u8) !void {
     try w.print("GET {s} HTTP/1.1\r\nHost: {s}", .{ attempt.object_name, attempt.host });
     if (attempt.port != @as(u16, if (attempt.secure) 443 else 80)) try w.print(":{d}", .{attempt.port});
+    if (attempt.authorization.len != 0) try w.print("\r\nAuthorization: {s}", .{attempt.authorization});
     try w.print("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
         "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {s}\r\n\r\n", .{key});
 }
@@ -425,6 +439,19 @@ test "the upgrade request names a port only when it is not the usual one" {
     w = std.Io.Writer.fixed(&buf);
     try writeUpgrade(&w, attempt, "dGhlIHNhbXBsZSBub25jZQ==");
     try t.expect(std.mem.indexOf(u8, w.buffered(), "Host: relay.test:8787\r\n") != null);
+}
+
+test "the upgrade request carries the authorization there is, and no empty one" {
+    var buf: [1024]u8 = undefined;
+    var attempt: Attempt = .{ .secure = true, .host = @constCast("relay.test"), .port = 443, .object_name = @constCast("/") };
+    var w = std.Io.Writer.fixed(&buf);
+    try writeUpgrade(&w, attempt, "dGhlIHNhbXBsZSBub25jZQ==");
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "Authorization") == null);
+    attempt.authorization = @constCast("Bearer k");
+    w = std.Io.Writer.fixed(&buf);
+    try writeUpgrade(&w, attempt, "dGhlIHNhbXBsZSBub25jZQ==");
+    try t.expect(std.mem.indexOf(u8, w.buffered(), "\r\nAuthorization: Bearer k\r\n") != null);
+    try t.expect(std.mem.endsWith(u8, w.buffered(), "\r\n\r\n"));
 }
 
 test "messages are read across frames, buffers and control frames" {

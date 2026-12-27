@@ -37,25 +37,8 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 const SOCKET_OPEN = 1;
 const AI_AGENT_OPEN_STATUSES = new Set<AiAgentOpenStatus>(["opened", "no-profile", "failed"]);
 
-const sessions = new Map<string, RemoteSession>();
 const heartbeatState = new WeakMap<WebSocket, { alive: boolean }>();
 const heartbeatSockets = new Set<WebSocket>();
-
-export function getSession(key: string): RemoteSession {
-  let session = sessions.get(key);
-  if (!session) {
-    session = new RemoteSession(key);
-    sessions.set(key, session);
-  }
-  return session;
-}
-
-export function listSessions(): Array<{ key: string; connected: boolean }> {
-  return [...sessions.entries()].map(([key, session]) => ({
-    key,
-    connected: session.isWispTermConnected(),
-  }));
-}
 
 export class RemoteSession {
   readonly key: string;
@@ -84,6 +67,17 @@ export class RemoteSession {
 
   isWispTermConnected(): boolean {
     return isSocketOpen(this.wispterm);
+  }
+
+  /** Nobody is connected and nothing on the relay is waiting for it. */
+  isIdle(): boolean {
+    return (
+      this.wispterm === null &&
+      this.browsers.size === 0 &&
+      this.ctl.isEmpty() &&
+      this.layoutListeners.size === 0 &&
+      this.pendingAiAgentOpenRequests.size === 0
+    );
   }
 
   applyLayout(message: RelayMessage): void {

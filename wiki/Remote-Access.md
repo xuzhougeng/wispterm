@@ -30,6 +30,8 @@ remote-device-name = Workstation           # optional: friendly name
 
 - `remote-enabled` — start the RemoteClient.
 - `remote-server-url` — the Cloudflare relay URL.
+- `remote-relay-key` — the relay's `RELAY_KEY`, if it has one. Set one on a relay
+  that is on the internet, or strangers can use its traffic.
 - `remote-server-fingerprint` — expected relay fingerprint for identity pinning.
 - `remote-device-name` — friendly device name sent with pairing.
 

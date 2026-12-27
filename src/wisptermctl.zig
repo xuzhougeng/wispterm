@@ -96,6 +96,10 @@ pub fn main(context: std.process.Init) !void {
     };
 
     const action = client.parseArgs(split.rest) catch |err| {
+        if (err == error.InvalidRelayKeySource) {
+            try stderrAll("wisptermctl: `--relay-key` takes `clipboard`, `stdin` or `none`, not the key itself: arguments end up in shell histories\n");
+            std.process.exit(2);
+        }
         // Unknown command / bad flags: the reason, then usage, to stderr.
         try stderrPrint(allocator, "wisptermctl: {s}\n\n", .{@errorName(err)});
         try stderrAll(USAGE);
@@ -788,11 +792,14 @@ const USAGE =
     \\      started working.
     \\
     \\Control another device (it runs WispTerm; this one needs only wisptermctl):
-    \\  wisptermctl host enable --relay URL [--access read|write]
+    \\  wisptermctl host enable --relay URL [--relay-key clipboard|stdin|none]
+    \\                          [--access read|write]
     \\      On the device to be controlled: let paired devices read its terminals
     \\      (read, the default) or also type into them (write), through the
     \\      WispTerm Remote relay at URL. Edits the WispTerm config; restart
     \\      WispTerm when told to. Run it again with --access to change that.
+    \\      --relay-key says where to read the key of a relay that has one
+    \\      (its RELAY_KEY). It is a secret, so it is not taken as an argument.
     \\  wisptermctl host disable
     \\      Let nobody in any more. Applies at once and keeps the pairings.
     \\  wisptermctl host status

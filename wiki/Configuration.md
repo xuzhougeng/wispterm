@@ -93,6 +93,7 @@ feishu-app-secret = your-app-secret
 | `copilot-hint` | `true` | Show the right-edge Copilot summon handle and one-time shimmer hint. Set to `false` to hide that discovery affordance |
 | `remote-enabled` | `false` | Start the shared outbound RemoteClient for this instance — see [[Remote-Access]] |
 | `remote-server-url` | *(none)* | Cloudflare relay URL, e.g. `https://remote.example.com` |
+| `remote-relay-key` | *(none)* | Key the relay asks for (its `RELAY_KEY`), if it has one |
 | `remote-server-fingerprint` | *(none)* | Expected relay fingerprint for server identity pinning |
 | `remote-device-name` | *(none)* | Friendly device name sent with the WispTerm pairing |
 | `remote-session-key` | *(none)* | Fixed remote session key base; later concurrent instances use `_1`, `_2`, … |

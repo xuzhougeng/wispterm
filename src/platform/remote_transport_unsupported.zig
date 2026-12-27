@@ -9,6 +9,8 @@ pub const Endpoint = struct {
     host: []const u8,
     port: u16,
     object_name: []const u8,
+    /// Value of the `Authorization` header; empty to send none.
+    authorization: []const u8 = "",
 };
 
 pub const BufferType = enum {

@@ -93,6 +93,7 @@ feishu-app-secret = your-app-secret
 | `copilot-hint` | `true` | 显示右边缘 Copilot 召出握柄和一次性微闪提示。设为 `false` 可隐藏该发现入口 |
 | `remote-enabled` | `false` | 为本实例启动共享出站 RemoteClient —— 见 [[远程访问|Remote-Access-zh]] |
 | `remote-server-url` | *(无)* | Cloudflare relay 地址，例如 `https://remote.example.com` |
+| `remote-relay-key` | *(无)* | 中继口令（中继上的 `RELAY_KEY`），中继没有设置就不用填 |
 | `remote-server-fingerprint` | *(无)* | 用于服务端身份固定的预期 relay 指纹 |
 | `remote-device-name` | *(无)* | 随 WispTerm 配对发送的友好设备名 |
 | `remote-session-key` | *(无)* | 固定的远程会话密钥基；之后并发的实例使用 `_1`、`_2`… |

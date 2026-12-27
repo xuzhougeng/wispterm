@@ -8,11 +8,17 @@ const std = @import("std");
 const protocol = @import("protocol.zig");
 const pairing = @import("pairing.zig");
 
+/// Where `host enable` takes the relay key from. Never the command line:
+/// arguments end up in shell histories and in the transcripts of agents.
+pub const KeySource = enum { clipboard, stdin, none };
+
 pub const Command = union(enum) {
     /// Let paired devices control the WispTerm on this machine.
     host_enable: struct {
         /// Null keeps what the config has.
         relay: ?[]const u8 = null,
+        /// `none` takes the key away.
+        relay_key: ?KeySource = null,
         access: ?protocol.Access = null,
         config: ?[]const u8 = null,
     },
@@ -51,6 +57,9 @@ pub const Error = error{
     MissingName,
     UnexpectedArgument,
     InvalidAccess,
+    /// `--relay-key` was given something else than a `KeySource`; most likely
+    /// the key itself.
+    InvalidRelayKeySource,
 };
 
 /// The command in `args`, or null when it is not one of these.
@@ -100,6 +109,8 @@ fn options(comptime T: type, args: []const []const u8) Error!T {
             out.side = .device;
         } else if (@hasField(T, "relay") and matches(arg, "--relay")) {
             out.relay = try value(args, &i);
+        } else if (@hasField(T, "relay_key") and matches(arg, "--relay-key")) {
+            out.relay_key = std.meta.stringToEnum(KeySource, try value(args, &i)) orelse return error.InvalidRelayKeySource;
         } else if (@hasField(T, "config") and matches(arg, "--config")) {
             out.config = try value(args, &i);
         } else if (@hasField(T, "access") and matches(arg, "--access")) {
@@ -132,6 +143,11 @@ test "each command takes its own options, in any order" {
     try t.expectEqual(protocol.Access.write, enable.access.?);
     try t.expect(enable.config == null);
     try t.expectEqual(null, (try parse(&.{ "host", "enable" })).?.host_enable.access);
+    try t.expectEqual(null, enable.relay_key);
+    const keyed = (try parse(&.{ "host", "enable", "--relay-key", "stdin", "--access", "read" })).?.host_enable;
+    try t.expectEqual(KeySource.stdin, keyed.relay_key.?);
+    try t.expectEqual(protocol.Access.read, keyed.access.?);
+    try t.expect(keyed.relay == null);
 
     const pair = (try parse(&.{ "pair", "--print", "laptop", "--access", "read", "--replace" })).?.pair;
     try t.expectEqualStrings("laptop", pair.name);
@@ -154,6 +170,8 @@ test "what is not understood is refused, not skipped" {
         .{ .args = &.{ "host", "enable", "--acess", "read" }, .expected = error.UnknownOption },
         .{ .args = &.{ "host", "enable", "--access", "full" }, .expected = error.InvalidAccess },
         .{ .args = &.{ "host", "enable", "--relay", "--access=read" }, .expected = error.MissingFlagValue },
+        .{ .args = &.{ "host", "enable", "--relay-key", "0123456789abcdef" }, .expected = error.InvalidRelayKeySource },
+        .{ .args = &.{ "host", "enable", "--relay-key" }, .expected = error.MissingFlagValue },
         .{ .args = &.{ "host", "enable", "--relay=" }, .expected = error.MissingFlagValue },
         .{ .args = &.{ "host", "enable", "https://relay.test" }, .expected = error.UnexpectedArgument },
         .{ .args = &.{"pair"}, .expected = error.MissingName },

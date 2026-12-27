@@ -463,6 +463,10 @@ language: i18n.LanguageSetting = .auto,
 /// Cloudflare-hosted relay URL, for example https://remote.example.com.
 @"remote-server-url": ?[]const u8 = null,
 
+/// What the relay asks of whoever connects through it (`RELAY_KEY` there).
+/// Not needed for a relay that has none.
+@"remote-relay-key": ?[]const u8 = null,
+
 /// Expected server public key or certificate fingerprint for pinning.
 @"remote-server-fingerprint": ?[]const u8 = null,
 
@@ -1157,6 +1161,8 @@ fn applyKeyValue(self: *Config, allocator: std.mem.Allocator, key: []const u8, v
         }
     } else if (std.mem.eql(u8, key, "remote-server-url")) {
         self.@"remote-server-url" = self.dupeString(allocator, value) orelse return;
+    } else if (std.mem.eql(u8, key, "remote-relay-key")) {
+        self.@"remote-relay-key" = self.dupeString(allocator, value) orelse return;
     } else if (std.mem.eql(u8, key, "remote-server-fingerprint")) {
         self.@"remote-server-fingerprint" = self.dupeString(allocator, value) orelse return;
     } else if (std.mem.eql(u8, key, "remote-device-name")) {
@@ -1812,6 +1818,7 @@ pub fn writeHelp(writer: anytype) !void {
         \\  --keybind <binding>          Configure a shortcut, e.g. global:ctrl+backquote=toggle_quake
         \\  --remote-enabled <bool>      Enable opt-in remote access foundation
         \\  --remote-server-url <url>    Cloudflare relay URL
+        \\  --remote-relay-key <key>     Key the relay asks for, if it has one
         \\  --remote-server-fingerprint <fp> Expected relay fingerprint
         \\  --remote-device-name <name>  Friendly device name for remote access
         \\  --remote-session-key <key>   Fixed remote key base; later instances append _1, _2
@@ -2033,6 +2040,7 @@ pub const settings_reset_keys = [_][]const u8{
     "research-proxy",
     "remote-enabled",
     "remote-server-url",
+    "remote-relay-key",
     "remote-device-name",
     "remote-session-key",
     "lan-stream-enabled",
@@ -2118,6 +2126,7 @@ const default_config_template =
     \\# remote-session-key is the browser pairing key, not the web admin login password.
     \\# remote-enabled = false
     \\# remote-server-url =
+    \\# remote-relay-key =
     \\# remote-server-fingerprint =
     \\# remote-device-name =
     \\# remote-session-key =

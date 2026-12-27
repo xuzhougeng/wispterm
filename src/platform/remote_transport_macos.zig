@@ -9,6 +9,8 @@ pub const Endpoint = struct {
     host: []const u8,
     port: u16,
     object_name: []const u8,
+    /// Value of the `Authorization` header; empty to send none.
+    authorization: []const u8 = "",
 };
 
 pub const BufferType = enum {
@@ -50,6 +52,7 @@ extern fn wispterm_macos_ws_connect(
     host: [*:0]const u8,
     port: u16,
     object_name: [*:0]const u8,
+    authorization: [*:0]const u8,
     timeout_seconds: f64,
     out_http_status: *i32,
 ) ?WebSocketHandle;
@@ -76,6 +79,11 @@ pub fn connectReportingStatus(allocator: std.mem.Allocator, endpoint: Endpoint, 
     defer allocator.free(host_z);
     const object_z = allocator.dupeSentinel(u8, endpoint.object_name, 0) catch return error.OutOfMemory;
     defer allocator.free(object_z);
+    const authorization_z = allocator.dupeSentinel(u8, endpoint.authorization, 0) catch return error.OutOfMemory;
+    defer {
+        std.crypto.secureZero(u8, authorization_z);
+        allocator.free(authorization_z);
+    }
 
     var raw_status: i32 = 0;
     const websocket = wispterm_macos_ws_connect(
@@ -83,6 +91,7 @@ pub fn connectReportingStatus(allocator: std.mem.Allocator, endpoint: Endpoint, 
         host_z.ptr,
         endpoint.port,
         object_z.ptr,
+        authorization_z.ptr,
         connect_timeout_seconds,
         &raw_status,
     );

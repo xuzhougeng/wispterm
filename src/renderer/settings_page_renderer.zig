@@ -247,9 +247,11 @@ fn renderFooter(draw: DrawContext, layout: settings_page_layout.Layout, window_h
 
 fn remoteEditHint(field: settings_page.RemoteField, invalid: bool) []const u8 {
     const zh = i18n.lang() == .zh_CN;
+    if (invalid and field == .relay_key) return if (zh) "口令只能用英文字母、数字和符号，不能有空格和双引号" else "Use letters, digits and symbols, without spaces or double quotes";
     if (invalid) return if (zh) "格式应为 https://remote.example.com 或 wss://主机:端口" else "Use https://remote.example.com or wss://host:port";
     return switch (field) {
         .server_url => if (zh) "输入中继地址  ·  Enter 保存  ·  Esc 取消  ·  清空则停用远程" else "Type relay URL  ·  Enter save  ·  Esc cancel  ·  empty disables remote",
+        .relay_key => if (zh) "输入中继口令  ·  Enter 保存  ·  Esc 取消  ·  中继没有口令就留空" else "Type relay key  ·  Enter save  ·  Esc cancel  ·  empty for a relay without one",
         .device_name => if (zh) "输入设备名称  ·  Enter 保存  ·  Esc 取消  ·  清空则使用主机名" else "Type device name  ·  Enter save  ·  Esc cancel  ·  empty uses the host name",
         .session_key => if (zh) "输入会话密钥  ·  Enter 保存  ·  Esc 取消  ·  清空则每次随机生成" else "Type session key  ·  Enter save  ·  Esc cancel  ·  empty generates one per launch",
     };
@@ -261,7 +263,7 @@ fn controlKind(row: usize) ControlKind {
     if (settings_page.SHELL_INTEGRATION_ROWS > 0 and (row == settings_page.SETTINGS_CONTROL_ROW_START + 9 or row == settings_page.SETTINGS_CONTROL_ROW_START + 10)) return .toggle;
     return switch (row) {
         settings_page.SETTINGS_FONT_SIZE_ROW => .adjuster,
-        settings_page.SETTINGS_FONT_FAMILY_ROW, settings_page.SETTINGS_THEME_ROW, settings_page.SETTINGS_CONTROL_ROW_START + 0, settings_page.SETTINGS_CONTROL_ROW_START + 3, settings_page.SETTINGS_CONTROL_ROW_START + 4, settings_page.SETTINGS_CONTROL_ROW_START + 6, settings_page.SETTINGS_PROXY_ADDRESS_ROW, settings_page.SETTINGS_RESEARCH_PROXY_ADDRESS_ROW, settings_page.SETTINGS_REMOTE_SERVER_URL_ROW, settings_page.SETTINGS_REMOTE_DEVICE_NAME_ROW, settings_page.SETTINGS_REMOTE_SESSION_KEY_ROW => .choice,
+        settings_page.SETTINGS_FONT_FAMILY_ROW, settings_page.SETTINGS_THEME_ROW, settings_page.SETTINGS_CONTROL_ROW_START + 0, settings_page.SETTINGS_CONTROL_ROW_START + 3, settings_page.SETTINGS_CONTROL_ROW_START + 4, settings_page.SETTINGS_CONTROL_ROW_START + 6, settings_page.SETTINGS_PROXY_ADDRESS_ROW, settings_page.SETTINGS_RESEARCH_PROXY_ADDRESS_ROW, settings_page.SETTINGS_REMOTE_SERVER_URL_ROW, settings_page.SETTINGS_REMOTE_RELAY_KEY_ROW, settings_page.SETTINGS_REMOTE_DEVICE_NAME_ROW, settings_page.SETTINGS_REMOTE_SESSION_KEY_ROW => .choice,
         settings_page.SETTINGS_CONTROL_ROW_START + 1, settings_page.SETTINGS_CONTROL_ROW_START + 2, settings_page.SETTINGS_CONTROL_ROW_START + 5, settings_page.SETTINGS_CONTROL_ROW_START + 7, settings_page.SETTINGS_CONTROL_ROW_START + 8, settings_page.SETTINGS_SYSTEM_PROXY_ROW, settings_page.SETTINGS_RESEARCH_PROXY_ROW, settings_page.SETTINGS_REMOTE_ENABLED_ROW, settings_page.SETTINGS_LAN_STREAM_ROW => .toggle,
         else => .action,
     };
@@ -327,6 +329,7 @@ fn rowTitle(row: usize) []const u8 {
         settings_page.SETTINGS_RESEARCH_PROXY_ADDRESS_ROW => if (i18n.lang() == .zh_CN) "研究工具代理" else "Research Tools Proxy",
         settings_page.SETTINGS_REMOTE_ENABLED_ROW => if (i18n.lang() == .zh_CN) "启用远程访问" else "Enable remote access",
         settings_page.SETTINGS_REMOTE_SERVER_URL_ROW => if (i18n.lang() == .zh_CN) "中继服务器地址" else "Relay server URL",
+        settings_page.SETTINGS_REMOTE_RELAY_KEY_ROW => if (i18n.lang() == .zh_CN) "中继口令" else "Relay key",
         settings_page.SETTINGS_REMOTE_DEVICE_NAME_ROW => if (i18n.lang() == .zh_CN) "设备名称" else "Device name",
         settings_page.SETTINGS_REMOTE_SESSION_KEY_ROW => if (i18n.lang() == .zh_CN) "会话密钥" else "Session key",
         settings_page.SETTINGS_LAN_STREAM_ROW => if (i18n.lang() == .zh_CN) "局域网屏幕串流" else "LAN screen stream",
@@ -359,6 +362,7 @@ fn rowDescription(_: settings_page.Category, row: usize) []const u8 {
         settings_page.SETTINGS_RESEARCH_PROXY_ADDRESS_ROW => if (zh) "留空使用上方 AI 代理地址，或填写独立地址" else "Empty uses the AI proxy address above, or set a custom address",
         settings_page.SETTINGS_REMOTE_ENABLED_ROW => if (zh) "启动时连接下方中继，允许从浏览器远程控制" else "Connect to the relay below at launch for browser remote control",
         settings_page.SETTINGS_REMOTE_SERVER_URL_ROW => if (zh) "WispTerm Remote 中继地址，例如 https://remote.example.com" else "WispTerm Remote relay, for example https://remote.example.com",
+        settings_page.SETTINGS_REMOTE_RELAY_KEY_ROW => if (zh) "中继要求的口令（中继上的 RELAY_KEY），没有就留空" else "What the relay asks for (its RELAY_KEY); empty if it has none",
         settings_page.SETTINGS_REMOTE_DEVICE_NAME_ROW => if (zh) "在远程页面上显示的名称，留空使用主机名" else "Name shown on the remote page; empty uses the host name",
         settings_page.SETTINGS_REMOTE_SESSION_KEY_ROW => if (zh) "固定的远程会话密钥，留空则每次启动随机生成" else "Fixed remote session key; empty generates a new one per launch",
         settings_page.SETTINGS_LAN_STREAM_ROW => if (zh) "通过 Bonjour 向手机 App 串流窗口画面，需设置会话密钥" else "Stream the window to the phone app over Bonjour; needs a session key",

@@ -44,6 +44,8 @@ pub const Target = struct {
     server_url: []const u8,
     /// The target's effective `remote-session-key`.
     session_key: []const u8,
+    /// The relay's own key (`remote-relay-key`); "" for a relay without one.
+    relay_key: []const u8 = "",
     key: Key,
 };
 
@@ -113,6 +115,7 @@ pub const Peers = struct {
             .name = try a.dupe(u8, entry.name),
             .server_url = try a.dupe(u8, entry.server_url),
             .session_key = try a.dupe(u8, entry.session_key),
+            .relay_key = try a.dupe(u8, entry.relay_key),
             .key = entry.key,
         };
         for (self.targets.items) |*existing| {
@@ -198,6 +201,10 @@ pub fn encode(allocator: std.mem.Allocator, peers: *const Peers) error{OutOfMemo
         try appendJsonString(allocator, &out, entry.server_url);
         try out.appendSlice(allocator, ", \"sessionKey\": ");
         try appendJsonString(allocator, &out, entry.session_key);
+        if (entry.relay_key.len != 0) {
+            try out.appendSlice(allocator, ", \"relayKey\": ");
+            try appendJsonString(allocator, &out, entry.relay_key);
+        }
         try out.appendSlice(allocator, ", \"key\": \"");
         try appendKey(allocator, &out, entry.key);
         try out.appendSlice(allocator, "\"}");
@@ -252,6 +259,7 @@ pub fn parse(allocator: std.mem.Allocator, content: []const u8) Error!Peers {
                 .name = name,
                 .server_url = stringField(obj, "serverUrl") orelse return error.InvalidPeers,
                 .session_key = stringField(obj, "sessionKey") orelse return error.InvalidPeers,
+                .relay_key = stringField(obj, "relayKey") orelse "",
                 .key = try keyField(obj),
             }) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -306,6 +314,8 @@ pub fn write(allocator: std.mem.Allocator, peers: *const Peers) !void {
 pub const Pairing = struct {
     server_url: []const u8,
     session_key: []const u8,
+    /// The relay's own key; "" for a relay without one.
+    relay_key: []const u8 = "",
     key: Key,
     /// The host's own device name: the default name of the new target.
     device_name: []const u8,
@@ -334,6 +344,11 @@ pub fn encodePairing(allocator: std.mem.Allocator, pairing: Pairing) PairingErro
     try appendJsonString(allocator, &json, pairing.server_url);
     try json.appendSlice(allocator, ",\"s\":");
     try appendJsonString(allocator, &json, pairing.session_key);
+    if (pairing.relay_key.len != 0) {
+        // Skipped by a version that does not know it.
+        try json.appendSlice(allocator, ",\"r\":");
+        try appendJsonString(allocator, &json, pairing.relay_key);
+    }
     try json.appendSlice(allocator, ",\"k\":\"");
     try appendKey(allocator, &json, pairing.key);
     try json.appendSlice(allocator, "\",\"n\":");
@@ -398,6 +413,7 @@ pub fn parsePairing(allocator: std.mem.Allocator, text: []const u8) PairingError
     const pairing: Pairing = .{
         .server_url = try a.dupe(u8, server_url),
         .session_key = try a.dupe(u8, session_key),
+        .relay_key = try a.dupe(u8, stringField(obj, "r") orelse ""),
         .key = key,
         .device_name = try a.dupe(u8, device_name),
     };
@@ -452,7 +468,7 @@ test "encode then parse keeps both lists" {
     defer peers.deinit();
     try peers.putAccept(.{ .name = "laptop-b", .key = testKey(1), .access = .write });
     try peers.putAccept(.{ .name = "平板 \"quoted\"", .key = testKey(2), .access = .read });
-    try peers.putTarget(.{ .name = "ws-a", .server_url = "https://remote.example.com", .session_key = "Workstation", .key = testKey(3) });
+    try peers.putTarget(.{ .name = "ws-a", .server_url = "https://remote.example.com", .session_key = "Workstation", .relay_key = "relay-key", .key = testKey(3) });
 
     const body = try encode(t.allocator, &peers);
     defer t.allocator.free(body);
@@ -468,6 +484,7 @@ test "encode then parse keeps both lists" {
     try t.expectEqual(@as(usize, 1), got.targets.items.len);
     try t.expectEqualStrings("ws-a", got.targets.items[0].name);
     try t.expectEqualStrings("https://remote.example.com", got.targets.items[0].server_url);
+    try t.expectEqualStrings("relay-key", got.targets.items[0].relay_key);
     try t.expectEqualStrings("Workstation", got.targets.items[0].session_key);
     try t.expectEqualSlices(u8, &testKey(3), &got.targets.items[0].key);
 }

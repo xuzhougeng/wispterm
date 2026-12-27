@@ -145,6 +145,8 @@ agent_control_remote_host: ?*ctl_remote_host.Host = null,
 /// The relay address the remote host was started on, for pairing strings.
 /// Written once, before any window runs; freed at exit.
 agent_control_relay_url: ?[]u8 = null,
+/// The relay key to put into pairing codes, from the same config.
+agent_control_relay_key: ?[]u8 = null,
 
 // LAN screen stream for the phone app. Created by startLanStream().
 lan_stream_server: ?*lan_stream.Server = null,
@@ -282,7 +284,7 @@ pub fn init(allocator: std.mem.Allocator, cfg: Config) !App {
     errdefer freeOptStr(allocator, remote_session_key);
     const remote_hub_ptr = startRemoteHub(allocator, cfg.@"remote-enabled" or cfg.@"lan-stream-enabled");
     errdefer if (remote_hub_ptr) |hub| hub.destroy();
-    const remote_client_ptr = startRemoteClient(allocator, remote_hub_ptr, cfg.@"remote-enabled", remote_server_url, remote_device_name, remote_session_key);
+    const remote_client_ptr = startRemoteClient(allocator, remote_hub_ptr, cfg.@"remote-enabled", remote_server_url, remote_device_name, remote_session_key, cfg.@"remote-relay-key");
     errdefer if (remote_client_ptr) |client| client.destroy();
     const background_image = try dupeOptStr(allocator, cfg.@"background-image");
     errdefer freeOptStr(allocator, background_image);
@@ -441,6 +443,7 @@ fn startRemoteClient(
     server_url: ?[]const u8,
     device_name: ?[]const u8,
     session_key: ?[]const u8,
+    relay_key: ?[]const u8,
 ) ?*remote.Client {
     if (!enabled) return null;
     const hub_ptr = hub orelse return null;
@@ -452,6 +455,7 @@ fn startRemoteClient(
         .server_url = url,
         .device_name = device_name,
         .session_key = session_key,
+        .relay_key = std.mem.trim(u8, relay_key orelse "", " \t\r\n"),
     }) catch |err| {
         std.debug.print("Remote client disabled: {}\n", .{err});
         return null;
@@ -639,6 +643,9 @@ pub fn startAgentControlRemote(self: *App, cfg: *const Config) void {
     if (cfg.@"remote-server-url") |url| {
         self.agent_control_relay_url = self.allocator.dupe(u8, std.mem.trim(u8, url, " \t\r\n")) catch null;
     }
+    if (cfg.@"remote-relay-key") |key| {
+        self.agent_control_relay_key = self.allocator.dupe(u8, std.mem.trim(u8, key, " \t\r\n")) catch null;
+    }
     if (mode != .off) {
         // The Control answers from snapshots the UI publishes only once agent
         // control is enabled; the loopback server need not be running.
@@ -660,7 +667,7 @@ pub fn agentControlHere(self: *const App) ctl_pair_ui.Here {
     const url = self.agent_control_relay_url orelse return .{ .block = .remote_off };
     return .{
         .block = if (client.hasFixedSessionKey()) null else .no_fixed_key,
-        .local = .{ .server_url = url, .session_key = client.sessionKey(), .device_name = host.deviceName() },
+        .local = .{ .server_url = url, .session_key = client.sessionKey(), .relay_key = self.agent_control_relay_key orelse "", .device_name = host.deviceName() },
         .mode = host.currentMode().access(),
     };
 }
@@ -1616,6 +1623,11 @@ pub fn deinit(self: *App) void {
     if (self.agent_control_relay_url) |url| {
         self.allocator.free(url);
         self.agent_control_relay_url = null;
+    }
+    if (self.agent_control_relay_key) |key| {
+        std.crypto.secureZero(u8, key);
+        self.allocator.free(key);
+        self.agent_control_relay_key = null;
     }
 
     // Cut short the requests waiting on a paired device, so the server's

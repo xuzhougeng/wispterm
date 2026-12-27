@@ -29,26 +29,50 @@ pub const Endpoint = struct {
     port: u16,
     /// Path and query of the WebSocket request.
     object_name: []u8,
+    /// Value of the `Authorization` header; empty when the relay has no key.
+    authorization: []u8,
 
     pub fn deinit(self: *Endpoint, allocator: std.mem.Allocator) void {
         allocator.free(self.host);
         allocator.free(self.object_name);
+        std.crypto.secureZero(u8, self.authorization);
+        allocator.free(self.authorization);
     }
 };
 
-pub const BuildError = error{ OutOfMemory, InvalidUrl, MissingHost, UnsupportedScheme };
+/// A session on a relay, and what the relay wants to see before it lets
+/// anybody at one.
+pub const Address = struct {
+    /// `http(s)://` or `ws(s)://`, optionally with a base path.
+    server_url: []const u8,
+    session_key: []const u8,
+    /// `RELAY_KEY` of the relay; empty when it has none.
+    relay_key: []const u8 = "",
+};
 
-/// The endpoint of `role` for the session `session_key` on the relay at
-/// `server_url` (`http(s)://` or `ws(s)://`, optionally with a base path).
-/// Caller owns the result.
+/// Matches `RELAY_KEY_MAX_LEN` in `remote/src/server/relay_key.ts`.
+pub const max_relay_key_len: usize = 256;
+
+/// Whether `key` can be a relay key: something that fits on a config line and
+/// in an HTTP header. How long it has to be is up to the relay.
+pub fn validRelayKey(key: []const u8) bool {
+    if (key.len == 0 or key.len > max_relay_key_len) return false;
+    for (key) |ch| if (ch <= ' ' or ch >= 0x7f or ch == '"') return false;
+    return true;
+}
+
+pub const BuildError = error{ OutOfMemory, InvalidUrl, MissingHost, UnsupportedScheme, InvalidRelayKey };
+
+/// The endpoint of `role` for the session at `address`. Caller owns the
+/// result.
 pub fn build(
     allocator: std.mem.Allocator,
-    server_url: []const u8,
+    address: Address,
     role: Role,
-    session_key: []const u8,
     device_name: ?[]const u8,
 ) BuildError!Endpoint {
-    const uri = std.Uri.parse(server_url) catch return error.InvalidUrl;
+    if (address.relay_key.len != 0 and !validRelayKey(address.relay_key)) return error.InvalidRelayKey;
+    const uri = std.Uri.parse(address.server_url) catch return error.InvalidUrl;
     const host_component = uri.host orelse return error.MissingHost;
     const host = host_component.percent_encoded;
     if (host.len == 0) return error.MissingHost;
@@ -76,7 +100,7 @@ pub fn build(
     }
     try object.appendSlice(allocator, role.route());
     try object.appendSlice(allocator, "?session=");
-    try appendQueryEscaped(&object, allocator, session_key);
+    try appendQueryEscaped(&object, allocator, address.session_key);
     if (device_name) |device| {
         if (device.len > 0) {
             try object.appendSlice(allocator, "&device=");
@@ -84,11 +108,19 @@ pub fn build(
         }
     }
 
+    // In a header, not in the query: proxies log addresses.
+    const authorization = if (address.relay_key.len == 0)
+        try allocator.alloc(u8, 0)
+    else
+        try std.mem.concat(allocator, u8, &.{ "Bearer ", address.relay_key });
+    errdefer allocator.free(authorization);
+
     return .{
         .secure = secure,
         .host = owned_host,
         .port = port,
         .object_name = try object.toOwnedSlice(allocator),
+        .authorization = authorization,
     };
 }
 
@@ -151,7 +183,7 @@ const t = std.testing;
 test "build maps a relay URL to the WispTerm websocket route" {
     const key = "0123456789abcdef0123456789abcdef";
 
-    var endpoint = try build(t.allocator, "https://remote.example.com", .wispterm, key, "workstation");
+    var endpoint = try build(t.allocator, .{ .server_url = "https://remote.example.com", .session_key = key }, .wispterm, "workstation");
     defer endpoint.deinit(t.allocator);
 
     try t.expect(endpoint.secure);
@@ -161,7 +193,7 @@ test "build maps a relay URL to the WispTerm websocket route" {
 }
 
 test "build gives a controller its own route and escapes what goes into the query" {
-    var endpoint = try build(t.allocator, "http://127.0.0.1:8787/relay/", .controller, "Work Station&x=1", "laptop b");
+    var endpoint = try build(t.allocator, .{ .server_url = "http://127.0.0.1:8787/relay/", .session_key = "Work Station&x=1" }, .controller, "laptop b");
     defer endpoint.deinit(t.allocator);
 
     try t.expect(!endpoint.secure);
@@ -171,21 +203,37 @@ test "build gives a controller its own route and escapes what goes into the quer
 }
 
 test "build leaves the device out when there is none" {
-    var endpoint = try build(t.allocator, "ws://relay.test", .controller, "k", null);
+    var endpoint = try build(t.allocator, .{ .server_url = "ws://relay.test", .session_key = "k" }, .controller, null);
     defer endpoint.deinit(t.allocator);
     try t.expectEqual(@as(u16, 80), endpoint.port);
     try t.expectEqualStrings("/ws/controller?session=k", endpoint.object_name);
 
-    var empty = try build(t.allocator, "wss://relay.test", .controller, "k", "");
+    var empty = try build(t.allocator, .{ .server_url = "wss://relay.test", .session_key = "k" }, .controller, "");
     defer empty.deinit(t.allocator);
     try t.expectEqual(@as(u16, 443), empty.port);
     try t.expectEqualStrings("/ws/controller?session=k", empty.object_name);
 }
 
 test "build refuses a URL it cannot dial" {
-    try t.expectError(error.UnsupportedScheme, build(t.allocator, "ftp://relay.test", .controller, "k", null));
-    try t.expectError(error.MissingHost, build(t.allocator, "https:relay.test", .controller, "k", null));
-    try t.expectError(error.InvalidUrl, build(t.allocator, "not a url", .controller, "k", null));
+    try t.expectError(error.UnsupportedScheme, build(t.allocator, .{ .server_url = "ftp://relay.test", .session_key = "k" }, .controller, null));
+    try t.expectError(error.MissingHost, build(t.allocator, .{ .server_url = "https:relay.test", .session_key = "k" }, .controller, null));
+    try t.expectError(error.InvalidUrl, build(t.allocator, .{ .server_url = "not a url", .session_key = "k" }, .controller, null));
+}
+
+test "the relay key goes into the header, and nowhere else" {
+    var endpoint = try build(t.allocator, .{ .server_url = "https://relay.test", .session_key = "k", .relay_key = "s3cret#key" }, .controller, null);
+    defer endpoint.deinit(t.allocator);
+    try t.expectEqualStrings("Bearer s3cret#key", endpoint.authorization);
+    try t.expectEqualStrings("/ws/controller?session=k", endpoint.object_name);
+
+    var open = try build(t.allocator, .{ .server_url = "https://relay.test", .session_key = "k" }, .controller, null);
+    defer open.deinit(t.allocator);
+    try t.expectEqualStrings("", open.authorization);
+
+    // One that would end the header line, above all.
+    for ([_][]const u8{ "a\r\nX-Other: b", "two words", "quo\"te", "口令", &@as([max_relay_key_len + 1]u8, @splat('k')) }) |bad| {
+        try t.expectError(error.InvalidRelayKey, build(t.allocator, .{ .server_url = "https://relay.test", .session_key = "k", .relay_key = bad }, .controller, null));
+    }
 }
 
 test "fragments are reassembled into one message" {

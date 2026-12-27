@@ -8,27 +8,21 @@ import type { AddressInfo, Socket } from "node:net";
 import { WebSocket } from "ws";
 
 import { CTL_MAX_CONTROLLERS } from "../../src/server/ctl_relay.js";
-import { RemoteSession } from "../../src/server/session.js";
+import { SessionRegistry } from "../../src/server/session_registry.js";
 import { handleRelayUpgrade } from "../../src/server/upgrade.js";
 import { createRelayWebSocketServer } from "../../src/server/websocket.js";
 
 type Relay = { url: string; close(): Promise<void> };
 
-async function startRelay(): Promise<Relay> {
-  const sessions = new Map<string, RemoteSession>();
+async function startRelay(options: { relayKey?: string; maxSessions?: number } = {}): Promise<Relay> {
+  const sessions = new SessionRegistry(options.maxSessions);
   const wss = createRelayWebSocketServer();
   const server: Server = createServer();
   server.on("upgrade", (req, socket, head) => {
     void handleRelayUpgrade(req, socket as Socket, head as Buffer, {
       wss,
-      getSession: (key) => {
-        let session = sessions.get(key);
-        if (!session) {
-          session = new RemoteSession(key);
-          sessions.set(key, session);
-        }
-        return session;
-      },
+      getSession: (key) => sessions.acquire(key),
+      relayKey: options.relayKey,
       isLoggedIn: async (request) => request.headers.cookie === "login=yes",
     });
   });
@@ -256,6 +250,55 @@ test("relay upgrade: refusals", async () => {
     assert.deepEqual(await refusal(`${relay.url}/ws/browser?session=k`), { status: 401, body: "login required" });
     // A controller needs no browser login, and a login does not make a browser a controller.
     await connect(`${relay.url}/ws/controller?session=k`);
+  } finally {
+    await relay.close();
+  }
+});
+
+test("relay upgrade: with a relay key, nobody relays without it", async () => {
+  const relayKey = "correct-horse-battery";
+  const relay = await startRelay({ relayKey });
+  const wanted = { status: 401, body: "relay key required" };
+  try {
+    for (const role of ["wispterm", "controller"]) {
+      const url = `${relay.url}/ws/${role}?session=k`;
+      assert.deepEqual(await refusal(url), wanted);
+      assert.deepEqual(await refusal(url, { authorization: "Bearer correct-horse-batterz" }), wanted);
+      assert.deepEqual(await refusal(url, { authorization: `Basic ${relayKey}` }), wanted);
+      // Not even what is wrong with the rest of the request; nor does a
+      // browser login, or the key in the address, stand in for the header.
+      assert.deepEqual(await refusal(`${relay.url}/ws/${role}`), wanted);
+      assert.deepEqual(await refusal(`${url}&key=${relayKey}`, { cookie: "login=yes" }), wanted);
+    }
+
+    const authorization = `Bearer ${relayKey}`;
+    const host = await connect(`${relay.url}/ws/wispterm?session=k`, { authorization });
+    const controller = await connect(`${relay.url}/ws/controller?session=k`, { authorization });
+    assert.deepEqual(await controller.next(), { type: "peer-status", wisptermConnected: true });
+    controller.send({ type: "ctl-req", seq: 1, data: "" });
+    assert.equal((await host.next()).type, "ctl-req");
+
+    // The browser console has its login, and needs no key.
+    await connect(`${relay.url}/ws/browser?session=k`, { cookie: "login=yes" });
+    assert.deepEqual(await refusal(`${relay.url}/ws/browser?session=k`, { authorization }), {
+      status: 401,
+      body: "login required",
+    });
+  } finally {
+    await relay.close();
+  }
+});
+
+test("relay upgrade: a full relay takes no new session but still serves the ones it has", async () => {
+  const relay = await startRelay({ maxSessions: 1 });
+  try {
+    const host = await connect(`${relay.url}/ws/wispterm?session=A`);
+    for (const role of ["wispterm", "controller"]) {
+      assert.deepEqual(await refusal(`${relay.url}/ws/${role}?session=B`), { status: 503, body: "too many sessions" });
+    }
+    await connect(`${relay.url}/ws/controller?session=A`);
+
+    host.socket.close();
   } finally {
     await relay.close();
   }

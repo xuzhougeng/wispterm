@@ -12,6 +12,8 @@ pub const Endpoint = struct {
     host: []const u8,
     port: u16,
     object_name: []const u8,
+    /// Value of the `Authorization` header; empty to send none.
+    authorization: []const u8 = "",
 };
 
 pub const BufferType = enum {
@@ -177,7 +179,21 @@ pub fn connectReportingStatus(allocator: std.mem.Allocator, endpoint: Endpoint, 
     if (WinHttpSetOption(handles.request.?, winhttp_option_upgrade_to_web_socket, null, 0) == 0) {
         return error.WinHttpUpgradeOptionFailed;
     }
-    if (WinHttpSendRequest(handles.request.?, null, 0, null, 0, 0, 0) == 0) {
+    const headers_w: ?[:0]u16 = if (endpoint.authorization.len == 0) null else headers: {
+        const line = try std.mem.concat(allocator, u8, &.{ "Authorization: ", endpoint.authorization, "\r\n" });
+        defer {
+            std.crypto.secureZero(u8, line);
+            allocator.free(line);
+        }
+        break :headers try std.unicode.utf8ToUtf16LeAllocZ(allocator, line);
+    };
+    defer if (headers_w) |headers| {
+        std.crypto.secureZero(u16, headers);
+        allocator.free(headers);
+    };
+    const headers_ptr: ?windows.LPCWSTR = if (headers_w) |headers| headers.ptr else null;
+    const headers_len: windows.DWORD = if (headers_w) |headers| @intCast(headers.len) else 0;
+    if (WinHttpSendRequest(handles.request.?, headers_ptr, headers_len, null, 0, 0, 0) == 0) {
         return error.WinHttpSendRequestFailed;
     }
     if (WinHttpReceiveResponse(handles.request.?, null) == 0) {
