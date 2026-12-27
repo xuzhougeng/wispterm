@@ -88,6 +88,7 @@ pub const Action = union(enum) {
     send_text: struct { id: []const u8, data: []const u8, submit: bool }, // data still escaped
     label: struct { id: []const u8, label: protocol.Label },
     wait: struct { id: []const u8, timeout_ms: ?u32 },
+    close: struct { id: []const u8 },
     events,
     /// Key names in press order; every one already validated with
     /// `key_names.parse` so a typo fails before any request is sent.
@@ -112,6 +113,8 @@ pub const Action = union(enum) {
         /// Agent kind label (`--kind codex`); "" = plain command.
         kind: []const u8,
         split: protocol.SpawnSplit,
+        /// Start the command again after WispTerm restarts.
+        persist: bool,
         /// Block until the agent reports a ready state (requires `kind`).
         wait_ready: bool,
         timeout_ms: u32,
@@ -192,7 +195,7 @@ pub fn resolveKind(word: []const u8) ?struct { app: AgentApp, executable: []cons
 pub fn takesRemote(action: Action) bool {
     return switch (action) {
         .skill, .skill_hook, .events, .remotes, .setup => false,
-        .panes, .get_text, .send_text, .label, .wait, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help, .version => true,
+        .panes, .get_text, .send_text, .label, .wait, .close, .send_keys, .wait_for, .ui_state, .spawn, .agent_state, .wait_agent, .prompt, .help, .version => true,
     };
 }
 
@@ -426,6 +429,13 @@ pub fn parseArgs(args: []const []const u8) !Action {
         const id = (try flagValue(args, "-t")) orelse positionalAfterFlags(args) orelse return error.MissingTarget;
         return .{ .wait = .{ .id = id, .timeout_ms = try timeoutFlag(args) } };
     }
+    if (std.mem.eql(u8, cmd, "close")) {
+        // Only -t: a stray word must not close a pane that happens to have it
+        // as its label, and only one pane is closed per command.
+        const id = (try flagValue(args, "-t")) orelse return error.MissingTarget;
+        if (positionalAfterFlags(args) != null) return error.UnexpectedArgument;
+        return .{ .close = .{ .id = id } };
+    }
     if (std.mem.eql(u8, cmd, "get-text")) {
         const id = (try flagValue(args, "-t")) orelse return error.MissingTarget;
         const recent = if (try flagValue(args, "--recent")) |r| try std.fmt.parseInt(u32, r, 10) else null;
@@ -457,8 +467,14 @@ pub fn parseArgs(args: []const []const u8) !Action {
         const split = if (try flagValue(args, "--split")) |s| (protocol.SpawnSplit.parse(s) orelse return error.InvalidSplit) else .none;
         const wait_ready = hasFlag(args, "--wait-ready");
         if (wait_ready and kind.len == 0) return error.WaitReadyNeedsKind;
+        const persist = hasFlag(args, "--persist");
+        // An agent started afresh would lose its conversation. Program Resume
+        // brings the conversation back, without this flag.
+        if (persist and kind.len != 0) return error.PersistNotForKind;
+        if (persist and (command.len == 0 or command[0].len == 0)) return error.MissingCommand;
         const timeout = (try timeoutFlag(args)) orelse default_ready_timeout_ms;
         return .{ .spawn = .{
+            .persist = persist,
             .cwd = cwd,
             .command = command,
             .run = run,
@@ -717,6 +733,15 @@ test "parseArgs spawn: --kind / --split / --wait-ready" {
     try t.expectEqual(default_ready_timeout_ms, d.spawn.timeout_ms);
 }
 
+test "parseArgs close names exactly one target" {
+    const c = try parseArgs(&.{ "close", "-t", "tests" });
+    try t.expectEqualStrings("tests", c.close.id);
+    try t.expect(takesRemote(c));
+    try t.expectError(error.MissingTarget, parseArgs(&.{"close"}));
+    try t.expectError(error.MissingTarget, parseArgs(&.{ "close", "tests" }));
+    try t.expectError(error.UnexpectedArgument, parseArgs(&.{ "close", "-t", "a", "b" }));
+}
+
 test "parseArgs wait-for: --regex and --lines" {
     const w = try parseArgs(&.{ "wait-for", "-t", "s1", "--regex", "--lines", "80", "passed|failed" });
     try t.expectEqualStrings("passed|failed", w.wait_for.pattern);
@@ -766,6 +791,15 @@ test "waitMatchText: substring, regex per line, and last-N-lines scope" {
     try t.expectEqualStrings("c\n", lastLines("a\nb\nc\n", 1));
     try t.expectEqualStrings("a\nb", lastLines("a\nb", 9));
     try t.expectEqualStrings("", lastLines("a\nb", 0));
+}
+
+test "parseArgs run/spawn: --persist needs a command and is not for --kind" {
+    try t.expect((try parseArgs(&.{ "run", "--persist", "--", "make" })).spawn.persist);
+    try t.expect((try parseArgs(&.{ "spawn", "--persist", "--", "make" })).spawn.persist);
+    // After `--` it belongs to the command.
+    try t.expect(!(try parseArgs(&.{ "run", "--", "make", "--persist" })).spawn.persist);
+    try t.expectError(error.MissingCommand, parseArgs(&.{ "spawn", "--persist" }));
+    try t.expectError(error.PersistNotForKind, parseArgs(&.{ "spawn", "--persist", "--kind", "codex" }));
 }
 
 test "parseArgs spawn: bare (no cwd, no command) is a plain shell tab" {

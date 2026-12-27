@@ -5516,7 +5516,7 @@ pub fn closeTab(idx: usize) void {
         if (closing.tmux_window_id != null) tmux_controller.forgetClosedTab(closing);
     }
     const history = &g_appwindow_state.undo_close;
-    if (tab_undo.capture(history, allocator, idx, false)) |entry| history.push(entry);
+    if (tab_undo.capture(history, allocator, idx, null)) |entry| history.push(entry);
     tab.closeTab(idx, allocator);
     file_explorer.onTabClosed(idx);
     browser_panel.onTabClosed(idx);
@@ -5597,31 +5597,42 @@ pub fn splitFocusedReturningSurface(direction: SplitTree.Split.Direction) ?*Surf
 }
 
 pub fn closeFocusedSplit() void {
+    const active = activeTab() orelse return;
+    closePane(active_tab_state.g_active_tab, active.focused);
+}
+
+fn closePane(closing_tab_idx: usize, handle: SplitTree.Node.Handle) void {
     const allocator = g_allocator orelse return;
+    const closing_tab = tab.g_tabs[closing_tab_idx] orelse return;
+    const closing_surface: ?*Surface = if (closing_tab.kind == .terminal and handle.idx() < closing_tab.tree.nodes.len)
+        switch (closing_tab.tree.nodes[handle.idx()]) {
+            .leaf => |pane| pane.surface(),
+            .split => null,
+        }
+    else
+        null;
 
     // tmux tab: kill-pane and let tmux drive removal — its %layout-change drops
     // the split, or %window-close drops the whole tab when the last pane goes.
-    if (tab.activeTab()) |t| {
-        if (t.tmux_window_id != null) {
-            if (t.focusedSurface()) |focused| {
-                if (tmux_controller.requestClosePane(focused)) return;
-            }
+    if (closing_tab.tmux_window_id != null) {
+        if (closing_surface) |surface| {
+            if (tmux_controller.requestClosePane(surface)) return;
         }
     }
 
-    const closing_tab_idx = active_tab_state.g_active_tab;
-    const closing_settings = if (tab.activeTab()) |active| active.kind == .settings else false;
-    var closing_surface_id: ?[16]u8 = null;
-    if (tab.activeSurface()) |surface| closing_surface_id = surface.remote_id;
+    const closing_settings = closing_tab.kind == .settings;
+    const closing_surface_id: ?[16]u8 = if (closing_surface) |surface| surface.remote_id else null;
     const history = &g_appwindow_state.undo_close;
-    var pending = tab_undo.capture(history, allocator, closing_tab_idx, true);
-    const result = tab.closeFocusedSplit(allocator);
+    var pending = tab_undo.capture(history, allocator, closing_tab_idx, handle);
+    const result = tab.closePane(allocator, closing_tab_idx, handle);
     if (pending) |*entry| {
         if (result == .closed_split or result == .closed_tab) history.push(entry.*) else entry.deinit();
     }
     switch (result) {
         .closed_split => {
             if (closing_surface_id) |*source_id| html_server.stopForSurfaceId(source_id);
+            // Out of sight: the tab is laid out again when it is switched to.
+            if (closing_tab_idx != active_tab_state.g_active_tab) return applyUiEffect(.repaint);
             input.g_selecting = false;
             handleActiveSurfaceChangeWithinTab();
             requestImmediateLayoutResize();
@@ -6745,6 +6756,7 @@ pub fn clearWeixinTranscriptCache() void {
 pub fn enableAgentControl() void {
     control_api.setUiStateBuilder(overlays.buildUiStateJson);
     control_api.setSpawnHandler(ctlSpawnTab);
+    control_api.setCloseHandler(ctlClosePane);
     control_api.enable();
 }
 
@@ -6798,6 +6810,21 @@ fn ctlSpawnTab(req: control_api.SpawnRequest) ?*Surface {
         if (req.kind.len != 0) s.agent_screen.seed(agent_detector.appFromProcessName(req.kind));
     }
     return surface;
+}
+
+/// UI-thread handler for `wisptermctl close`. Unlike the close shortcut it asks
+/// nothing, so it does not close the window's last pane, which would end the
+/// window and possibly the app.
+fn ctlClosePane(surface_id: []const u8) control_api.CloseOutcome {
+    const at = tab.locateSurface(surface_id) orelse return .not_here;
+    if (tab.g_tab_count <= 1 and !tab.g_tabs[at.tab_index].?.tree.isSplit()) return .last_pane;
+    // The user may be in the middle of something that refers to this pane, or
+    // to another tab or pane by its position: a drag, or a "close this?" that
+    // would then close the wrong one.
+    input.cancelPointerDrags();
+    overlays.windowCloseConfirmClose();
+    closePane(at.tab_index, at.handle);
+    return .closed;
 }
 
 /// The Control the agent-control server drives. Backed by process-global state,
@@ -8854,9 +8881,11 @@ fn runMainLoop(self: *AppWindow) !void {
         rememberWindowedPosition(win);
         // Fire any due /loop or /watch tasks (UI thread: tab.g_tabs is populated).
         ai_loop_store.tick(app_io.milliTimestamp());
-        // Open any tabs requested via `wisptermctl spawn` (queued by the ctl
-        // server thread, created here on the UI thread).
+        // Open and close the terminals requested via `wisptermctl spawn` and
+        // `close` (queued by the ctl server thread, done here on the UI thread).
+        control_api.setRestoresPanes(self.app.restore_tabs_on_startup);
         control_api.drainSpawnQueue();
+        control_api.drainCloseQueue();
 
         // Handle bells, notifications, and OSC 52 clipboard writes staged by
         // the IO threads. This runs before the render gate: background-tab
@@ -8958,6 +8987,7 @@ fn runMainLoop(self: *AppWindow) !void {
 
         const needs_render = render_gate.frameNeedsRender(signals);
         if (!needs_render) {
+            control_api.flushPublished(allocator);
             const timeout_ms = render_gate.computeBlockTimeoutMs(.{
                 .visibility = vis,
                 .cursor_blink_enabled = blink.enabled,

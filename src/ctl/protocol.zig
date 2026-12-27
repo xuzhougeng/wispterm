@@ -8,7 +8,7 @@ pub const max_request_bytes = 64 * 1024;
 
 /// `remotes` lists the devices this instance can control and the state of each
 /// link. It is answered by the instance asked, never forwarded.
-pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, job_status, label, events, session_start, session_end, remotes };
+pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, agent_state, spawn_result, run, close, job_status, label, events, session_start, session_end, remotes };
 
 pub const Provider = enum { claude_code, codex };
 
@@ -70,6 +70,7 @@ pub fn cmdToStr(c: Cmd) []const u8 {
         .ui_state => "ui-state",
         .spawn => "spawn",
         .run => "run",
+        .close => "close",
         .job_status => "job-status",
         .label => "label",
         .events => "events",
@@ -124,7 +125,7 @@ pub const Access = enum(u8) {
 pub fn cmdAccess(cmd: Cmd) Access {
     return switch (cmd) {
         .panes, .get_text, .ui_state, .agent_state, .spawn_result, .job_status, .events, .remotes => .read,
-        .send_text, .send_keys, .spawn, .run, .label, .session_start, .session_end => .write,
+        .send_text, .send_keys, .spawn, .run, .close, .label, .session_start, .session_end => .write,
     };
 }
 
@@ -135,7 +136,7 @@ pub fn cmdAccess(cmd: Cmd) Access {
 pub fn localOnly(cmd: Cmd) bool {
     return switch (cmd) {
         .events, .session_start, .session_end, .remotes => true,
-        .panes, .get_text, .send_text, .send_keys, .ui_state, .spawn, .agent_state, .spawn_result, .run, .job_status, .label => false,
+        .panes, .get_text, .send_text, .send_keys, .ui_state, .spawn, .agent_state, .spawn_result, .run, .close, .job_status, .label => false,
     };
 }
 
@@ -179,7 +180,10 @@ pub const Request = struct {
     /// surface's agent identity with it.
     kind: []const u8 = "",
     split: SpawnSplit = .none,
-    /// spawn-result: the ticket `spawn` returned.
+    /// spawn / run: start the command again when WispTerm restores the pane
+    /// after a restart.
+    persist: bool = false,
+    /// spawn-result: the ticket `spawn`, `run` or `close` returned.
     ticket: ?u32 = null,
     /// Name of a paired device to run the command on ("" = this instance).
     /// A server that cannot forward must refuse a request that names one: it
@@ -272,6 +276,7 @@ pub fn encodeRequest(allocator: std.mem.Allocator, req: Request) ![]u8 {
         try out.appendSlice(allocator, ",\"split\":");
         try writeJsonString(allocator, &out, req.split.label());
     }
+    if (req.persist) try out.appendSlice(allocator, ",\"persist\":true");
     if (req.ticket) |n| {
         try out.appendSlice(allocator, ",\"ticket\":");
         try out.print(allocator, "{d}", .{n});
@@ -337,6 +342,7 @@ pub fn parseRequest(allocator: std.mem.Allocator, line: []const u8) !ParsedReque
         req.label = Label.parse(value.string) orelse return error.InvalidRequest;
     }
     if (stringField(obj, "split")) |s| req.split = SpawnSplit.parse(s) orelse return error.InvalidRequest;
+    if (obj.get("persist")) |v| req.persist = v == .bool and v.bool;
     if (obj.get("keys")) |v| {
         if (v != .array) return error.InvalidRequest;
         // Backed by the parsed arena, freed with the ParsedRequest.
@@ -570,9 +576,19 @@ test "spawn with empty cwd omits the field" {
     const line = try encodeRequest(t.allocator, .{ .token = "x", .cmd = .spawn, .data = "bash" });
     defer t.allocator.free(line);
     try t.expect(std.mem.indexOf(u8, line, "cwd") == null);
+    try t.expect(std.mem.indexOf(u8, line, "persist") == null);
     var pr = try parseRequest(t.allocator, line);
     defer pr.deinit();
     try t.expectEqualStrings("", pr.value.cwd);
+    try t.expect(!pr.value.persist);
+}
+
+test "run round-trips persist" {
+    const line = try encodeRequest(t.allocator, .{ .token = "x", .cmd = .run, .data = "make", .persist = true });
+    defer t.allocator.free(line);
+    var pr = try parseRequest(t.allocator, line);
+    defer pr.deinit();
+    try t.expect(pr.value.persist);
 }
 
 test "spawn round-trips kind + split; spawn-result carries its ticket" {
@@ -702,7 +718,7 @@ test "remote names the target device and is omitted for a local request" {
 
 test "access: read covers the observing commands, write covers everything" {
     const reads = [_]Cmd{ .panes, .get_text, .ui_state, .agent_state, .spawn_result, .job_status, .events, .remotes };
-    const writes = [_]Cmd{ .send_text, .send_keys, .spawn, .run, .label, .session_start, .session_end };
+    const writes = [_]Cmd{ .send_text, .send_keys, .spawn, .run, .close, .label, .session_start, .session_end };
     for (reads) |c| {
         try t.expect(Access.read.permits(c));
         try t.expect(Access.write.permits(c));

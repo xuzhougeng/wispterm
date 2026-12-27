@@ -148,6 +148,7 @@ pub fn loadRecipe(
     defer allocator.free(bytes);
     var parsed = try session_persist.loadSessionFromString(allocator, bytes);
     session_persist.normalize(&parsed.value);
+    session_persist.dropReruns(&parsed.value);
     return parsed;
 }
 
@@ -165,6 +166,7 @@ pub fn importRecipeBytes(
     var parsed = session_persist.loadSessionFromString(allocator, bytes) catch return error.InvalidRecipe;
     defer parsed.deinit();
     session_persist.normalize(&parsed.value);
+    session_persist.dropReruns(&parsed.value);
 
     var buf: [NAME_MAX]u8 = undefined;
     const clean = sanitizeName(&buf, std.fs.path.stem(file_name)) orelse return error.InvalidName;
@@ -370,6 +372,22 @@ test "importRecipeBytes stores valid bytes and rejects duplicates and junk" {
     try std.testing.expectError(error.InvalidRecipe, importRecipeBytes(allocator, dir_path, "junk.json", "nope"));
     // Unusable stem must fail.
     try std.testing.expectError(error.InvalidName, importRecipeBytes(allocator, dir_path, "a|b.json", doc));
+
+    // Importing a startup session drops its commands, and so does opening a
+    // recipe file that has one in it anyway.
+    const armed =
+        \\{"tabs":[{"tree":{"leaf":{"surface":{"local_shell":{"rerun":{"command_line":"make"}}}}}}]}
+    ;
+    allocator.free(try importRecipeBytes(allocator, dir_path, "armed.json", armed));
+    const armed_path = try recipePathForName(allocator, dir_path, "armed");
+    defer allocator.free(armed_path);
+    const stored = try std.Io.Dir.cwd().readFileAlloc(app_io.io(), armed_path, allocator, .limited(4096));
+    defer allocator.free(stored);
+    try std.testing.expect(std.mem.indexOf(u8, stored, "make") == null);
+    try std.Io.Dir.cwd().writeFile(app_io.io(), .{ .sub_path = armed_path, .data = armed });
+    var opened = try loadRecipe(allocator, armed_path);
+    defer opened.deinit();
+    try std.testing.expect(opened.value.tabs[0].tree.leaf.surface.local_shell.rerun == null);
 
     // The stored recipe loads back with one tab.
     const path = try recipePathForName(allocator, dir_path, "shared-setup");

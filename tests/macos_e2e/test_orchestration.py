@@ -165,6 +165,81 @@ def test_program_resume_across_normal_quit(tmp_path, shell_path, profile):
             driver.ctl.wait_for(pane["id"], f"stub-{sid}")
 
 
+def test_persist_is_refused_when_panes_are_not_restored(isolated_ctl):
+    ctl = isolated_ctl
+    before = ctl.panes()["tabs"]
+    with pytest.raises(RuntimeError, match="restore-tabs-on-startup = true"):
+        ctl._run(["run", "--persist", "--label", "server", "--", "/bin/sh"])
+    assert len(ctl.panes()["tabs"]) == len(before)
+    # The refusal kept neither the label nor the pane.
+    ctl._run(["run", "--label", "server", "--", "/bin/sh"])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses macOS application termination")
+def test_persisted_commands_start_again_after_a_normal_quit(tmp_path):
+    AppKit = pytest.importorskip("AppKit")
+    if not Path(APP_BUNDLE).is_dir() or not Path(CTL_BINARY).is_file():
+        pytest.skip("build macos-app and wisptermctl first")
+    from .driver.macos import MacDriver
+
+    settings = "restore-tabs-on-startup = true\nconfirm-close-running-program = false\n"
+    work = tmp_path / "work dir"
+    doomed = tmp_path / "doomed"
+    work.mkdir()
+    doomed.mkdir()
+    log = tmp_path / "log"
+
+    def runs():
+        return sorted(log.read_text().split()) if log.exists() else []
+
+    def job(ctl, label, *flags, cwd=work, then="read -r answer"):
+        # A relative path after a chdir: only the launch directory will do.
+        script = f'echo {label} >> ../log; cd /; printf "%s\\n" "{label} \\"up\\""; {then}'
+        ctl._run(["run", "--label", label, "--cwd", str(cwd), *flags, "--", "/bin/sh", "-c", script])
+
+    def persisted(ctl):
+        surfaces = [s for t in ctl.panes()["tabs"] for s in t["surfaces"]]
+        return sorted(s["label"] for s in surfaces if s.get("persist"))
+
+    driver = MacDriver(APP_BUNDLE, CTL_BINARY)
+    with driver.visual_window(extra_config=settings):
+        ctl = driver.ctl
+        job(ctl, "server", "--persist")
+        job(ctl, "once", "--split=right")
+        job(ctl, "finished", "--persist", "--split=down", then="exit 0")
+        job(ctl, "homeless", "--persist", cwd=doomed)
+        everything = ["finished", "homeless", "once", "server"]
+        wait_until(lambda: runs() == everything, timeout=5)
+        wait_until(lambda: persisted(ctl) == ["finished", "homeless", "server"], timeout=5)
+
+        count = sum(len(t["surfaces"]) for t in ctl.panes()["tabs"])
+
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(driver.pid)
+        assert app and app.terminate()
+        path = Path(driver._config_dir()) / "session.json"
+        wait_until(path.exists, timeout=10)
+        assert path.stat().st_mode & 0o777 == 0o600
+        snapshot = path.read_bytes()
+        assert b"once" not in snapshot
+
+    doomed.rmdir()
+    # A separate HOME rules out reusing the first process's in-memory state.
+    driver = MacDriver(APP_BUNDLE, CTL_BINARY)
+    config = Path(driver._config_dir())
+    config.mkdir(parents=True)
+    (config / "session.json").write_bytes(snapshot)
+    with driver.visual_window(extra_config=settings):
+        ctl = driver.ctl
+        wait_until(lambda: runs() == sorted(everything + ["finished", "server"]), timeout=5)
+        ctl.wait_for("server", 'server "up"')
+        # Marked again, so they survive the next restart too.
+        wait_until(lambda: persisted(ctl) == ["finished", "server"], timeout=5)
+        # The rest came back as shells: every pane is there, nothing else ran.
+        assert sum(len(t["surfaces"]) for t in ctl.panes()["tabs"]) == count
+        time.sleep(1)
+        assert runs() == sorted(everything + ["finished", "server"])
+
+
 def event_lines(proc):
     pending = b""
     while True:
@@ -254,3 +329,75 @@ def test_labeled_child_status_events_submit_and_wait(isolated_ctl):
     finally:
         sub.terminate()
         sub.wait(timeout=5)
+
+
+def test_close_ends_one_pane_and_leaves_the_rest_alone(isolated_ctl):
+    ctl = isolated_ctl
+
+    def invoke(*args, expected=0):
+        result = subprocess.run([ctl.binary, *args], env=ctl._env(), capture_output=True,
+                                text=True, timeout=10)
+        assert result.returncode == expected, (args, result.returncode, result.stderr)
+        return result.stdout if expected == 0 else result.stderr
+
+    def run(*args):
+        return json.loads(invoke("run", *args))["surfaceId"]
+
+    def layout():
+        """Every tab as (focused pane, all panes)."""
+        return [(tab["focusedSurfaceId"], {s["id"] for s in tab["surfaces"]})
+                for tab in ctl.panes()["tabs"] if tab["kind"] == "terminal"]
+
+    def settles(expected):
+        # `panes` is published by the render loop, a moment after the change.
+        wait_until(lambda: layout() == expected, timeout=5)
+
+    # A first launch may open more than one tab. Get down to a single pane.
+    first = primary_pane_id(ctl.panes())
+    for _, panes in layout():
+        for pane in panes - {first}:
+            invoke("close", "-t", pane)
+    settles([(first, {first})])
+
+    # The window's only pane is refused, and still works afterwards.
+    assert "last pane" in invoke("close", "-t", first, expected=1)
+    invoke("send-text", "-t", first, "--submit", "echo alive-$((40+2))")
+    invoke("wait-for", "-t", first, "alive-42", "--timeout", "5")
+    assert "surface not found" in invoke("close", "-t", "nothing", expected=1)
+    invoke("close", first, expected=2)
+
+    # A running job, in a split that does not have the focus of a tab that is
+    # not in front: it ends, and focus stays put in both tabs.
+    job = run("--label", "job", "--split", "below", "--", "/bin/sh", "-c", "echo pid=$$; exec sleep 300")
+    right = run("--split", "right", "--", "/bin/sh", "-c", "read -r line")
+    invoke("wait-for", "-t", "job", r"pid=\d+", "--regex", "--timeout", "5")
+    pid = int(ctl.get_text(job).split("pid=")[1].split()[0])
+    front = run("--", "/bin/sh", "-c", "exit 7")
+    invoke("wait", front, "--timeout", "5", expected=7)
+    settles([(right, {first, job, right}), (front, {front})])
+    os.kill(pid, 0)
+    invoke("close", "-t", "job")
+    settles([(right, {first, right}), (front, {front})])
+
+    def gone():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+
+    wait_until(gone, timeout=5)
+    invoke("get-text", "-t", job, expected=1)
+    invoke("wait", job, "--timeout", "1", expected=1)
+
+    # Its label is free again. The pane of a finished job stays until closed,
+    # takes its tab with it, and its exit code can still be asked for.
+    again = run("--label", "job", "--", "/bin/sh", "-c", "exit 0")
+    invoke("close", "-t", again)
+    invoke("close", "-t", front)
+    settles([(right, {first, right})])
+    invoke("wait", front, "--timeout", "1", expected=7)
+
+    # Closing the focused pane hands the focus on; then one is left again.
+    invoke("close", "-t", right)
+    settles([(first, {first})])
+    assert "last pane" in invoke("close", "-t", first, expected=1)

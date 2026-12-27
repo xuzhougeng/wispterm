@@ -14,6 +14,13 @@ ask the user before changing any configuration.
   Keep the returned `surfaceId`. Use `wisptermctl wait ID --timeout 120` for
   the child exit code and `wisptermctl get-text -t ID --recent 80` for output.
   A timeout doesn't stop the child.
+- The pane stays open after its command exits. Once you have read what you need,
+  close it with `wisptermctl close -t ID`, which also ends anything still
+  running in it. Only close panes you opened yourself, by exact ID, unless the
+  user asks for another one to be closed.
+- `run --persist` starts the command again every time WispTerm restarts, until
+  the pane is closed. Use it only when the user asks for that, and never for a
+  command that should not be repeated, such as a deployment or a deletion.
 - To check an agent, use `wisptermctl agent-state -t ID`. Only delegate when
   requested. Use `wisptermctl prompt -t ID "one line" --wait` once; inspect
   the pane before retrying. Leave permission and authentication decisions

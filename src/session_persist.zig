@@ -73,9 +73,19 @@ pub const SurfaceSnap = union(enum) {
     local_shell: LocalShellSnap,
     ssh: SshSnap,
 
+    pub const RerunSnap = struct {
+        /// As passed to the PTY launcher, for this operating system.
+        command_line: []const u8,
+        label: []const u8 = "",
+    };
+
     pub const LocalShellSnap = struct {
         cwd: ?[]const u8 = null,
         command: ?[]const []const u8 = null,
+        /// Set for a pane opened with `wisptermctl run --persist`: start this
+        /// command instead of a shell. Only startup snapshots carry it, and
+        /// only they may run it; see `prepareReruns` and `dropReruns`.
+        rerun: ?RerunSnap = null,
         /// Only startup snapshots can carry a live local agent binding.
         program: ?program_resume.Program = null,
         /// Absolute Pi JSONL session path reported by the companion.
@@ -235,7 +245,7 @@ fn prepareNode(allocator: std.mem.Allocator, seen: *ProgramIndex, node: *NodeSna
             const shell = &leaf.surface.local_shell;
             const program = shell.program orelse return;
             shell.program = null;
-            if (shell.pi_launch_kind != .local or shell.pi_session_path != null or shell.command != null) return;
+            if (shell.pi_launch_kind != .local or shell.pi_session_path != null or shell.command != null or shell.rerun != null) return;
             const cwd = shell.cwd orelse return;
             if (!program_resume.validCwd(cwd) or !directoryExists(cwd)) {
                 shell.cwd = null;
@@ -251,6 +261,99 @@ fn prepareNode(allocator: std.mem.Allocator, seen: *ProgramIndex, node: *NodeSna
             shell.program = program;
         },
     }
+}
+
+/// Forget every command to start again. A snapshot that did not come from this
+/// instance's own shutdown (a recipe someone shared) must not run anything.
+pub fn dropReruns(session: *Session) void {
+    for (session.tabs) |*tab| eachRerun(&tab.tree, .drop);
+}
+
+/// Keep only the commands that can start where they were first started. A
+/// command never runs in some other directory: its pane becomes a plain shell.
+pub fn prepareReruns(session: *Session) void {
+    for (session.tabs) |*tab| eachRerun(&tab.tree, .check);
+}
+
+fn eachRerun(node: *NodeSnap, action: enum { drop, check }) void {
+    switch (node.*) {
+        .split => |split| {
+            eachRerun(split.left, action);
+            eachRerun(split.right, action);
+        },
+        .leaf => |*leaf| {
+            if (leaf.surface != .local_shell) return;
+            const shell = &leaf.surface.local_shell;
+            const rerun = shell.rerun orelse return;
+            if (action == .drop or rerun.command_line.len == 0 or std.mem.indexOfScalar(u8, rerun.command_line, 0) != null) {
+                shell.rerun = null;
+                return;
+            }
+            // Null: the command was started in the default directory.
+            const cwd = shell.cwd orelse return;
+            if (program_resume.validCwd(cwd) and directoryExists(cwd)) return;
+            shell.rerun = null;
+            shell.cwd = null;
+        },
+    }
+}
+
+fn hasRerun(node: *const NodeSnap) bool {
+    return switch (node.*) {
+        .split => |split| hasRerun(split.left) or hasRerun(split.right),
+        .leaf => |leaf| leaf.surface == .local_shell and leaf.surface.local_shell.rerun != null,
+    };
+}
+
+test "commands to start again: checked for a restart, never kept for a recipe" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
+    defer allocator.free(dir);
+    const gone = try std.fs.path.join(allocator, &.{ dir, "gone" });
+    defer allocator.free(gone);
+
+    const rerun: SurfaceSnap.RerunSnap = .{ .command_line = "make \"a b\"", .label = "build" };
+    var here = NodeSnap{ .leaf = .{ .surface = .{ .local_shell = .{ .cwd = dir, .rerun = rerun } } } };
+    var missing = NodeSnap{ .leaf = .{ .surface = .{ .local_shell = .{ .cwd = gone, .rerun = rerun } } } };
+    var tabs = [_]TabSnap{
+        .{ .tree = .{ .split = .{ .layout = .horizontal, .ratio = 0.5, .left = &here, .right = &missing } } },
+        .{ .tree = .{ .leaf = .{ .surface = .{ .local_shell = .{ .rerun = rerun } } } } },
+        .{ .tree = .{ .leaf = .{ .surface = .{ .local_shell = .{ .rerun = .{ .command_line = "" } } } } } },
+    };
+    const json = try dumpSessionToString(allocator, .{ .tabs = &tabs });
+    defer allocator.free(json);
+    var loaded = try loadSessionFromString(allocator, json);
+    defer loaded.deinit();
+    const saved = loaded.value.tabs;
+
+    prepareReruns(&loaded.value);
+    const left = saved[0].tree.split.left.leaf.surface.local_shell;
+    try std.testing.expectEqualStrings("make \"a b\"", left.rerun.?.command_line);
+    try std.testing.expectEqualStrings("build", left.rerun.?.label);
+    const right = saved[0].tree.split.right.leaf.surface.local_shell;
+    try std.testing.expect(right.rerun == null and right.cwd == null);
+    try std.testing.expect(saved[1].tree.leaf.surface.local_shell.rerun != null);
+    try std.testing.expect(saved[2].tree.leaf.surface.local_shell.rerun == null);
+
+    dropReruns(&loaded.value);
+    for (saved) |*tab| try std.testing.expect(!hasRerun(&tab.tree));
+}
+
+test "a session file with commands in it is readable by its owner only" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(app_io.io(), ".", allocator);
+    defer allocator.free(dir);
+    const path = try std.fs.path.join(allocator, &.{ dir, "session.json" });
+    defer allocator.free(path);
+    var tabs = [_]TabSnap{.{ .tree = .{ .leaf = .{ .surface = .{ .local_shell = .{ .rerun = .{ .command_line = "make" } } } } } }};
+    try dumpSession(allocator, path, .{ .tabs = &tabs });
+    const stat = try tmp.dir.statFile(app_io.io(), "session.json", .{});
+    try std.testing.expectEqual(@as(u32, 0o600), stat.permissions.toMode() & 0o777);
 }
 
 fn directoryExists(path: []const u8) bool {
@@ -830,7 +933,11 @@ pub fn dumpSession(allocator: std.mem.Allocator, path: []const u8, session: Sess
         };
     }
 
-    try platform_atomic_file.writeFileReplaceSafe(path, json);
+    // A command line can hold a secret.
+    const private = for (session.tabs) |*tab| {
+        if (hasRerun(&tab.tree)) break true;
+    } else false;
+    try platform_atomic_file.writeFileReplaceSafeWithOptions(path, json, if (private) .{ .mode = 0o600 } else .{});
 }
 
 /// Read and parse the session file. Returns null on any failure (missing,

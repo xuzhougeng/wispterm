@@ -151,6 +151,49 @@ Labels belong to this WispTerm process. Closing a pane frees its label, and
 the last 64 closed panes retain their results for late waiters. A reused label
 selects the current pane. Keep the returned `surfaceId` to target an older job.
 
+### How long a pane lives
+
+A pane opened with `run` or `spawn` is an ordinary pane. It stays open, with its
+output, after its command exits, until you close it or run
+`wisptermctl close -t tests`.
+
+Nothing keeps running once WispTerm exits. With `restore-tabs-on-startup = true`
+the tabs and splits come back in the same directories, but as fresh shells: the
+command given to `run` or `spawn` is not started again, and labels and output
+are gone. There are two exceptions: Claude Code and Codex sessions, see
+[Program Resume](#program-resume), and commands started with `--persist`, below.
+For a job that has to outlive WispTerm, start it inside tmux or as a service.
+
+### Start a command again after a restart
+
+```sh
+wisptermctl run --persist --label server --cwd ~/site -- npm run dev
+```
+
+With `--persist`, for `run` or for `spawn` with a command, WispTerm starts the
+command again the next time it opens, in the same place in the layout, in the
+directory it was first started in and under the same label. That is a new run
+from the beginning, without the earlier output. It happens at every restart
+until you close the pane, also when the command had already ended. So do not use
+it for a command that must not be repeated, such as a deployment or a deletion.
+
+- `restore-tabs-on-startup = true` is required. Without it the request is
+  refused and nothing is started.
+- Local control has to be on at the next launch as well. If it is off, or if the
+  directory no longer exists, the pane comes back as a shell and the command is
+  forgotten.
+- The layout is saved when the last window closes normally, and only that
+  window's. A command does not come back after a crash or a forced quit, nor
+  when its window was closed before another one.
+- The command line is saved in `session.json` as plain text, in a file only you
+  can read on macOS and Linux. Keep passwords and tokens out of it.
+- Workspace recipes and Undo Close never start a command.
+- `--persist` cannot be combined with `--kind`: Program Resume continues an
+  agent's conversation, where this would begin a new one.
+- `wisptermctl panes` shows `"persist":true` on these panes.
+- WispTerm 1.52.0 and earlier run the command once and `wisptermctl` warns that
+  it will not be started again.
+
 ### Watch activity
 
 Start `wisptermctl events --json` in a separate terminal before starting a job.
@@ -255,6 +298,14 @@ wisptermctl wait TARGET [--timeout SECONDS]
     without stopping the job. A missing or unknown status exits 1 with a
     diagnostic. Check stderr to distinguish errors from child exits 1 or 2.
 
+wisptermctl close -t <target>
+    Close one pane and return once it is gone. Whatever runs in it ends with
+    it, and no confirmation is shown. Focus stays where it is unless the pane
+    had it, and closing the only pane of a tab closes the tab. The last pane of
+    a window is left open and the command exits 1. Undo Close brings back the
+    pane, not the program. `wait` on a job closed while running exits 1. Needs
+    a WispTerm later than 1.52.0; earlier ones answer `invalid request`.
+
 wisptermctl events --json
     Stream activity until disconnected.
 
@@ -307,6 +358,7 @@ Surface ids come from `wisptermctl panes` (the `id` field). Except for
 pane=$(wisptermctl spawn --kind codex --split right --wait-ready -- -m gpt-5.4 | jq -r .surfaceId)
 wisptermctl prompt -t "$pane" "Review the current diff" --wait --timeout 300
 wisptermctl get-text -t "$pane" --recent 120
+wisptermctl close -t "$pane"               # when you are done with it
 ```
 
 ### Example: wait for the agent to need you, look, then answer
@@ -400,7 +452,7 @@ Remote Device** in the command center, and **Settings → Remote** to remove one
 | Access | Commands |
 | --- | --- |
 | `read` | `panes`, `get-text`, `ui-state`, `agent-state`, `wait-for`, `wait-agent`, `wait` |
-| `write` | The above, plus `send-text`, `send-keys`, `prompt`, `run`, `spawn`, `label` |
+| `write` | The above, plus `send-text`, `send-keys`, `prompt`, `run`, `spawn`, `close`, `label` |
 
 **`write` is as powerful as sitting at the computer.** The device can start
 programs and type into any open terminal, including shells logged in to other
