@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -16,35 +17,97 @@ concurrency:
 
 jobs:
   # Decide which jobs need to run from the changed paths. Doc-only changes skip
-  # the zig/windows suites; remote-only changes run just the npm job. Required
-  # checks gated below report "skipped" (which satisfies branch protection)
-  # instead of being filtered out at the `on:` level (which would leave them
-  # pending forever and block the merge).
+  # the zig/windows suites; remote-only changes run just the npm job;
+  # wisptermctl-only changes skip the full macOS job. A merge that brings main
+  # nothing new to test skips them all. Required checks gated below report
+  # "skipped" (which satisfies branch protection) instead of being filtered out
+  # at the `on:` level (which would leave them pending forever and block the
+  # merge).
   changes:
     name: Detect changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      code: ${{ steps.filter.outputs.code }}
-      remote: ${{ steps.filter.outputs.remote }}
+      code: ${{ steps.tested.outputs.same != 'true' && steps.filter.outputs.code }}
+      app: ${{ steps.tested.outputs.same != 'true' && steps.filter.outputs.app }}
+      packaging: ${{ steps.tested.outputs.same != 'true' && steps.filter.outputs.packaging }}
+      explorer: ${{ steps.tested.outputs.same != 'true' && steps.filter.outputs.explorer }}
+      remote: ${{ steps.tested.outputs.same != 'true' && steps.filter.outputs.remote }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # Merging a pull request that was up to date gives main the very files its
+      # CI run tested. Skip them here if that run passed. Anything else runs:
+      # main had moved on, the run had not finished, or GitHub did not answer.
+      - name: Look for a passed pull request run of the same files
+        id: tested
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse --quiet --verify 'HEAD^2' || true)"
+          if [[ -z "${head}" || "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "${head}^{tree}")" ]]; then
+            echo "Not a merge of an up-to-date pull request: testing."
+            exit 0
+          fi
+          passed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${head}&event=pull_request&status=success" --jq .total_count || true)"
+          if [[ "${passed}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Already tested as ${head}: skipping."
+            echo "same=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "No passed run for ${head}: testing."
+          fi
+
       - uses: dorny/paths-filter@v3
         id: filter
         with:
           # `code` = anything that isn't pure docs/remote. The negation glob
-          # matches every file outside the doc trees; with the `some`
-          # quantifier a change counts as code when any pattern matches it.
+          # matches every file outside the trees it lists; with the `some`
+          # quantifier a change counts as code when any pattern matches it, so
+          # everything to leave out has to be in that one glob.
           # The positive patterns re-include files inside those trees that
           # build.zig embeds into the app and the fast tests (the six in-app
-          # docs, the release notes, the skill-eval fixtures): a "docs-only"
-          # PR that renames or empties one of them must still run the Zig jobs.
+          # docs, the app's release notes, the skill-eval fixtures): a
+          # "docs-only" PR that renames or empties one of them must still run
+          # the Zig jobs. So must a change to this workflow.
+          #
+          # `app` = `code` without the files only wisptermctl uses. The fast
+          # tests cover those on Linux and Windows, so the full macOS job would
+          # add nothing. ctl/client.zig belongs here although the app uses it
+          # too: only through ctl/long_wait.zig, which the fast tests cover as
+          # well. Everything else in src/ctl/ is the app's side of the
+          # protocol. Take a file off the list once other app code imports it.
+          #
+          # `packaging` and `explorer` = what the installer tests and the
+          # Explorer job read. Neither builds or runs any Zig code.
           filters: |
             code:
-              - '!{docs/**,wiki/**,release-notes/**,plans/**,remote/**,tests/macos_e2e/**,**/*.md,*.md}'
+              - '!{docs/**,wiki/**,release-notes/**,plans/**,tutorials/**,remote/**,.github/**,tests/macos_e2e/**,**/*.md,*.md}'
               - 'docs/{faq,configuration,ai-agent,file-explorer,media,tabs-panels}.md'
-              - 'release-notes/**'
+              - 'release-notes/v*.md'
               - 'tests/eval/**'
+              - 'src/ctl/wispterm/SKILL.md'
+              - '.github/workflows/ci.yml'
+            app:
+              - '!{docs/**,wiki/**,release-notes/**,plans/**,tutorials/**,remote/**,.github/**,tests/macos_e2e/**,**/*.md,*.md,src/wisptermctl.zig,src/ctl/client.zig,src/ctl/session_hook.zig,src/ctl/setup.zig,src/ctl/setup_args.zig,src/ctl/setup_cli.zig,src/ctl/skill.zig,src/ctl/version.zig,src/platform/clipboard_command.zig}'
+              - 'docs/{faq,configuration,ai-agent,file-explorer,media,tabs-panels}.md'
+              - 'release-notes/v*.md'
+              - 'tests/eval/**'
+              - '.github/workflows/ci.yml'
+            packaging:
+              - 'packaging/windows/**'
+              - 'assets/**'
+              - '.github/workflows/ci.yml'
+            explorer:
+              - 'src/platform/explorer/**'
+              - 'packaging/windows/shell-integration/**'
+              - 'debug/test-shell-integration.ps1'
+              - 'assets/wispterm.png'
+              - '.github/workflows/ci.yml'
             remote:
               - 'remote/**'
 
@@ -79,10 +142,21 @@ jobs:
       - name: Fast tests
         run: zig build test
 
+      # The fast tests cover wisptermctl's modules but not src/wisptermctl.zig
+      # itself, which was first compiled when its release was built. It links
+      # nothing native, so this takes seconds.
+      - name: Build wisptermctl for Linux, macOS and Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in x86_64-linux-gnu aarch64-macos x86_64-windows-gnu; do
+            zig build wisptermctl -Dtarget="${target}"
+          done
+
   zig-full-mac-arm:
     name: Zig full tests / macOS ARM
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.app == 'true' }}
     runs-on: macos-15
     timeout-minutes: 60
 
@@ -152,10 +226,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: CodeSignTool failure detection
+        if: ${{ needs.changes.outputs.packaging == 'true' }}
         shell: pwsh
         run: pwsh -NoProfile -File .\packaging\windows\sign-esigner.test.ps1
 
       - name: Install NSIS
+        if: ${{ needs.changes.outputs.packaging == 'true' }}
         shell: pwsh
         run: choco install nsis -y --no-progress
 
@@ -163,6 +239,7 @@ jobs:
       # temp folder, checks the shortcut and Add/Remove Programs entry, then
       # uninstalls silently. No zig build involved.
       - name: Installer silent install and uninstall
+        if: ${{ needs.changes.outputs.packaging == 'true' }}
         shell: pwsh
         run: pwsh -NoProfile -File .\packaging\windows\installer\installer.test.ps1
 
@@ -198,7 +275,7 @@ jobs:
   windows-shell-integration:
     name: Windows Explorer integration
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: ${{ needs.changes.outputs.explorer == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
