@@ -560,6 +560,7 @@ test "input: settings page arrow navigation requests a repaint" {
     var settings_tab = tab.TabState{ .kind = .settings, .tree = .empty };
     defer {
         overlays.settingsPageClose();
+        @import("ctl/pair_ui.zig").invalidateDevices(std.testing.allocator);
         AppWindow.g_keybinds = previous_keybinds;
         AppWindow.g_allocator = previous_allocator;
         tab.g_tabs = previous_tabs;
@@ -595,6 +596,7 @@ test "input: settings page dispatchKey returns repaint effect" {
     var settings_tab = tab.TabState{ .kind = .settings, .tree = .empty };
     defer {
         overlays.settingsPageClose();
+        @import("ctl/pair_ui.zig").invalidateDevices(std.testing.allocator);
         AppWindow.g_keybinds = previous_keybinds;
         AppWindow.g_allocator = previous_allocator;
         tab.g_tabs = previous_tabs;

@@ -11,6 +11,7 @@
 //! The file is strict: one malformed entry fails the whole read. A pairing
 //! file that only half loads must not be written back over the original.
 const std = @import("std");
+const builtin = @import("builtin");
 const app_io = @import("../runtime.zig");
 const protocol = @import("protocol.zig");
 const remote_crypto = @import("remote_crypto.zig");
@@ -164,7 +165,14 @@ fn nameEql(a: []const u8, b: []const u8) bool {
 
 // ---- file format -----------------------------------------------------------
 
+/// A test that did not point the config directory at a temp dir has no pairing
+/// file, so it can never open the developer's own.
+fn withoutFileInTest() bool {
+    return builtin.is_test and !platform_dirs.hasTestConfigDirOverride();
+}
+
 pub fn filePath(allocator: std.mem.Allocator) ![]const u8 {
+    if (withoutFileInTest()) return error.NoConfigPath;
     return platform_dirs.pathInConfigDir(allocator, basename);
 }
 
@@ -263,6 +271,7 @@ fn findByName(comptime T: type, items: []const T, name: []const u8) bool {
 
 /// Read the pairing file. An absent file is an empty pairing list.
 pub fn read(allocator: std.mem.Allocator) !Peers {
+    if (withoutFileInTest()) return Peers.init(allocator);
     const path = try filePath(allocator);
     defer allocator.free(path);
     const content = std.Io.Dir.cwd().readFileAlloc(app_io.io(), path, allocator, .limited(MAX_FILE_BYTES)) catch |err| switch (err) {
@@ -652,6 +661,13 @@ test "a pairing becomes a target on the controller and an accept entry on the ho
     try t.expectEqualSlices(u8, &target.key, &accepted.key);
 }
 
+test "without a redirected config dir a test has no pairing file" {
+    try t.expectError(error.NoConfigPath, filePath(t.allocator));
+    var none = try read(t.allocator);
+    defer none.deinit();
+    try t.expectEqual(@as(usize, 0), none.accept.items.len + none.targets.items.len);
+}
+
 test "write then read round-trips via a redirected config dir; an absent file is empty" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -683,7 +699,7 @@ test "write then read round-trips via a redirected config dir; an absent file is
     try t.expectEqualStrings("ws-a", got.findTarget("ws-a").?.name);
     try t.expectEqualSlices(u8, &testKey(2), &got.targets.items[0].key);
 
-    if (@import("builtin").os.tag != .windows) {
+    if (builtin.os.tag != .windows) {
         const path = try filePath(t.allocator);
         defer t.allocator.free(path);
         const stat = try std.Io.Dir.cwd().statFile(app_io.io(), path, .{});
