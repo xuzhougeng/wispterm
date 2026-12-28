@@ -7366,6 +7366,7 @@ fn installAgentToolHost(self: *AppWindow) void {
 fn installRemoteControlHandlers(self: *AppWindow) void {
     if (self.app.remote_hub) |hub| {
         hub.registerAiAgentOpener(self.app, openRemoteAiAgentForClient);
+        hub.onLayoutOwed(window_backend.postWakeup);
     }
 }
 

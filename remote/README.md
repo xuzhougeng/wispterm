@@ -313,6 +313,29 @@ latest terminal content and scroll back through it:
 { "type": "layout", "activeTab": 0, "tabs": [{ "surfaces": [{ "cols": 120, "rows": 32, "cursorX": 0, "cursorY": 31, "snapshot": "..." }] }] }
 ```
 
+Output and layouts are most of a session's traffic: a layout carries the text of
+every terminal and goes out again, at most four times a second, whenever
+something on screen changes. So the relay tells WispTerm whether anyone is
+looking, and WispTerm sends neither while nobody is:
+
+```json
+{ "type": "viewers", "watching": false }
+```
+
+- A WispTerm connection streams until it is told otherwise. The relay sends
+  `false` right after the connection if nobody is watching, then `true` when the
+  first viewer comes and `false` when the last one goes.
+- A viewer is a browser connected to the session (a console left open in a
+  background tab counts), or the Weixin bridge while it is on: for its target
+  session, or for every session until it has a target. A `wisptermctl`
+  controller is not a viewer; it needs neither message.
+- When someone starts to watch, WispTerm answers with a full layout that has
+  `"resync": true`. The browser then drops what it shows, which came from the
+  relay's older copy, and starts from this one.
+- Either side may be older. A relay that does not send `viewers` gets
+  everything, and a WispTerm that does not know it keeps sending. Traffic is
+  saved only when both are new enough.
+
 Browser input is routed back to the selected surface:
 
 ```json

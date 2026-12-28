@@ -148,6 +148,9 @@ export function connect(sessionKey: string): void {
     }
 
     if (isLayoutMessage(message)) {
+      // WispTerm had stopped sending, so what is on screen came from the
+      // relay's old copy. Terminals take only their first snapshot; start over.
+      if (message.resync === true) disposeSurfaceViews();
       wisptermPeerConnected = true;
       updateConnectionStatus();
       state.layoutState = normalizeLayout(message);

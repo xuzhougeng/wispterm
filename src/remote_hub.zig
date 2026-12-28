@@ -10,6 +10,10 @@
 //! `handleIncomingMessage`. The hub never blocks on the network: a transport's
 //! `send_fn` must only enqueue (or drop) and must not call back into the hub.
 //!
+//! Output and layouts go only to transports with someone at the other end. The
+//! LAN channel always has; the relay says so with a `viewers` message, which
+//! the relay client passes on through `setWatched`.
+//!
 //! Device control (`ctl-*` frames, `remote/README.md` "Device control") is a
 //! separate lane through the same hub. Only a transport that says it carries
 //! control frames takes part: the relay client does, the LAN channel to the
@@ -57,12 +61,22 @@ const SurfaceSink = struct {
     write_fn: SurfaceWriteFn,
 };
 
+/// Whether a transport is sent output and layouts.
+const Watch = enum {
+    watched,
+    unwatched,
+    /// Watched again. The other end missed everything in between, so the next
+    /// thing it gets is a layout, marked `resync`.
+    resuming,
+};
+
 pub const Transport = struct {
     ctx: *anyopaque,
     send_fn: TransportSendFn,
     /// Set by a transport that carries device-control frames; null keeps
     /// every control frame away from it.
     ctl_send_fn: ?CtlSendFn = null,
+    watch: Watch = .watched,
 };
 
 pub const Hub = struct {
@@ -74,7 +88,10 @@ pub const Hub = struct {
     ai_agent_open_fn: ?AiAgentOpenFn = null,
     ctl_handler_ctx: ?*anyopaque = null,
     ctl_handler_fn: ?CtlHandlerFn = null,
+    /// Null when none was sent, or when nobody watched and it is out of date.
     last_layout: ?[]u8 = null,
+    /// Wakes the main loop, which builds the layouts.
+    layout_owed_fn: ?*const fn () void = null,
 
     pub fn create(allocator: std.mem.Allocator) !*Hub {
         const hub = try allocator.create(Hub);
@@ -113,6 +130,7 @@ pub const Hub = struct {
     }
 
     fn putTransport(self: *Hub, transport: Transport) void {
+        defer self.wakeIfLayoutOwed();
         self.mutex.lock();
         defer self.mutex.unlock();
         for (self.transports.items) |*t| {
@@ -143,6 +161,75 @@ pub const Hub = struct {
         return self.transports.items.len;
     }
 
+    /// Whether anyone is at the other end of the transport `ctx`; output and
+    /// layouts stay away from it while nobody is. True when it was unwatched
+    /// before and now is owed a layout. Never blocks on the network.
+    pub fn setWatched(self: *Hub, ctx: *anyopaque, watched: bool) bool {
+        defer self.wakeIfLayoutOwed();
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.transports.items) |*t| {
+            if (t.ctx != ctx) continue;
+            if (watched) {
+                if (t.watch != .unwatched) return false;
+                t.watch = .resuming;
+                return true;
+            }
+            t.watch = .unwatched;
+            // Nobody keeps the last layout current any more.
+            if (!self.isWatchedLocked()) self.forgetLayoutLocked();
+            return false;
+        }
+        return false;
+    }
+
+    /// Whether a layout has a taker. Also true without any transport: the
+    /// layout is then kept for the first one.
+    pub fn wantsLayout(self: *Hub) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.transports.items.len == 0 or self.isWatchedLocked();
+    }
+
+    /// Whether a transport waits for a layout that no change on screen may
+    /// ever cause.
+    pub fn layoutOwed(self: *Hub) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.transports.items) |t| {
+            if (t.watch == .resuming) return true;
+            if (t.watch == .watched and self.last_layout == null) return true;
+        }
+        return false;
+    }
+
+    /// `wake_fn` runs on any thread whenever a layout is owed.
+    pub fn onLayoutOwed(self: *Hub, wake_fn: *const fn () void) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.layout_owed_fn = wake_fn;
+    }
+
+    fn wakeIfLayoutOwed(self: *Hub) void {
+        if (!self.layoutOwed()) return;
+        self.mutex.lock();
+        const wake_fn = self.layout_owed_fn;
+        self.mutex.unlock();
+        if (wake_fn) |wake| wake();
+    }
+
+    fn isWatchedLocked(self: *const Hub) bool {
+        for (self.transports.items) |t| {
+            if (t.watch != .unwatched) return true;
+        }
+        return false;
+    }
+
+    fn forgetLayoutLocked(self: *Hub) void {
+        if (self.last_layout) |last| self.allocator.free(last);
+        self.last_layout = null;
+    }
+
     /// Copy of the most recent layout, for a transport that just (re)connected.
     pub fn lastLayoutAlloc(self: *Hub, allocator: std.mem.Allocator) ?[]u8 {
         self.mutex.lock();
@@ -155,10 +242,14 @@ pub const Hub = struct {
 
     pub fn sendOutput(self: *Hub, surface_id: []const u8, data: []const u8) void {
         if (data.len == 0) return;
-        if (!self.hasTransports()) return;
+        if (!self.wantsOutput()) return;
         const message = buildOutputMessage(self.allocator, surface_id, data) catch return;
         defer self.allocator.free(message);
-        self.broadcast(message);
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.transports.items) |t| {
+            if (t.watch == .watched) t.send_fn(t.ctx, message);
+        }
     }
 
     pub fn sendAiAgentOpenResult(self: *Hub, request_id: []const u8, status: AiAgentOpenStatus) void {
@@ -168,33 +259,44 @@ pub const Hub = struct {
         self.broadcast(message);
     }
 
-    /// Remembers the layout for late joiners and broadcasts it when it changed.
+    /// Remembers the layout for late joiners, and sends it to who is watched
+    /// when it changed. One that is resuming gets it in any case.
     pub fn sendLayout(self: *Hub, layout_json: []const u8) void {
         if (layout_json.len == 0) return;
         self.mutex.lock();
         defer self.mutex.unlock();
-        if (self.last_layout) |last| {
-            if (std.mem.eql(u8, last, layout_json)) return;
+        // The last viewer left while this layout was built: it would go stale.
+        if (self.transports.items.len > 0 and !self.isWatchedLocked()) return;
+        const changed = if (self.last_layout) |last| !std.mem.eql(u8, last, layout_json) else true;
+        if (changed) {
+            const next_layout = self.allocator.dupe(u8, layout_json) catch return;
+            self.forgetLayoutLocked();
+            self.last_layout = next_layout;
         }
-        const next_layout = self.allocator.dupe(u8, layout_json) catch return;
-        if (self.last_layout) |last| self.allocator.free(last);
-        self.last_layout = next_layout;
-        self.broadcastLocked(next_layout);
+        for (self.transports.items) |*t| switch (t.watch) {
+            .unwatched => {},
+            .watched => if (changed) t.send_fn(t.ctx, layout_json),
+            .resuming => {
+                const resync = buildResyncLayout(self.allocator, layout_json) catch continue;
+                defer self.allocator.free(resync);
+                t.send_fn(t.ctx, resync);
+                t.watch = .watched;
+            },
+        };
     }
 
-    fn hasTransports(self: *Hub) bool {
+    fn wantsOutput(self: *Hub) bool {
         self.mutex.lock();
         defer self.mutex.unlock();
-        return self.transports.items.len > 0;
+        for (self.transports.items) |t| {
+            if (t.watch == .watched) return true;
+        }
+        return false;
     }
 
     fn broadcast(self: *Hub, message: []const u8) void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        self.broadcastLocked(message);
-    }
-
-    fn broadcastLocked(self: *Hub, message: []const u8) void {
         for (self.transports.items) |t| t.send_fn(t.ctx, message);
     }
 
@@ -354,6 +456,14 @@ pub fn buildOutputMessage(allocator: std.mem.Allocator, surface_id: []const u8, 
     return out.toOwnedSlice(allocator);
 }
 
+/// The layout with `"resync":true` in it: whoever gets it must not keep what
+/// it has on screen.
+fn buildResyncLayout(allocator: std.mem.Allocator, layout_json: []const u8) ![]u8 {
+    const head = "{\"type\":\"layout\",";
+    if (!std.mem.startsWith(u8, layout_json, head)) return allocator.dupe(u8, layout_json);
+    return std.mem.concat(allocator, u8, &.{ head, "\"resync\":true,", layout_json[head.len..] });
+}
+
 pub fn buildAiAgentOpenResultMessage(
     allocator: std.mem.Allocator,
     request_id: []const u8,
@@ -382,6 +492,14 @@ fn aiAgentOpenStatusJson(status: AiAgentOpenStatus) []const u8 {
 
 pub fn isJsonMessageType(message: []const u8, comptime kind: []const u8) bool {
     return std.mem.indexOf(u8, message, "\"type\":\"" ++ kind ++ "\"") != null;
+}
+
+/// The relay's word on whether anyone is looking; null for any other message.
+pub fn parseViewersMessage(message: []const u8) ?bool {
+    if (!isJsonMessageType(message, "viewers")) return null;
+    if (std.mem.indexOf(u8, message, "\"watching\":true") != null) return true;
+    if (std.mem.indexOf(u8, message, "\"watching\":false") != null) return false;
+    return null;
 }
 
 /// Every device-control frame, in either direction: the type alone decides,
@@ -558,6 +676,104 @@ test "hub fans output out to every transport and dedupes layouts" {
     hub.sendOutput("0000000000000001", "x");
     try std.testing.expectEqual(@as(usize, 2), a.received.items.len);
     try std.testing.expectEqual(@as(usize, 3), b.received.items.len);
+}
+
+const test_layout = "{\"type\":\"layout\",\"activeTab\":0,\"tabs\":[]}";
+const test_layout_resync = "{\"type\":\"layout\",\"resync\":true,\"activeTab\":0,\"tabs\":[]}";
+
+test "an unwatched transport gets no output or layout, then a resync layout first" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    var relay = TestTransport{ .allocator = allocator };
+    defer relay.deinit();
+    hub.addTransport(&relay, TestTransport.send);
+    hub.sendLayout(test_layout);
+    try std.testing.expectEqual(@as(usize, 1), relay.received.items.len);
+
+    try std.testing.expect(!hub.setWatched(&relay, false));
+    try std.testing.expect(!hub.wantsLayout());
+    try std.testing.expect(!hub.layoutOwed());
+    // What it had is out of date from here on.
+    try std.testing.expect(hub.lastLayoutAlloc(allocator) == null);
+    hub.sendOutput("0000000000000001", "hi");
+    hub.sendLayout(test_layout);
+    try std.testing.expectEqual(@as(usize, 1), relay.received.items.len);
+    try std.testing.expect(hub.lastLayoutAlloc(allocator) == null);
+    // An answer to a request is not part of the stream.
+    hub.sendAiAgentOpenResult("req-1", .opened);
+    try std.testing.expectEqual(@as(usize, 2), relay.received.items.len);
+
+    try std.testing.expect(hub.setWatched(&relay, true));
+    try std.testing.expect(!hub.setWatched(&relay, true));
+    try std.testing.expect(hub.layoutOwed());
+    // Output before the layout would land on a screen that is about to go.
+    hub.sendOutput("0000000000000001", "hi");
+    hub.sendLayout(test_layout);
+    try std.testing.expect(!hub.layoutOwed());
+    try std.testing.expectEqual(@as(usize, 3), relay.received.items.len);
+    try std.testing.expectEqualStrings(test_layout_resync, relay.received.items[2]);
+
+    hub.sendLayout(test_layout);
+    hub.sendOutput("0000000000000001", "hi");
+    try std.testing.expectEqual(@as(usize, 4), relay.received.items.len);
+}
+
+test "an unwatched relay leaves a phone on the LAN alone" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    var relay = TestTransport{ .allocator = allocator };
+    defer relay.deinit();
+    var phone = TestTransport{ .allocator = allocator };
+    defer phone.deinit();
+    hub.addTransport(&relay, TestTransport.send);
+    _ = hub.setWatched(&relay, false);
+
+    // Joining with no current layout to show: one is owed.
+    hub.addTransport(&phone, TestTransport.send);
+    try std.testing.expect(hub.layoutOwed());
+    hub.sendLayout(test_layout);
+    hub.sendOutput("0000000000000001", "hi");
+    try std.testing.expectEqual(@as(usize, 2), phone.received.items.len);
+    try std.testing.expectEqual(@as(usize, 0), relay.received.items.len);
+
+    // The relay comes back to an unchanged layout, which only it needs.
+    _ = hub.setWatched(&relay, true);
+    hub.sendLayout(test_layout);
+    try std.testing.expectEqual(@as(usize, 2), phone.received.items.len);
+    try std.testing.expectEqual(@as(usize, 1), relay.received.items.len);
+    try std.testing.expectEqualStrings(test_layout_resync, relay.received.items[0]);
+}
+
+var test_wakes: usize = 0;
+
+fn testWake() void {
+    test_wakes += 1;
+}
+
+test "the main loop is woken when a layout is owed, and only then" {
+    const allocator = std.testing.allocator;
+    var hub = Hub.init(allocator);
+    defer hub.deinit();
+    hub.onLayoutOwed(testWake);
+    hub.sendLayout(test_layout);
+    test_wakes = 0;
+
+    var relay = TestTransport{ .allocator = allocator };
+    defer relay.deinit();
+    hub.addTransport(&relay, TestTransport.send);
+    _ = hub.setWatched(&relay, false);
+    try std.testing.expectEqual(@as(usize, 0), test_wakes);
+    _ = hub.setWatched(&relay, true);
+    try std.testing.expectEqual(@as(usize, 1), test_wakes);
+}
+
+test "parse the viewers message" {
+    try std.testing.expectEqual(@as(?bool, true), parseViewersMessage("{\"type\":\"viewers\",\"watching\":true}"));
+    try std.testing.expectEqual(@as(?bool, false), parseViewersMessage("{\"type\":\"viewers\",\"watching\":false}"));
+    try std.testing.expectEqual(@as(?bool, null), parseViewersMessage("{\"type\":\"viewers\"}"));
+    try std.testing.expectEqual(@as(?bool, null), parseViewersMessage("{\"type\":\"input-bytes\",\"watching\":true}"));
 }
 
 test "hub routes input-bytes to the registered surface sink" {

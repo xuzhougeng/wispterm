@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { WorkerRelaySession } from "../../src/worker_session";
 import { defineCtlScenarios, type FakeEnd } from "./ctl_scenarios";
+import { defineViewerScenarios } from "./viewer_scenarios";
 
 /** The server half of a Cloudflare `WebSocketPair` as far as the relay uses one. */
 class FakeWorkerSocket implements FakeEnd {
@@ -64,6 +65,7 @@ function harness() {
 }
 
 defineCtlScenarios("Worker relay", harness);
+defineViewerScenarios("Worker relay", harness);
 
 // The browser and WispTerm roles moved out of worker.ts unchanged; these pin
 // the behaviour the Node relay already has tests for.

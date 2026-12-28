@@ -5,6 +5,7 @@
 // with fake sockets. `worker.ts` owns the HTTP side (login, WebSocketPair).
 
 import { CtlRelay, type ControllerAdmission } from "./server/ctl_relay";
+import { ViewerNotice } from "./server/viewers";
 
 export type RelayMessage = {
   type?: string;
@@ -36,6 +37,8 @@ export class WorkerRelaySession {
     },
   });
 
+  private readonly viewers = new ViewerNotice((payload) => sendText(this.wispterm, payload));
+
   attachWispTerm(socket: WebSocket): void {
     if (this.wispterm) {
       // A replacement may be a restarted app that has forgotten every control
@@ -46,6 +49,7 @@ export class WorkerRelaySession {
     this.wispterm = socket;
     this.broadcast({ type: "notice", message: "WispTerm connected" });
     this.broadcastPeerStatus();
+    this.viewers.hostAttached(this.browsers.size > 0);
 
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
@@ -90,6 +94,7 @@ export class WorkerRelaySession {
     if (this.lastLayout) socket.send(JSON.stringify(this.lastLayout));
     if (this.wispterm) socket.send(JSON.stringify({ type: "notice", message: "WispTerm connected" }));
     this.sendPeerStatus(socket);
+    this.updateViewers();
 
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
@@ -119,8 +124,17 @@ export class WorkerRelaySession {
     });
 
     socket.addEventListener("close", () => {
-      this.browsers.delete(socket);
+      this.removeBrowser(socket);
     });
+  }
+
+  private removeBrowser(socket: WebSocket): void {
+    this.browsers.delete(socket);
+    this.updateViewers();
+  }
+
+  private updateViewers(): void {
+    this.viewers.update(this.browsers.size > 0);
   }
 
   /** Whether another controller connection fits; checked before the WebSocket is created. */
@@ -149,7 +163,7 @@ export class WorkerRelaySession {
       try {
         browser.send(data);
       } catch {
-        this.browsers.delete(browser);
+        this.removeBrowser(browser);
       }
     }
   }

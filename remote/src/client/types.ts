@@ -42,6 +42,7 @@ export type RelayMessage = {
   wisptermConnected?: unknown;
   activeTab?: unknown;
   tabs?: unknown;
+  resync?: unknown;
 };
 
 export type SurfaceView = {

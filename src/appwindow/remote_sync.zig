@@ -46,13 +46,18 @@ pub const RemoteAiAgentOpenRequest = struct {
 const LAYOUT_INTERVAL_MS: i64 = 250;
 
 /// Send the layout, at most once per `LAYOUT_INTERVAL_MS`. A call inside the
-/// interval is not lost: `flushLayout` sends the latest state afterwards.
+/// interval is not lost: `flushLayout` sends the latest state afterwards. While
+/// nobody watches, none is built: it holds the text of every terminal.
 pub fn syncLayout(host: Host, allocator: std.mem.Allocator) void {
     syncLayoutAt(host, allocator, app_io.milliTimestamp());
 }
 
 fn syncLayoutAt(host: Host, allocator: std.mem.Allocator, now_ms: i64) void {
     const hub = host.hub orelse return;
+    if (!hub.wantsLayout()) {
+        host.state.remote.layout_pending = true;
+        return;
+    }
     if (!host.state.remote.shouldSendLayout(now_ms, LAYOUT_INTERVAL_MS)) return;
 
     for (tab.g_tabs[0..tab.g_tab_count]) |maybe_tab| {
@@ -67,20 +72,20 @@ fn syncLayoutAt(host: Host, allocator: std.mem.Allocator, now_ms: i64) void {
 }
 
 /// Main loop, in every iteration that draws no frame: send the layout when one
-/// is owed, because `syncLayout` came too soon or an AI Chat session changed in
-/// a tab that is not on screen. Returns the milliseconds until an owed layout
+/// is owed, because `syncLayout` came too soon, an AI Chat session changed in a
+/// tab that is not on screen, or somebody started watching. Returns the milliseconds until an owed layout
 /// may go out, to bound the idle wait; null when nothing is owed.
 ///
-/// Does nothing without a transport. The debt is kept, so a client that
-/// connects later gets the current state.
+/// Does nothing while nobody watches. The debt is kept, so whoever comes later
+/// gets the current state.
 pub fn flushLayout(host: Host, allocator: std.mem.Allocator) ?i64 {
     return flushLayoutAt(host, allocator, app_io.milliTimestamp());
 }
 
 fn flushLayoutAt(host: Host, allocator: std.mem.Allocator, now_ms: i64) ?i64 {
     const hub = host.hub orelse return null;
-    if (!host.state.remote.layout_pending and !anyChatLayoutDirty()) return null;
-    if (hub.transportCount() == 0) return null;
+    if (!host.state.remote.layout_pending and !anyChatLayoutDirty() and !hub.layoutOwed()) return null;
+    if (hub.transportCount() == 0 or !hub.wantsLayout()) return null;
 
     const wait_ms = host.state.remote.layoutWaitMs(now_ms, LAYOUT_INTERVAL_MS);
     if (wait_ms > 0) return wait_ms;
@@ -641,6 +646,48 @@ test "remote sync: without a transport a change waits for the next client" {
     try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 2_000));
     try std.testing.expectEqual(@as(usize, 1), recorder.count);
     try std.testing.expect(recorder.contains("Approval needed"));
+}
+
+test "remote sync: nothing is built while nobody watches, and a viewer gets a layout without a frame" {
+    const allocator = std.testing.allocator;
+    resetTestTabs();
+    defer resetTestTabs();
+    var state = appwindow_state.State{};
+    var hub = remote.Hub.init(allocator);
+    defer hub.deinit();
+    var recorder = LayoutRecorder{};
+    hub.addTransport(&recorder, LayoutRecorder.send);
+
+    var session = ai_chat.Session{ .allocator = allocator };
+    var tab_state = testChatTab(&session);
+    tab.g_tabs[0] = &tab_state;
+    tab.g_tab_count = 1;
+    var host = testHost(&state, allocator);
+    host.hub = &hub;
+    syncLayoutAt(host, allocator, 1_000);
+    try std.testing.expectEqual(@as(usize, 1), recorder.count);
+
+    _ = hub.setWatched(&recorder, false);
+    testSetStatus(&session, "Running tools...");
+    syncLayoutAt(host, allocator, 5_000);
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 6_000));
+    try std.testing.expectEqual(@as(usize, 1), recorder.count);
+    try std.testing.expectEqual(@as(i64, 1_000), state.remote.layout_last_ms);
+
+    // Somebody opens the web console, and nothing on screen changes.
+    _ = hub.setWatched(&recorder, true);
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 7_000));
+    try std.testing.expectEqual(@as(usize, 2), recorder.count);
+    try std.testing.expect(recorder.contains("\"resync\":true"));
+    try std.testing.expect(recorder.contains("Running tools..."));
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 8_000));
+    try std.testing.expectEqual(@as(usize, 2), recorder.count);
+
+    // Again, with nothing at all changed in between.
+    _ = hub.setWatched(&recorder, false);
+    _ = hub.setWatched(&recorder, true);
+    try std.testing.expectEqual(@as(?i64, null), flushLayoutAt(host, allocator, 9_000));
+    try std.testing.expectEqual(@as(usize, 3), recorder.count);
 }
 
 fn testOpenCopilot(tab_state: *tab.TabState) ?*ai_chat.Session {

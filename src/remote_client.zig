@@ -201,9 +201,23 @@ pub const Client = struct {
         self.hub.ctlLinkDown();
     }
 
-    fn replayLastLayout(self: *Client) void {
+    /// A new relay connection. Somebody watches until the relay says
+    /// otherwise, which a relay of an older version never does.
+    fn beginStream(self: *Client) void {
+        if (self.hub.setWatched(self, true)) return;
         const layout = self.hub.lastLayoutAlloc(self.allocator) orelse return;
         self.enqueueOwnedMessage(layout);
+    }
+
+    /// The relay says whether anyone is looking.
+    fn setWatched(self: *Client, watched: bool) void {
+        _ = self.hub.setWatched(self, watched);
+        if (watched) return;
+        // The hub adds nothing to the lane any more; what waits there would
+        // only be thrown away by the relay.
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.queue.clearStream(self.allocator);
     }
 
     fn popMessage(self: *Client) ?[]u8 {
@@ -252,6 +266,8 @@ fn threadMain(client: *Client) void {
         // Before the receive thread exists: the answer to the first control
         // frame it delivers must find the link up.
         client.link_up.store(true, .release);
+        // Likewise: the relay may say at once that nobody is watching.
+        client.beginStream();
         const receive_thread = if (handles.websocket) |websocket|
             std.Thread.spawn(.{}, receiveThreadMain, .{ client, websocket, &connection_alive }) catch null
         else
@@ -259,7 +275,6 @@ fn threadMain(client: *Client) void {
 
         client.state.store(.connected, .release);
         std.debug.print("Remote client connected\n", .{});
-        client.replayLastLayout();
 
         var next_heartbeat_ms = app_io.milliTimestamp() + HEARTBEAT_INTERVAL_MS;
         while (!client.stop_requested.load(.acquire) and connection_alive.load(.acquire)) {
@@ -337,6 +352,11 @@ fn receiveThreadMain(client: *Client, websocket: remote_transport.WebSocketHandl
                 continue;
             }
             if (remote_hub.isJsonMessageType(message, "pong")) continue;
+
+            if (remote_hub.parseViewersMessage(message)) |watched| {
+                client.setWatched(watched);
+                continue;
+            }
 
             if (client.hub.routeCtlMessage(message)) continue;
             client.hub.handleIncomingMessage(message);

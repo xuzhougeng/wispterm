@@ -70,6 +70,12 @@ pub const SendQueue = struct {
         freeAll(&self.ctl, allocator);
     }
 
+    /// Forget what is queued of the live view. Called when nobody is watching
+    /// any more; whoever comes next starts from a new layout.
+    pub fn clearStream(self: *SendQueue, allocator: std.mem.Allocator) void {
+        freeAll(&self.stream, allocator);
+    }
+
     fn freeAll(list: *std.ArrayListUnmanaged([]u8), allocator: std.mem.Allocator) void {
         for (list.items) |message| allocator.free(message);
         list.clearRetainingCapacity();
@@ -135,6 +141,18 @@ test "a full ctl lane refuses the new frame and keeps the ones already queued" {
     try t.expect(!queue.pushCtl(t.allocator, refused));
     try t.expectEqual(ctl_limit, queue.ctl.items.len);
     try expectPop(&queue, "ctl-0");
+}
+
+test "clearStream forgets the live view and leaves the ctl lane alone" {
+    var queue: SendQueue = .{};
+    defer queue.deinit(t.allocator);
+
+    queue.pushStream(t.allocator, msg("out-1"));
+    try t.expect(queue.pushCtl(t.allocator, msg("ctl-1")));
+    queue.clearStream(t.allocator);
+
+    try expectPop(&queue, "ctl-1");
+    try t.expect(queue.isEmpty());
 }
 
 test "clearCtl forgets pending ctl frames and leaves the stream lane alone" {
