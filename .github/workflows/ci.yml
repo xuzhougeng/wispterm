@@ -93,7 +93,7 @@ jobs:
               - 'src/ctl/wispterm/SKILL.md'
               - '.github/workflows/ci.yml'
             app:
-              - '!{docs/**,wiki/**,release-notes/**,plans/**,tutorials/**,remote/**,.github/**,tests/macos_e2e/**,**/*.md,*.md,src/wisptermctl.zig,src/ctl/client.zig,src/ctl/session_hook.zig,src/ctl/setup.zig,src/ctl/setup_args.zig,src/ctl/setup_cli.zig,src/ctl/skill.zig,src/ctl/version.zig,src/platform/clipboard_command.zig}'
+              - '!{docs/**,wiki/**,release-notes/**,plans/**,tutorials/**,remote/**,.github/**,tests/macos_e2e/**,**/*.md,*.md,src/wisptermctl.zig,src/ctl/client.zig,src/ctl/session_hook.zig,src/ctl/setup.zig,src/ctl/setup_args.zig,src/ctl/setup_cli.zig,src/ctl/skill.zig,src/ctl/version.zig,src/ctl/wait_retry.zig,src/platform/clipboard_command.zig}'
               - 'docs/{faq,configuration,ai-agent,file-explorer,media,tabs-panels}.md'
               - 'release-notes/v*.md'
               - 'tests/eval/**'

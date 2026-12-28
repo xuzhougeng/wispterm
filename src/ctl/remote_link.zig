@@ -219,6 +219,11 @@ pub const Status = struct {
     access: protocol.Access = .read,
     device_buf: [peers_mod.max_name_len]u8 = undefined,
     device_len: u8 = 0,
+    /// There has been a session: the device was reached.
+    reached: bool = false,
+    /// The run of WispTerm the last session was with; null when it did not say
+    /// (1.52 and earlier). Kept when the session ends.
+    instance: ?protocol.Instance = null,
     /// Why the last request failed; null after one that was answered.
     last_failure: ?Failure = null,
 
@@ -256,6 +261,8 @@ pub const Link = struct {
     last_used_ms: i64 = 0,
     last_sent_ms: i64 = 0,
     last_failure: ?Failure = null,
+    reached: bool = false,
+    instance: ?protocol.Instance = null,
 
     /// What `status` returns, so that it never waits behind a handshake.
     shown_mutex: app_io.Mutex = .{},
@@ -269,6 +276,7 @@ pub const Link = struct {
         access: protocol.Access,
         device_buf: [peers_mod.max_name_len]u8 = undefined,
         device_len: u8 = 0,
+        instance: ?protocol.Instance = null,
     };
 
     /// One request on its way: sent, its answer not yet complete. It lives in
@@ -307,7 +315,7 @@ pub const Link = struct {
 
     /// With the lock held.
     fn show(self: *Link) void {
-        var out: Status = .{ .last_failure = self.last_failure };
+        var out: Status = .{ .last_failure = self.last_failure, .reached = self.reached, .instance = self.instance };
         if (self.session) |*session| {
             out.connected = true;
             out.access = session.access;
@@ -740,6 +748,8 @@ pub const Link = struct {
                         var session: Session = .{ .key = session_key, .access = .read };
                         if (!parseGrant(self.allocator, grant, &session)) return .bad_response;
                         self.session = session;
+                        self.reached = true;
+                        self.instance = session.instance;
                         return null;
                     },
                     // Only an error about the handshake itself (no `seq`); one
@@ -813,7 +823,8 @@ fn parseIncoming(allocator: std.mem.Allocator, message: []const u8) Incoming {
     return .{ .host_status = connected.bool };
 }
 
-/// The opened `ctl-open-ack`: `{"device":"…","access":"read|write"}`.
+/// The opened `ctl-open-ack`:
+/// `{"device":"…","access":"read|write","instance":"…"}`.
 fn parseGrant(allocator: std.mem.Allocator, grant: []const u8, session: *Link.Session) bool {
     var parsed = std.json.parseFromSlice(std.json.Value, allocator, grant, .{}) catch return false;
     defer parsed.deinit();
@@ -831,6 +842,10 @@ fn parseGrant(allocator: std.mem.Allocator, grant: []const u8, session: *Link.Se
             @memcpy(session.device_buf[0..len], device.string[0..len]);
             session.device_len = @intCast(len);
         }
+    }
+    if (obj.get("instance")) |instance| {
+        if (instance == .string and protocol.validHexId(instance.string, @typeInfo(protocol.Instance).array.len))
+            session.instance = instance.string[0..@typeInfo(protocol.Instance).array.len].*;
     }
     return true;
 }
@@ -1054,7 +1069,8 @@ pub const Manager = struct {
         return try out.toOwnedSlice(allocator);
     }
 
-    fn statusOf(self: *Manager, name: []const u8) Status {
+    /// As of the last request to the paired device `name`.
+    pub fn statusOf(self: *Manager, name: []const u8) Status {
         self.mutex.lock();
         defer self.mutex.unlock();
         const entry = self.findLocked(name) orelse return .{};
@@ -1941,6 +1957,49 @@ test "a device that restarted is asked for a new session before the next request
     try t.expectEqualStrings("once\n", net.control.sent.items);
     try t.expectEqual(@as(usize, 2), net.opens);
     try t.expectEqual(@as(usize, 1), net.connects);
+}
+
+test "the device names its run in the handshake; after a restart it is another" {
+    var net: FakeNet = .{};
+    net.start(.write);
+    defer net.deinit();
+    net.host.instance = "0123456789abcdef".*;
+    var rig = LinkRig.init(&net);
+    defer rig.deinit();
+
+    net.host_online = false;
+    _ = try rig.fail(&laptop_target, .{ .cmd = .panes });
+    try t.expect(!rig.link.status().reached);
+    net.host_online = true;
+
+    t.allocator.free(try rig.ok(&laptop_target, .{ .cmd = .panes }));
+    try t.expect(rig.link.status().reached);
+    try t.expectEqualStrings("0123456789abcdef", &rig.link.status().instance.?);
+
+    // Contact lost and made again, with the same run.
+    rig.link.reset();
+    try t.expectEqualStrings("0123456789abcdef", &rig.link.status().instance.?);
+    t.allocator.free(try rig.ok(&laptop_target, .{ .cmd = .panes }));
+    try t.expectEqualStrings("0123456789abcdef", &rig.link.status().instance.?);
+
+    net.host.instance = "fedcba9876543210".*;
+    net.restartHost();
+    t.allocator.free(try rig.ok(&laptop_target, .{ .cmd = .panes }));
+    try t.expectEqualStrings("fedcba9876543210", &rig.link.status().instance.?);
+
+    // An older WispTerm in its place does not say.
+    net.host.instance = null;
+    net.restartHost();
+    t.allocator.free(try rig.ok(&laptop_target, .{ .cmd = .panes }));
+    try t.expectEqual(@as(?protocol.Instance, null), rig.link.status().instance);
+}
+
+test "a run's name that is not one is ignored, not refused" {
+    var session: Link.Session = .{ .key = laptop_key, .access = .read };
+    try t.expect(parseGrant(t.allocator, "{\"device\":\"ws\",\"access\":\"write\",\"instance\":\"short\"}", &session));
+    try t.expect(parseGrant(t.allocator, "{\"device\":\"ws\",\"access\":\"write\",\"instance\":7}", &session));
+    try t.expectEqual(@as(?protocol.Instance, null), session.instance);
+    try t.expectEqual(protocol.Access.write, session.access);
 }
 
 test "a session the device ended on its own fails one request, which is not sent twice" {
