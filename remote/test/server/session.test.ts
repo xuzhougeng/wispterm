@@ -108,8 +108,7 @@ test("RemoteSession sends utf8 input bytes to connected WispTerm socket", () => 
   session.attachWispTerm(wispterm as never);
 
   assert.equal(session.sendInput("surface1", "pwd\r"), true);
-  assert.equal(wispterm.sent.length, 1);
-  assert.deepEqual(JSON.parse(wispterm.sent[0]), {
+  assert.deepEqual(JSON.parse(wispterm.sent.at(-1) ?? "{}"), {
     type: "input-bytes",
     surfaceId: "surface1",
     encoding: "hex",
@@ -299,4 +298,20 @@ test("RemoteSession resolves pending AI Agent open requests offline when WispTer
   session.attachWispTerm(nextWispTerm as never);
 
   assert.equal(await pending, "offline");
+});
+
+test("RemoteSession: whoever waits for layouts on the relay keeps them coming", () => {
+  const session = new RemoteSession("alpha");
+  const wispterm = new FakeSocket();
+  session.attachWispTerm(wispterm as never);
+  const watching = () => (JSON.parse(wispterm.sent.at(-1) ?? "{}") as { watching?: boolean }).watching;
+  assert.equal(watching(), false);
+
+  const unsubscribe = session.onLayout(() => {});
+  assert.equal(watching(), true);
+  session.setBridgeWatching(true);
+  unsubscribe();
+  assert.equal(watching(), true, "the WeChat bridge still reads them");
+  session.setBridgeWatching(false);
+  assert.equal(watching(), false);
 });

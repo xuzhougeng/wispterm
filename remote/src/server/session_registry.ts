@@ -13,12 +13,16 @@ export const DEFAULT_MAX_SESSIONS = 1000;
 export const SESSION_IDLE_MS = 10 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 60 * 1000;
 
+/** Whether the WeChat bridge runs, and the session it is set to ("" for none yet). */
+export type BridgeTarget = { enabled: boolean; target: string };
+
 type Entry = { session: RemoteSession; idleSince: number | null };
 
 export class SessionRegistry {
   private readonly entries = new Map<string, Entry>();
   private readonly maxSessions: number;
   private readonly now: () => number;
+  private bridge: BridgeTarget = { enabled: false, target: "" };
 
   constructor(maxSessions: number = DEFAULT_MAX_SESSIONS, now: () => number = Date.now) {
     this.maxSessions = maxSessions;
@@ -34,6 +38,7 @@ export class SessionRegistry {
     }
     if (this.entries.size >= this.maxSessions && !this.dropLongestIdle()) return null;
     const session = new RemoteSession(key);
+    session.setBridgeWatching(this.bridgeWatches(key));
     this.entries.set(key, { session, idleSince: null });
     return session;
   }
@@ -49,6 +54,17 @@ export class SessionRegistry {
     return [...this.entries]
       .filter(([, { session }]) => session.isWispTermConnected())
       .map(([key, { session }]) => ({ key, session }));
+  }
+
+  /** Keep layouts coming for the session the WeChat bridge may be asked about. */
+  setBridge(bridge: BridgeTarget): void {
+    this.bridge = bridge;
+    for (const [key, { session }] of this.entries) session.setBridgeWatching(this.bridgeWatches(key));
+  }
+
+  private bridgeWatches(key: string): boolean {
+    // Without a target the bridge takes whichever session is the only one.
+    return this.bridge.enabled && (this.bridge.target === "" || this.bridge.target === key);
   }
 
   /** Forget the sessions that have been idle for `SESSION_IDLE_MS`. */

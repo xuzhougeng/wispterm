@@ -82,3 +82,26 @@ test("session registry: RELAY_MAX_SESSIONS", () => {
   assert.equal(parseMaxSessions("20"), 20);
   for (const bad of ["0", "-1", "1.5", "many", "1e3"]) assert.equal(parseMaxSessions(bad), null, bad);
 });
+
+test("session registry: the WeChat bridge watches its target, also one that comes later", () => {
+  const registry = new SessionRegistry();
+  const notices = (key: string): boolean[] => {
+    const heard: boolean[] = [];
+    const host = socket();
+    host.send = ((payload: string) => {
+      const message = JSON.parse(payload) as { type?: string; watching?: boolean };
+      if (message.type === "viewers") heard.push(message.watching === true);
+    }) as never;
+    registry.acquire(key)!.attachWispTerm(host);
+    return heard;
+  };
+
+  const a = notices("a");
+  registry.setBridge({ enabled: true, target: "" });
+  assert.deepEqual(a, [false, true], "no target yet: it may be any of them");
+  registry.setBridge({ enabled: true, target: "b" });
+  assert.deepEqual(a, [false, true, false]);
+  assert.deepEqual(notices("b"), [], "streams from the start");
+  registry.setBridge({ enabled: false, target: "b" });
+  assert.deepEqual(notices("b"), [false]);
+});

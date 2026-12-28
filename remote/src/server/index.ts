@@ -56,6 +56,8 @@ const weixinStore = new WeixinBindingStore(DATA_DIR);
 const weixinPoller = new WeixinPoller(
   weixinStore,
   () => sessions.connected(),
+  console,
+  { onBridge: (bridge) => sessions.setBridge(bridge) },
 );
 
 weixinPoller.start();

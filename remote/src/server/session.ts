@@ -1,6 +1,7 @@
 import type { WebSocket } from "ws";
 
 import { CtlRelay, type ControllerAdmission } from "./ctl_relay.js";
+import { ViewerNotice } from "./viewers.js";
 
 export type RelayMessage = {
   type?: string;
@@ -61,8 +62,25 @@ export class RemoteSession {
     },
   });
 
+  private readonly viewers = new ViewerNotice((payload) => sendText(this.wispterm, payload));
+  private bridgeWatching = false;
+
   constructor(key: string) {
     this.key = key;
+  }
+
+  /** The WeChat bridge reads AI replies out of this session's layouts. */
+  setBridgeWatching(watching: boolean): void {
+    this.bridgeWatching = watching;
+    this.updateViewers();
+  }
+
+  private isWatched(): boolean {
+    return this.browsers.size > 0 || this.bridgeWatching || this.layoutListeners.size > 0;
+  }
+
+  private updateViewers(): void {
+    this.viewers.update(this.isWatched());
   }
 
   isWispTermConnected(): boolean {
@@ -93,8 +111,10 @@ export class RemoteSession {
 
   onLayout(listener: () => void): () => void {
     this.layoutListeners.add(listener);
+    this.updateViewers();
     return () => {
       this.layoutListeners.delete(listener);
+      this.updateViewers();
     };
   }
 
@@ -227,6 +247,7 @@ export class RemoteSession {
     trackHeartbeat(socket);
     this.broadcast({ type: "notice", message: "WispTerm connected" });
     this.broadcastPeerStatus();
+    this.viewers.hostAttached(this.isWatched());
 
     socket.on("error", (err) => {
       if (this.wispterm !== socket) return;
@@ -287,10 +308,11 @@ export class RemoteSession {
     if (this.lastLayout) safeSend(socket, this.lastLayout);
     if (this.isWispTermConnected()) safeSend(socket, { type: "notice", message: "WispTerm connected" });
     this.sendPeerStatus(socket);
+    this.updateViewers();
 
     socket.on("error", (err) => {
       console.warn(`[remote] browser websocket error: ${socketErrorMessage(err)}`);
-      this.browsers.delete(socket);
+      this.removeBrowser(socket);
       terminateSocket(socket);
     });
 
@@ -319,8 +341,13 @@ export class RemoteSession {
     });
 
     socket.on("close", () => {
-      this.browsers.delete(socket);
+      this.removeBrowser(socket);
     });
+  }
+
+  private removeBrowser(socket: WebSocket): void {
+    this.browsers.delete(socket);
+    this.updateViewers();
   }
 
   /** Whether another `/ws/controller` connection fits; checked before the upgrade. */
@@ -353,7 +380,7 @@ export class RemoteSession {
       try {
         browser.send(payload);
       } catch {
-        this.browsers.delete(browser);
+        this.removeBrowser(browser);
       }
     }
   }

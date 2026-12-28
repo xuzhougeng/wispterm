@@ -113,6 +113,47 @@ test("WeixinPoller disables settings when the iLink session expires", async () =
   assert.equal(savedSettings?.enabled, false);
 });
 
+test("WeixinPoller says which session it reads, and that it stopped when the login expires", async () => {
+  const seen: unknown[] = [];
+  let expired = false;
+  let enabled = true;
+  const poller = new WeixinPoller(
+    fakeStore({ loadSettings: async () => ({ enabled, target_session: " alpha ", reply_timeout_ms: 10000 }) }),
+    () => [{ key: "beta", session: { isWispTermConnected: () => true } }] as never,
+    { warn: () => {} },
+    {
+      createClient: () => ({
+        getUpdates: async () => expired
+          ? { ret: 0, errcode: WEIXIN_SESSION_EXPIRED_ERRCODE }
+          : {
+            ret: 0,
+            msgs: [{
+              from_user_id: "user@im.wechat",
+              to_user_id: "bot@im.bot",
+              item_list: [{ type: 1, text_item: { text: "/use 1" } }],
+            }],
+          },
+        sendTextMessage: async () => {},
+      }),
+      scheduler: fakeScheduler(),
+      onBridge: (bridge) => seen.push(bridge),
+    },
+  );
+
+  await poller.runOnceForTest();
+  assert.deepEqual(seen, [{ enabled: true, target: "alpha" }, { enabled: true, target: "beta" }]);
+
+  seen.length = 0;
+  expired = true;
+  await poller.runOnceForTest();
+  assert.deepEqual(seen, [{ enabled: true, target: "alpha" }, { enabled: false, target: "" }]);
+
+  seen.length = 0;
+  enabled = false;
+  await poller.runOnceForTest();
+  assert.deepEqual(seen, [{ enabled: false, target: "alpha" }]);
+});
+
 test("WeixinPoller discards updates after stop during an in-flight poll", async () => {
   const events: string[] = [];
   let releaseUpdates!: () => void;

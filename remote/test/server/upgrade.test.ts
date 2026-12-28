@@ -58,11 +58,11 @@ class Client {
     this.socket.send(JSON.stringify(message));
   }
 
-  /** The next message, skipping the `notice` lines the relay sends browsers. */
+  /** The next message, skipping `notice` (to browsers) and `viewers` (to WispTerm). */
   async next(): Promise<Record<string, unknown>> {
     for (;;) {
       const message = this.queue.shift() ?? (await this.wait());
-      if (message.type !== "notice") return message;
+      if (message.type !== "notice" && message.type !== "viewers") return message;
     }
   }
 

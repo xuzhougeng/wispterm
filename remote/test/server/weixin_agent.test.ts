@@ -11,7 +11,8 @@ class FakeSocket {
   private listeners = new Map<string, Array<(raw?: unknown) => void>>();
 
   send(payload: string): void {
-    sent.push(JSON.parse(payload));
+    const message = JSON.parse(payload) as { type?: string };
+    if (message.type !== "viewers") sent.push(message as never);
   }
 
   on(event: string, fn: (raw?: unknown) => void): void {

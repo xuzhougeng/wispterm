@@ -33,6 +33,8 @@ export type WeixinPollerOptions = {
   createClient?: (binding: WeixinBindingRecord) => WeixinPollerClient;
   scheduler?: WeixinPollerScheduler;
   aiReplyCheckpointsMs?: number[];
+  /** Told on every poll, and when `/use` picks a session: see `SessionRegistry.setBridge`. */
+  onBridge?: (bridge: { enabled: boolean; target: string }) => void;
 };
 
 const DEFAULT_AI_REPLY_CHECKPOINTS_MS = [10000, 30000, 60000, 120000];
@@ -109,6 +111,7 @@ export class WeixinPoller {
   private readonly createClient: (binding: WeixinBindingRecord) => WeixinPollerClient;
   private readonly scheduler: WeixinPollerScheduler;
   private readonly aiReplyCheckpointsMs: number[];
+  private readonly onBridge: (bridge: { enabled: boolean; target: string }) => void;
 
   constructor(
     private readonly store: WeixinBindingStore,
@@ -118,6 +121,7 @@ export class WeixinPoller {
   ) {
     this.createClient = options.createClient ?? ((binding) => new WeixinClient({ baseUrl: binding.base_url, token: binding.token }));
     this.aiReplyCheckpointsMs = options.aiReplyCheckpointsMs ?? DEFAULT_AI_REPLY_CHECKPOINTS_MS;
+    this.onBridge = options.onBridge ?? (() => {});
     this.scheduler = options.scheduler ?? {
       setTimeout: (callback, ms) => setTimeout(callback, ms),
       clearTimeout: (timer) => clearTimeout(timer as NodeJS.Timeout),
@@ -171,7 +175,9 @@ export class WeixinPoller {
       if (this.isStale(generation)) return;
       const binding = await this.store.loadBinding();
       if (this.isStale(generation)) return;
-      if (!settings.enabled || !binding?.token) return this.schedule(5000);
+      const enabled = settings.enabled && Boolean(binding?.token);
+      this.onBridge({ enabled, target: settings.target_session.trim() });
+      if (!enabled || !binding) return this.schedule(5000);
 
       const client = this.createClient(binding);
       const buf = await this.store.loadSyncBuf();
@@ -182,6 +188,7 @@ export class WeixinPoller {
       if (updates.errcode === WEIXIN_SESSION_EXPIRED_ERRCODE) {
         await this.store.saveSettings({ ...settings, enabled: false }, shouldContinue);
         if (this.isStale(generation)) return;
+        this.onBridge({ enabled: false, target: "" });
         this.logger.warn("weixin session expired; bridge disabled");
         return this.schedule(30000);
       }
@@ -199,6 +206,7 @@ export class WeixinPoller {
             const currentSettings = await this.store.loadSettings();
             if (!shouldContinue()) return;
             await this.store.saveSettings({ ...currentSettings, target_session: key }, shouldContinue);
+            if (shouldContinue()) this.onBridge({ enabled: true, target: key });
           },
         }),
         sendText: (to, text, contextToken) => client.sendTextMessage(to, text, contextToken),

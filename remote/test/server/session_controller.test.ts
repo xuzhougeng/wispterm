@@ -1,5 +1,6 @@
 import { RemoteSession } from "../../src/server/session";
 import { defineCtlScenarios, type FakeEnd } from "./ctl_scenarios";
+import { defineViewerScenarios } from "./viewer_scenarios";
 
 /** A `ws` socket as far as `RemoteSession` uses one. */
 class FakeWsSocket implements FakeEnd {
@@ -35,7 +36,7 @@ class FakeWsSocket implements FakeEnd {
   }
 }
 
-defineCtlScenarios("Node relay", () => {
+function harness() {
   const session = new RemoteSession("ctl-test");
   return {
     host() {
@@ -53,6 +54,9 @@ defineCtlScenarios("Node relay", () => {
       session.attachController(socket as never, device);
       return socket;
     },
-    admit: (device) => session.admitController(device),
+    admit: (device?: string | null) => session.admitController(device),
   };
-});
+}
+
+defineCtlScenarios("Node relay", harness);
+defineViewerScenarios("Node relay", harness);
