@@ -27,6 +27,7 @@
 const std = @import("std");
 const app_io = @import("../runtime.zig");
 const protocol = @import("protocol.zig");
+const activity = @import("activity.zig");
 const control_mod = @import("control.zig");
 const dispatch = @import("dispatch.zig");
 const peers_mod = @import("peers.zig");
@@ -190,6 +191,9 @@ pub const Core = struct {
     audit: ?Audit = null,
     /// This device's name, sent to a controller in the handshake. Borrowed.
     device_name: []const u8,
+    /// Sent along with it, so that a controller that lost contact can tell
+    /// this WispTerm from one started since.
+    instance: ?protocol.Instance = null,
     mode: Mode = .off,
 
     sessions: [max_sessions]?Session = @splat(null),
@@ -436,7 +440,10 @@ pub const Core = struct {
         const a = self.allocator;
         const device = std.json.Stringify.valueAlloc(a, std.json.Value{ .string = self.device_name }, .{}) catch return false;
         defer a.free(device);
-        const plain = a.print("{{\"device\":{s},\"access\":\"{s}\"}}", .{ device, granted.label() }) catch return false;
+        const plain = (if (self.instance) |*instance|
+            a.print("{{\"device\":{s},\"access\":\"{s}\",\"instance\":\"{s}\"}}", .{ device, granted.label(), instance })
+        else
+            a.print("{{\"device\":{s},\"access\":\"{s}\"}}", .{ device, granted.label() })) catch return false;
         defer a.free(plain);
         const sealed = remote_crypto.seal(a, session_key, remote_crypto.Aad.ack().slice(), plain) catch return false;
         defer a.free(sealed);
@@ -888,6 +895,7 @@ pub const Host = struct {
                 .lookup = options.lookup orelse .{ .ctx = self, .find_fn = fileLookup },
                 .audit = options.audit orelse .{ .ctx = self, .record_fn = fileAudit },
                 .device_name = device_name,
+                .instance = activity.shared.instance(),
                 .mode = options.mode,
             },
         };
@@ -2869,7 +2877,10 @@ test "Host.setMode reaches the worker: off silences it, on serves again" {
             const session_key = remote_crypto.deriveSessionKey(laptop_key, nc, ack.frame.open_ack.nh);
             const grant = try remote_crypto.open(t.allocator, session_key, remote_crypto.Aad.ack().slice(), ack.frame.open_ack.data);
             defer t.allocator.free(grant);
-            try t.expectEqualStrings("{\"device\":\"ws-a\",\"access\":\"read\"}", grant);
+            // With the name of this run, the same for as long as it lasts.
+            const expected = try t.allocator.print("{{\"device\":\"ws-a\",\"access\":\"read\",\"instance\":\"{s}\"}}", .{&activity.shared.instance()});
+            defer t.allocator.free(expected);
+            try t.expectEqualStrings(expected, grant);
             served = true;
             break;
         }

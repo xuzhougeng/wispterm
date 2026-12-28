@@ -48,8 +48,8 @@ A pairing is one random 32-byte key `K`, stored on both machines.
    which pairing to use.
 2. The host picks a random 16-byte `nh` and derives the session key
    `Ks = HKDF-SHA256(ikm = K, salt = nc ‖ nh, info = "wispterm-ctl-v1")`. Its
-   `ctl-open-ack` carries `nh` and, sealed with `Ks`, its device name and the
-   access it grants.
+   `ctl-open-ack` carries `nh` and, sealed with `Ks`, its device name, the
+   access it grants and `instance`, a random name for this run of WispTerm.
 3. The controller derives the same `Ks`. Opening the sealed part proves that the
    host holds `K`.
 
@@ -68,8 +68,9 @@ Each request line is sealed with XChaCha20-Poly1305 under `Ks` with a random
 - A reply over 96 KiB is sent in parts. A reply may total 4 MiB.
 - Several requests can be in flight on one session. Replies are matched by `seq`
   and may arrive in any order.
-- A request that was sent but not answered is never sent again, so a command
-  cannot run twice.
+- A request that was sent but not answered is never sent again by the link, so a
+  command cannot run twice. `wisptermctl` repeats only the reads of a wait, see
+  [Lost contact](#lost-contact).
 
 | Attempt | Result |
 | --- | --- |
@@ -90,6 +91,20 @@ Polling across the relay several times a second would be slow and costly, so
 condition. The host checks it every 100 ms and answers when it is met or the
 time is up. The client checks the answer itself, so it also works with a host
 that answers at once.
+
+## Lost contact
+
+A wait only reads, so when contact is lost `wisptermctl` opens a new session and
+asks again, pausing 1 second at first and up to 15.
+
+Surface ids start over in every run of WispTerm. The controller therefore
+compares `instance` with the one from before, and ends the wait if it differs. A
+host that sends no `instance` (WispTerm 1.52 and earlier) is asked again only if
+the wait names its pane by label.
+
+A host that does not answer the handshake is asked again every 30 seconds and at
+most four times in a row, which is below the five failures that make it ignore
+everyone.
 
 ## Limits
 

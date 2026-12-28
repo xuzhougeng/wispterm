@@ -110,6 +110,20 @@ pub const Activity = struct {
     next_closed: usize = 0,
     events: [event_capacity]Event = undefined,
     seq: u64 = 0,
+    /// Made up when first asked for.
+    instance_id: ?protocol.Instance = null,
+
+    /// Names this run of WispTerm, whose jobs these are.
+    pub fn instance(self: *Activity) protocol.Instance {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.instance_id == null) {
+            var bytes: [8]u8 = undefined;
+            runtime.randomBytes(&bytes);
+            self.instance_id = std.fmt.bytesToHex(bytes, .lower);
+        }
+        return self.instance_id.?;
+    }
 
     fn byId(self: *Activity, id: []const u8) ?*Job {
         return &(self.liveById(id) orelse return null).job;
@@ -440,4 +454,13 @@ test "resume requires a unique live binding with a consistent start directory" {
     act.restarted(right, first);
     try std.testing.expect(act.resumeBinding(a, right, first) == null);
     try std.testing.expectEqualStrings("/other", saved.cwd);
+}
+
+test "one run has one name, another run another" {
+    var a: Activity = .{};
+    var b: Activity = .{};
+    const name = a.instance();
+    try std.testing.expect(protocol.validHexId(&name, 16));
+    try std.testing.expectEqualStrings(&name, &a.instance());
+    try std.testing.expect(!std.mem.eql(u8, &name, &b.instance()));
 }

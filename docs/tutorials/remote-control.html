@@ -181,7 +181,8 @@ wisptermctl --remote ws panes</code></pre>
           <li>知道怎么改成只读、怎么看记录、怎么删除配对。</li>
         </ul>
         <p><strong>练习：</strong>重新配对一次，这回选只读。试试哪些命令还能用，再对照上面的权限表。</p>
-        <details class="guide-detail"><summary>命令超时或连接断了，它执行了没有？</summary><p>都有可能。超时的退出码是 2，连接中断是 1，WispTerm 不会自动重发。先用 <code>panes</code> 和 <code>get-text</code> 看看工作站上的情况，再决定要不要再来一次。</p></details>
+        <details class="guide-detail"><summary>命令超时或连接断了，它执行了没有？</summary><p>都有可能。<code>run</code>、<code>send-text</code> 这类命令超时的退出码是 2，连接中断是 1，不会自动重发。先用 <code>panes</code> 和 <code>get-text</code> 看看工作站上的情况，再决定要不要再来一次。</p></details>
+        <details class="guide-detail"><summary>笔记本断网或合上了，工作站上的任务还在跑吗？</summary><p>还在。任务跑在工作站的 WispTerm 里，笔记本随时可以回来，用同一个面板名 <code>wait</code> 或 <code>get-text</code>。1.1.0 之后的 <code>wisptermctl</code> 在等待途中断线会自动重连；退出码 6 表示没能连回去，任务可能还在跑。</p></details>
         <details class="guide-detail"><summary>中继能看到我的命令和输出吗？</summary><p>请求和回复用只有这两台电脑持有的密钥加密，中继读不到内容，也伪造不了命令。</p></details>
         <details class="guide-detail"><summary>笔记本是 Windows，工作站是 Linux 或 macOS，能用吗？</summary><p>可以配对，但 <code>run</code> 和 <code>spawn</code> 会按笔记本系统的规则处理引号。参数尽量写简单，复杂的命令先在工作站上存成脚本，再远程运行脚本。</p></details>
         <details class="guide-detail"><summary>笔记本没有开 WispTerm，命令能用吗？</summary><p><code>wisptermctl</code> 1.0.0 起可以，它自己连接中继，只要工作站上的 WispTerm 开着。以前随 WispTerm 一起发布的不行，要通过笔记本上正在运行的 WispTerm 连接。</p></details>

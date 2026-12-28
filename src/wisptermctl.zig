@@ -39,6 +39,7 @@ const skill = @import("ctl/skill.zig");
 const session_hook = @import("ctl/session_hook.zig");
 const remote_link = @import("ctl/remote_link.zig");
 const remote_wire = @import("ctl/remote_wire.zig");
+const wait_retry = @import("ctl/wait_retry.zig");
 const setup_args = @import("ctl/setup_args.zig");
 const setup_cli = @import("ctl/setup_cli.zig");
 const version = @import("ctl/version.zig");
@@ -64,6 +65,9 @@ const EXIT_TIMEOUT: u8 = 2;
 const EXIT_AGENT_BLOCKED: u8 = 3;
 const EXIT_PROMPT_STALLED: u8 = 4;
 const EXIT_AGENT_NOT_READY: u8 = 5;
+/// A wait on a paired device ended because it could not be reached (again).
+/// How what was waited for went is not known.
+const EXIT_CONTACT_LOST: u8 = 6;
 
 /// Where requests go: to the running instance on this machine or, through the
 /// relay, to a paired device.
@@ -74,10 +78,23 @@ const Link = struct {
     /// The paired device, and the connections to such devices.
     remote: []const u8 = "",
     devices: ?*remote_link.Manager = null,
+    /// What makes those connections.
+    dialer: ?*remote_wire.StdDialer = null,
 
     /// How waits are paced: polled here, held by a paired device.
     fn pacing(self: Link) client.WaitPacing {
         return .{ .remote = self.devices != null };
+    }
+
+    /// For a wait on the terminal `target`, a label or a surface id.
+    fn retryFor(target: []const u8) wait_retry.Retry {
+        return .{ .by_label = !protocol.validHexId(target, 16) };
+    }
+
+    /// For a wait on a terminal this command has already asked about.
+    fn retryFollowing(self: Link) wait_retry.Retry {
+        const devices = self.devices orelse return .following(null);
+        return .following(devices.statusOf(self.remote).instance);
     }
 };
 
@@ -146,7 +163,7 @@ pub fn main(context: std.process.Init) !void {
         }
         // Heartbeats, for the pauses between the rounds of a long wait.
         try devices.start();
-        return runAction(allocator, .{ .remote = split.remote, .devices = devices }, action);
+        return runAction(allocator, .{ .remote = split.remote, .devices = devices, .dialer = &dialer }, action);
     }
 
     const found = (try discovery.read(allocator)) orelse {
@@ -186,7 +203,8 @@ fn runAction(allocator: std.mem.Allocator, info: Link, action: client.Action) !v
         .wait_for => |w| try runWaitFor(allocator, info, w),
         .agent_state => |a| try runOnce(allocator, info, .{ .token = info.token, .cmd = .agent_state, .id = a.id }, .raw),
         .wait_agent => |w| {
-            const final = try waitAgentState(allocator, info, w.id, w.until, w.timeout_ms, null);
+            var retry = Link.retryFor(w.id);
+            const final = try waitAgentState(allocator, info, &retry, w.id, w.until, w.timeout_ms, null);
             try printAgentState(allocator, final);
         },
         .prompt => |p| try runPrompt(allocator, info, p),
@@ -240,16 +258,25 @@ const AgentHold = struct {
 /// either way the answer is the state it saw, and the caller checks it.
 fn fetchAgentState(allocator: std.mem.Allocator, info: Link, id: []const u8, hold: ?AgentHold) !AgentSnapshot {
     var labels: [client.UntilSet.max_labels][]const u8 = undefined;
+    var resp = try requestChecked(allocator, info, agentStateRequest(info, id, hold, &labels));
+    defer resp.deinit();
+    return agentSnapshot(allocator, resp);
+}
+
+/// `labels` is what the request's `until` points into.
+fn agentStateRequest(info: Link, id: []const u8, hold: ?AgentHold, labels: *[client.UntilSet.max_labels][]const u8) protocol.Request {
     var req: protocol.Request = .{ .token = info.token, .cmd = .agent_state, .id = id };
     if (hold) |h| {
         if (h.ms != 0) {
             req.wait_ms = h.ms;
-            req.until = h.until.labels(&labels);
+            req.until = h.until.labels(labels);
             if (h.app) |app| req.app = app.label();
         }
     }
-    var resp = try requestChecked(allocator, info, req);
-    defer resp.deinit();
+    return req;
+}
+
+fn agentSnapshot(allocator: std.mem.Allocator, resp: protocol.Response) !AgentSnapshot {
     const json = try allocator.dupe(u8, resp.result_raw);
     errdefer allocator.free(json);
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
@@ -281,10 +308,11 @@ fn printAgentState(allocator: std.mem.Allocator, snap: AgentSnapshot) !void {
 /// Poll `agent-state` until the state is in `until` (or, when `want_app` is
 /// set, until that agent is identified AND in `until`). Returns the final
 /// snapshot; exits 2 on timeout. On a paired device each round is held there
-/// instead (see `client.WaitPacing`).
+/// instead (see `client.WaitPacing`), and contact lost is made again.
 fn waitAgentState(
     allocator: std.mem.Allocator,
     info: Link,
+    retry: *wait_retry.Retry,
     id: []const u8,
     until: client.UntilSet,
     timeout_ms: u32,
@@ -295,7 +323,11 @@ fn waitAgentState(
     while (true) {
         const round_start = app_io.milliTimestamp();
         const remaining = @as(i64, timeout_ms) - (round_start - start);
-        const snap = try fetchAgentState(allocator, info, id, .{ .until = until, .app = want_app, .ms = pacing.holdMs(remaining) });
+        var labels: [client.UntilSet.max_labels][]const u8 = undefined;
+        const hold: AgentHold = .{ .until = until, .app = want_app, .ms = pacing.holdMs(remaining) };
+        var resp = try waitRound(allocator, info, retry, agentStateRequest(info, id, hold, &labels), .{ .start = start, .timeout_ms = timeout_ms }) orelse continue;
+        defer resp.deinit();
+        const snap = try agentSnapshot(allocator, resp);
         const app_ok = if (want_app) |app| snap.app == app else true;
         if (app_ok and until.contains(snap.state)) return snap;
         snap.deinit(allocator);
@@ -358,7 +390,8 @@ fn runSpawn(allocator: std.mem.Allocator, info: Link, sp: anytype) !void {
     // Like herdr's `agent start`: return once the agent is identified and
     // accepts input; a blocked agent (e.g. a trust prompt) returns
     // agent_not_ready so the caller can look before typing.
-    const snap = try waitAgentState(allocator, info, surface_id, client.UntilSet.ready, sp.timeout_ms, want_app);
+    var retry = info.retryFollowing();
+    const snap = try waitAgentState(allocator, info, &retry, surface_id, client.UntilSet.ready, sp.timeout_ms, want_app);
     defer snap.deinit(allocator);
     try stdoutPrint(allocator, "{{\"surfaceId\":\"{s}\",\"agentApp\":\"{s}\",\"agentState\":\"{s}\"}}\n", .{ surface_id, snap.app.label(), snap.state.label() });
     if (client.UntilSet.blocked.contains(snap.state)) {
@@ -448,14 +481,21 @@ fn waitForExit(a: std.mem.Allocator, info: Link, target: []const u8, timeout: ?u
     // Resolve a label exactly once. Reassigning it must not retarget a wait.
     var fixed_id: [16]u8 = undefined;
     var id = target;
+    var retry = Link.retryFor(target);
     while (true) {
         const round_start = app_io.milliTimestamp();
-        var response = try requestChecked(a, info, .{ .token = info.token, .cmd = .job_status, .id = id });
+        // A WispTerm that does not name its run could have been restarted
+        // while contact was lost, and the id be another terminal's: there the
+        // label is asked about again.
+        const by_label_again = retry.lost and retry.instance == null;
+        if (by_label_again) id = target;
+        var response = try waitRound(a, info, &retry, .{ .token = info.token, .cmd = .job_status, .id = id }, .{ .start = start, .timeout_ms = timeout }) orelse continue;
         defer response.deinit();
         const job = response.parsed.value.object.get("result") orelse return error.MalformedResponse;
         if (job != .object) return error.MalformedResponse;
         const key = jsonString(job.object, "id") orelse return error.MalformedResponse;
         if (key.len != fixed_id.len) return error.MalformedResponse;
+        if (by_label_again and !std.mem.eql(u8, &fixed_id, key)) try exitReplaced();
         @memcpy(&fixed_id, key);
         id = &fixed_id;
         const state = jsonString(job.object, "state") orelse return error.MalformedResponse;
@@ -565,8 +605,87 @@ fn runPrompt(allocator: std.mem.Allocator, info: Link, p: anytype) !void {
         }
     }
     const elapsed: u32 = @intCast(@min(app_io.milliTimestamp() - started, p.timeout_ms));
-    const final = try waitAgentState(allocator, info, &before.id, p.until, p.timeout_ms - elapsed, null);
+    var retry = info.retryFollowing();
+    const final = try waitAgentState(allocator, info, &retry, &before.id, p.until, p.timeout_ms - elapsed, null);
     try printAgentState(allocator, final);
+}
+
+/// Since when a wait has been going on, and for how long it may.
+const WaitLimit = struct {
+    start: i64,
+    /// Null: until it is over.
+    timeout_ms: ?u32,
+
+    fn remaining(self: WaitLimit) ?i64 {
+        const timeout_ms = self.timeout_ms orelse return null;
+        return @as(i64, timeout_ms) - (app_io.milliTimestamp() - self.start);
+    }
+};
+
+/// One round of a wait, which only looks and so may be asked again. On this
+/// machine that is `requestChecked`. When contact with a paired device is lost
+/// this pauses and returns null: go round again. Exits (6) when there is no
+/// use in that (see ctl/wait_retry.zig).
+fn waitRound(
+    allocator: std.mem.Allocator,
+    info: Link,
+    retry: *wait_retry.Retry,
+    req: protocol.Request,
+    limit: WaitLimit,
+) !?protocol.Response {
+    std.debug.assert(protocol.cmdAccess(req.cmd) == .read);
+    const devices = info.devices orelse return try requestChecked(allocator, info, req);
+
+    const reply = try requestOnce(allocator, info, req);
+    defer allocator.free(reply);
+    var resp = protocol.parseResponse(allocator, reply) catch {
+        try stderrAll("wisptermctl: malformed response from WispTerm\n");
+        std.process.exit(1);
+    };
+    var kept = false;
+    defer if (!kept) resp.deinit();
+    const status = devices.statusOf(info.remote);
+
+    const failure = (if (resp.ok) null else status.last_failure) orelse {
+        const was_lost = retry.lost;
+        if (!retry.answered(status.instance)) try exitReplaced();
+        if (was_lost) try stderrAll("wisptermctl: connected again\n");
+        if (!resp.ok) {
+            // A WispTerm that does not name its run, and has lost what was
+            // waited on: it was closed or restarted meanwhile.
+            if (was_lost and status.instance == null) {
+                try stderrPrint(allocator, "wisptermctl: {s}\n", .{resp.error_msg});
+                std.process.exit(EXIT_CONTACT_LOST);
+            }
+            try exitRequestFailed(allocator, &resp);
+        }
+        kept = true;
+        return resp;
+    };
+
+    if (status.reached) retry.accepted(status.instance);
+    // The link's own words for this one say to run the command again.
+    const reason = if (failure == .session_reset) "device had ended the control session" else failure.message();
+    const was_lost = retry.lost;
+    const pause_ms = retry.failed(failure, limit.remaining()) orelse {
+        if (retry.reached) {
+            try stderrPrint(allocator, "wisptermctl: lost contact with {s}: {s}. What was waited for may still be running there\n", .{ info.remote, reason });
+        } else {
+            try stderrPrint(allocator, "wisptermctl: {s}\n", .{reason});
+        }
+        std.process.exit(EXIT_CONTACT_LOST);
+    };
+    if (!was_lost) {
+        try stderrPrint(allocator, "wisptermctl: {s}; trying to reconnect\n", .{reason});
+        if (info.dialer) |dialer| dialer.quiet = true;
+    }
+    app_io.sleep(@as(u64, pause_ms) * std.time.ns_per_ms);
+    return null;
+}
+
+fn exitReplaced() !noreturn {
+    try stderrAll("wisptermctl: the terminal that was waited on is gone: WispTerm was restarted there while contact was lost\n");
+    std.process.exit(EXIT_CONTACT_LOST);
 }
 
 /// Send one request and return the parsed response; exits (1) on transport
@@ -662,6 +781,7 @@ fn runOnce(allocator: std.mem.Allocator, info: Link, req: protocol.Request, kind
 fn runWaitFor(allocator: std.mem.Allocator, info: Link, w: anytype) !void {
     const pacing = info.pacing();
     const start = app_io.milliTimestamp();
+    var retry = Link.retryFor(w.id);
     while (true) {
         const round_start = app_io.milliTimestamp();
         // A paired device is asked to hold the request until the text is
@@ -675,21 +795,8 @@ fn runWaitFor(allocator: std.mem.Allocator, info: Link, w: anytype) !void {
             req.regex = w.regex;
             req.lines = w.lines;
         }
-        const reply = requestOnce(allocator, info, req) catch |err| {
-            try stderrPrint(allocator, "wisptermctl: cannot reach WispTerm on 127.0.0.1:{d} ({s})\n", .{ info.port, @errorName(err) });
-            std.process.exit(1);
-        };
-        defer allocator.free(reply);
-
-        var resp = protocol.parseResponse(allocator, reply) catch {
-            try stderrAll("wisptermctl: malformed response from WispTerm\n");
-            std.process.exit(1);
-        };
+        var resp = try waitRound(allocator, info, &retry, req, .{ .start = start, .timeout_ms = w.timeout_ms }) orelse continue;
         defer resp.deinit();
-
-        if (!resp.ok) {
-            try exitRequestFailed(allocator, &resp);
-        }
         if (resp.result_text) |txt| {
             const matched = client.waitMatchText(allocator, txt, w.pattern, w.regex, w.lines) catch |err| {
                 try stderrPrint(allocator, "wisptermctl: invalid --regex pattern ({s})\n", .{@errorName(err)});
@@ -748,6 +855,7 @@ const USAGE =
     \\      restore-tabs-on-startup = true.
     \\  wisptermctl wait TARGET [--timeout SECONDS]
     \\      Return the child's exit code. Timeout exits 2 and leaves it running.
+    \\      With --remote it reconnects when contact is lost, see below.
     \\  wisptermctl close -t TARGET
     \\      Close one pane and end whatever runs in it, without asking. The last
     \\      pane of a split tab closes the tab. Exits 1, leaving the pane open,
@@ -826,6 +934,9 @@ const USAGE =
     \\      (`--remote <device> panes`). A wait (wait-for, wait-agent, prompt
     \\      --wait, spawn --wait-ready) is held by the device, which looks every
     \\      100 ms and answers when it is over; `wait` asks once a second. A
+    \\      wait that loses contact with the device reconnects and goes on until
+    \\      its timeout. It exits 6 if it cannot, or if WispTerm was restarted
+    \\      there: what was waited for may still be running. Any other
     \\      command that got no answer in time exits 2: it may or may not have
     \\      run there. Arguments after `--` are quoted for this machine's shell,
     \\      so keep them plain when the other device runs another OS.

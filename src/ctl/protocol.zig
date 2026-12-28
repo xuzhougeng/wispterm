@@ -12,6 +12,10 @@ pub const Cmd = enum { panes, get_text, send_text, send_keys, ui_state, spawn, a
 
 pub const Provider = enum { claude_code, codex };
 
+/// Names one run of WispTerm: random, 16 hex digits. Surface ids and labels
+/// mean something only within one.
+pub const Instance = [16]u8;
+
 pub fn validHexId(value: []const u8, length: usize) bool {
     if (value.len != length) return false;
     for (value) |byte| if (!std.ascii.isHex(byte)) return false;

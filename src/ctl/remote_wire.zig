@@ -38,6 +38,9 @@ fn Using(comptime remote_transport: type) type {
         pub const WsDialer = struct {
             device_buf: [max_device_len]u8 = undefined,
             device_len: u8 = 0,
+            /// Do not say why a connection was refused: for whoever tries
+            /// again and again, and has said it once.
+            quiet: bool = false,
 
             /// `device_name` is the label this instance gives the relay. It is for
             /// the relay's own bookkeeping, not an identity: the controlled device
@@ -135,7 +138,7 @@ fn Using(comptime remote_transport: type) type {
                 }, &http_status) catch |err| {
                     if (err == error.OutOfMemory) return error.OutOfMemory;
                     // The host only: the path carries the device's session key.
-                    std.debug.print("agent-control: relay {s}:{d} did not open a controller connection: {s} (HTTP {d})\n", .{
+                    if (!self.dialer.quiet) std.debug.print("agent-control: relay {s}:{d} did not open a controller connection: {s} (HTTP {d})\n", .{
                         endpoint.host, endpoint.port, @errorName(err), http_status,
                     });
                     return refusal(http_status);

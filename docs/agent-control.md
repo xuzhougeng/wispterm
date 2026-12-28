@@ -350,7 +350,8 @@ wisptermctl prompt -t <target> "<text>" [--submit] [--wait] [--until STATE]... [
 Surface ids come from `wisptermctl panes` (the `id` field). Except for
 `wait`, commands use 0 for success,
 1 request failed / surface gone, 2 timeout, 3 agent_blocked, 4 prompt_stalled,
-5 agent_not_ready.
+5 agent_not_ready, 6 for a wait that lost [contact](#when-the-connection-drops)
+with another device.
 
 ### Example: start a helper agent, hand it work, wait for it
 
@@ -474,14 +475,54 @@ Up to 16 commands from other devices can run at once. Sessions and
 commands that change something are recorded in
 `<config-dir>/agent-control-remote.log`, without the text that was typed.
 
+### When the connection drops
+
+Panes belong to the WispTerm on the controlled computer. If the controlling
+computer loses its network, sleeps or is switched off, whatever runs in them goes
+on. Come back later and use the same label, without pairing again:
+
+```sh
+wisptermctl --remote ws-a run --label build -- zig build
+# hours later, after any number of disconnects
+wisptermctl --remote ws-a wait build
+wisptermctl --remote ws-a get-text -t build --recent 200
+```
+
+`--persist` is not needed for this: it is for a restart of WispTerm on the
+controlled computer. That WispTerm has to stay open and its computer awake.
+
+A wait that is running when the connection drops (`wait`, `wait-for`,
+`wait-agent`, and the waiting part of `prompt --wait` and `spawn --wait-ready`)
+says so on stderr, reconnects by itself and goes on. This needs a `wisptermctl`
+later than 1.1.0; earlier ones exit 1. The time without a
+connection counts towards `--timeout`. A `wait` without a timeout keeps trying.
+
+It exits **6** when the outcome is not known:
+
+- the device could not be reached when the wait began, or still could not when
+  its timeout ran out;
+- the device or the relay refuses the connection, for example after `unpair` or a
+  new relay key;
+- WispTerm was restarted there meanwhile, so the pane is gone.
+
+`wait` otherwise returns the job's own exit code, which can also be 6: the message
+on stderr tells them apart.
+
+If the controlled computer runs WispTerm 1.52.0 or earlier, only a wait on a
+**label** reconnects. One on a surface id exits 6 at once, because there is no
+telling whether the id still means the same pane.
+
+Commands that do something (`run`, `send-text`, `prompt` and so on) are never
+repeated.
+
 ### Differences from local use
 
 - Surface ids and labels are those of the other device. `events`, `skill` and
   the commands above work on this computer only.
 - `run` and `spawn` quote arguments for the OS `wisptermctl` runs on. Keep them
   plain when the other device runs a different OS.
-- A command that got no answer in time exits 2, and one whose link dropped exits
-  1. Either may have run. WispTerm never sends it again by itself.
+- A command other than a wait that got no answer in time exits 2, and one whose
+  link dropped exits 1. Either may have run, and is not sent again.
 
 ## Security
 

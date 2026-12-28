@@ -400,6 +400,7 @@ test {
     _ = @import("ctl/peers.zig");
     _ = @import("ctl/remote_audit.zig");
     _ = @import("ctl/long_wait.zig");
+    _ = @import("ctl/wait_retry.zig");
     _ = @import("ctl/remote_host.zig");
     _ = @import("ctl/remote_link.zig");
     _ = @import("ctl/remote_wire.zig");
